@@ -525,6 +525,20 @@ export function useVisitorController() {
         type: 'success',
         message: 'Your reservation is recorded as pending. Confirm the demo payment to finish registration.',
       })
+      try {
+        const updatedEvent = await visitorModel.getEvent(bookingEvent.id)
+        setSelectedEvent(updatedEvent)
+        setBookingEvent(updatedEvent)
+        setSelectedPass(
+          updatedEvent.passes?.find((pass) => Number(pass.id) === Number(selectedPass.id))
+            || selectedPass,
+        )
+      } catch (refreshError) {
+        setNotice({
+          type: 'error',
+          message: `Reservation recorded, but event availability could not be refreshed: ${refreshError.message || 'try again later.'}`,
+        })
+      }
       await refreshEvents()
     } catch (error) {
       setNotice({ type: 'error', message: error.message || 'Reservation could not be completed.' })
@@ -532,6 +546,33 @@ export function useVisitorController() {
       setSubmitting(false)
     }
   }
+
+  async function cancelPendingRegistration(registrationId) {
+    if (!token) return
+    setSubmitting(true)
+    try {
+      await visitorModel.cancelPendingRegistration(registrationId, token)
+      setMyEvents((current) => current.map((registration) =>
+        registration.id === registrationId
+          ? { ...registration, status: 'cancelled' }
+          : registration,
+      ))
+      setMyEventsDetails((current) => current?.id === registrationId
+        ? { ...current, status: 'cancelled' }
+        : current)
+      setNotice({ type: 'success', message: 'Your pending reservation has been cancelled and its places released.' })
+      await loadMyEvents()
+    } catch (error) {
+      setNotice({ type: 'error', message: error.message || 'Unable to cancel this reservation.' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const getEventTimeSlots = useCallback(
+    (eventId, date, passId) => visitorModel.getEventTimeSlots(eventId, date, passId),
+    [],
+  )
 
   function startDemoPayment(registration) {
     setPendingPayment(registration)
@@ -568,6 +609,21 @@ export function useVisitorController() {
       if (originPage === 'my-events') await loadMyEvents()
     } catch (error) {
       setNotice({ type: 'error', message: error.message || 'Demo payment could not be confirmed.' })
+      if (/expired|no longer payable/i.test(error.message || '')) {
+        setPaymentOpen(false)
+        setPendingPayment(null)
+        setPaymentOriginPage(null)
+        if (originPage === 'my-events') {
+          await loadMyEvents()
+        } else if (originPage === 'registration-details' && pendingPayment?.id) {
+          try {
+            const result = await visitorModel.getRegisteredEventsDetails(pendingPayment.id, token)
+            setMyEventsDetails(result)
+          } catch (refreshError) {
+            setMyEventsDetailsError(refreshError.message || 'Unable to refresh registration details.')
+          }
+        }
+      }
     } finally {
       setSubmitting(false)
     }
@@ -657,6 +713,8 @@ export function useVisitorController() {
     requestPasswordReset,
     resetPassword,
     submitReservation,
+    cancelPendingRegistration,
+    getEventTimeSlots,
     paymentOpen,
     pendingPayment,
     startDemoPayment,
@@ -671,7 +729,6 @@ export function useVisitorController() {
     email,
     role,
     activePage,
-    adminVisitorMode: role === 'admin' && params.get('mode') === 'admin',
     pendingPage,
     openPage,
     viewAsVisitor,

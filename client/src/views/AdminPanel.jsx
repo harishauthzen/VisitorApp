@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useAdminController } from '../controllers/useAdminController.js'
 import NameInput from './NameInput.jsx'
 import AdminQrScanner from './AdminQrScanner.jsx'
+import DateTimePicker from './DateTimePicker.jsx'
+import { getBrowserTimeZone, getDateTimeParts, localDateTimeToIso } from '../utils/eventTime.js'
 import { sanitizeName } from '../utils/nameText.js'
 
 const PAGE_SIZE = 10
@@ -76,13 +79,6 @@ function formatDate(value, withTime = false) {
     : { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
-function localDateTime(value) {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-}
-
 function Icon({ name, className = '' }) {
   const paths = {
     overview: <><path d="M3 3h8v8H3z" /><path d="M13 3h8v5h-8z" /><path d="M13 10h8v11h-8z" /><path d="M3 13h8v8H3z" /></>,
@@ -113,10 +109,17 @@ function Metric({ label, value, note, icon, accent }) {
 }
 
 function EventDialog({ event, admin, onClose }) {
+  const eventTimeZone = event?.timeZone || getBrowserTimeZone()
   const [formError, setFormError] = useState('')
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [detail, setDetail] = useState(event)
   const [passDialog, setPassDialog] = useState(null)
+  const [startDateValue, setStartDateValue] = useState(
+    () => (event?.startDate ? getDateTimeParts(event.startDate, eventTimeZone).localDateTime : ''),
+  )
+  const [endDateValue, setEndDateValue] = useState(
+    () => (event?.endDate ? getDateTimeParts(event.endDate, eventTimeZone).localDateTime : ''),
+  )
 
   async function reloadDetail() {
     if (!detail?.id) return
@@ -134,12 +137,29 @@ function EventDialog({ event, admin, onClose }) {
     formEvent.preventDefault()
     setFormError('')
     const form = new FormData(formEvent.currentTarget)
+    const timeZone = eventTimeZone
+    if (!startDateValue || !endDateValue) {
+      setFormError('Select both start and end dates and times.')
+      return
+    }
+    let startDate
+    let endDate
+    try {
+      startDate = localDateTimeToIso(startDateValue, timeZone)
+      endDate = localDateTimeToIso(endDateValue, timeZone)
+    } catch (error) {
+      setFormError(error.message || 'Enter valid event dates and times.')
+      return
+    }
     const payload = {
       name: sanitizeName(form.get('name')).trim(),
       description: form.get('description').trim(),
       location: form.get('location').trim(),
-      startDate: new Date(form.get('startDate')).toISOString(),
-      endDate: new Date(form.get('endDate')).toISOString(),
+      startDate,
+      endDate,
+      timeZone,
+      timeSlotsEnabled: form.get('timeSlotsEnabled') === 'on',
+      dynamicPricingEnabled: form.get('dynamicPricingEnabled') === 'on',
     }
     if (new Date(payload.endDate) <= new Date(payload.startDate)) {
       setFormError('End date must be later than the start date.')
@@ -148,7 +168,7 @@ function EventDialog({ event, admin, onClose }) {
     const saved = await admin.saveEvent(detail?.id, payload)
     if (!saved || saved === true) {
       if (saved === true && !detail?.id) onClose()
-      else setFormError(admin.error || 'Unable to save event details.')
+      else setFormError(admin.getLastError() || admin.error || 'Unable to save event details.')
       return
     }
     if (event?.id) {
@@ -162,7 +182,7 @@ function EventDialog({ event, admin, onClose }) {
     if (!detail?.id || !window.confirm(`Move “${detail.name}” and its passes to trash? You can restore them later.`)) return
     const removed = await admin.removeEvent(detail.id)
     if (removed) onClose()
-    else setFormError(admin.error || 'Unable to delete event.')
+    else setFormError(admin.getLastError() || admin.error || 'Unable to delete event.')
   }
 
   const passes = Array.isArray(detail?.passes) ? detail.passes : []
@@ -178,9 +198,18 @@ function EventDialog({ event, admin, onClose }) {
           <div className="admin-form-grid">
             <label className="wide-field">Event name<NameInput name="name" defaultValue={sanitizeName(event?.name || '')} required maxLength="100" placeholder="e.g. Summer makers market" /></label>
             <label>Location<input name="location" defaultValue={event?.location || ''} placeholder="City or venue" /></label>
-            <label>Starts<input name="startDate" type="datetime-local" defaultValue={localDateTime(event?.startDate)} required /></label>
-            <label>Ends<input name="endDate" type="datetime-local" defaultValue={localDateTime(event?.endDate)} required /></label>
+            <label>Starts<DateTimePicker type="datetime" name="startDate" label="Event starts" value={startDateValue} onChange={setStartDateValue} placeholder="Select start date & time" required /></label>
+            <label>Ends<DateTimePicker type="datetime" name="endDate" label="Event ends" value={endDateValue} onChange={setEndDateValue} initialFocusValue={startDateValue || undefined} placeholder="Select end date & time" required /></label>
             <label className="wide-field">Description<textarea name="description" defaultValue={event?.description || ''} rows="3" placeholder="What should guests know?" /></label>
+            <p className="admin-muted wide-field">Event dates and time slots use {eventTimeZone}.</p>
+            <label className="wide-field admin-feature-toggle">
+              <input name="timeSlotsEnabled" type="checkbox" defaultChecked={event?.timeSlotsEnabled === true} />
+              <span><strong>Enable time-slot booking</strong><small>Visitors choose a time only for this event.</small></span>
+            </label>
+            <label className="wide-field admin-feature-toggle">
+              <input name="dynamicPricingEnabled" type="checkbox" defaultChecked={event?.dynamicPricingEnabled === true} />
+              <span><strong>Enable capacity-based pricing</strong><small>Independent of time slots. Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Uses pass capacity for date-only events and selected-slot capacity for timed events.</small></span>
+            </label>
           </div>
           {formError && <p className="admin-form-error" role="alert">{formError}</p>}
           <div className="admin-form-actions">
@@ -194,16 +223,249 @@ function EventDialog({ event, admin, onClose }) {
             {loadingDetail ? <p className="admin-muted">Loading passes…</p> : passes.length ? (
               <div className="managed-pass-list">
                 {passes.map((pass) => <div className="managed-pass-row" key={pass.id}>
-                  <div><strong>{pass.name}</strong><span>{Number(pass.soldSlots || 0)} sold of {pass.totalSlots} · {formatMoney(pass.price)}</span></div>
+                  <div><strong>{pass.name}</strong><span>{event?.timeSlotsEnabled ? `${Number(pass.soldSlots || 0)} sold across times · ${pass.totalSlots} places per time slot` : `${Number(pass.soldSlots || 0)} sold of ${pass.totalSlots}`} · {formatMoney(pass.price)}</span></div>
                   <div className="managed-pass-actions"><button className="icon-button small-icon-button" onClick={() => setPassDialog(pass)} aria-label={`Edit ${pass.name}`}><Icon name="edit" /></button><button className="icon-button small-icon-button danger-icon" onClick={async () => { if (window.confirm(`Move pass “${pass.name}” to trash? You can restore it later.`)) { const removed = await admin.removePass(detail.id, pass.id); if (removed) await reloadDetail() } }} aria-label={`Move ${pass.name} to trash`}><Icon name="trash" /></button></div>
                 </div>)}
               </div>
             ) : <p className="admin-muted">No passes yet. Add a pass to open reservations.</p>}
           </section>
         )}
+        {detail?.id && detail.timeSlotsEnabled && (
+          <TimeSlotManagement event={detail} admin={admin} onChange={reloadDetail} />
+        )}
         {passDialog && <PassDialog eventId={detail.id} pass={passDialog.id ? passDialog : null} admin={admin} onClose={() => setPassDialog(null)} onSaved={async () => { setPassDialog(null); await reloadDetail() }} />}
       </section>
     </div>
+  )
+}
+
+function validateSlotInput({ slotDate, startTime, endTime, eventStartDate, eventEndDate, eventStartTime, eventEndTime }) {
+  if (!slotDate || !startTime || !endTime) {
+    return 'Select a date, start time, and end time.'
+  }
+  if (endTime <= startTime) {
+    return 'End time must be later than start time.'
+  }
+  if (slotDate === eventStartDate && startTime < eventStartTime) {
+    return 'Time slot cannot start before the event start time on the event start date.'
+  }
+  if (slotDate === eventEndDate && endTime > eventEndTime) {
+    return 'Time slot cannot end after the event end time on the event end date.'
+  }
+  return ''
+}
+
+function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
+  const [slotDate, setSlotDate] = useState(slot?.slotDate || '')
+  const [startTime, setStartTime] = useState(String(slot?.startTime || '').slice(0, 5))
+  const [endTime, setEndTime] = useState(String(slot?.endTime || '').slice(0, 5))
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const timeZone = event.timeZone || getBrowserTimeZone()
+  const eventStart = getDateTimeParts(event.startDate, timeZone)
+  const eventEnd = getDateTimeParts(event.endDate, timeZone)
+  const eventStartDate = eventStart.date
+  const eventEndDate = eventEnd.date
+  const eventStartTime = eventStart.time
+  const eventEndTime = eventEnd.time
+
+  async function handleSubmit(formEvent) {
+    formEvent.preventDefault()
+    const validationError = validateSlotInput({
+      slotDate,
+      startTime,
+      endTime,
+      eventStartDate,
+      eventEndDate,
+      eventStartTime,
+      eventEndTime,
+    })
+    if (validationError) {
+      setError(validationError)
+      return
+    }
+    setError('')
+    setBusy(true)
+    try {
+      const saved = await admin.updateTimeSlot(event.id, slot.id, {
+        slotDate,
+        startTime,
+        endTime,
+      })
+      if (saved) {
+        await onSaved()
+      } else {
+        setError(admin.getLastError() || admin.error || 'Unable to update this time slot.')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+      return createPortal(
+      <div
+        className="admin-modal-backdrop nested-backdrop"
+        onMouseDown={(e) => {
+          e.stopPropagation()
+          if (e.target === e.currentTarget) onClose()
+        }}
+      >
+        <section className="admin-dialog pass-editor" role="dialog" aria-modal="true" aria-labelledby="timeslot-editor-title">
+          <div className="admin-dialog-heading">
+            <div><span className="admin-kicker">OPTIONAL SCHEDULE</span><h2 id="timeslot-editor-title">Edit time slot</h2></div>
+            <button type="button" className="icon-button" onClick={onClose} aria-label="Close time slot editor"><Icon name="close" /></button>
+          </div>
+          <form className="admin-form" onSubmit={handleSubmit}>
+            <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={eventStartDate} max={eventEndDate} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
+            <div className="admin-form-grid">
+              <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={setStartTime} placeholder="Select start time" required /></label>
+              <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
+            </div>
+            {error && <p className="admin-form-error" role="alert">{error}</p>}
+            <div className="admin-form-actions">
+              <button type="button" className="admin-secondary-button" onClick={onClose} disabled={busy || admin.busy}>Cancel</button>
+              <button className="admin-primary-button" disabled={busy || admin.busy}>{busy || admin.busy ? 'Saving…' : 'Save time slot'} <Icon name="arrow" /></button>
+            </div>
+          </form>
+        </section>
+    </div>,
+    document.body,
+  )
+}
+
+function TimeSlotManagement({ event, admin, onChange }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [slotDate, setSlotDate] = useState('')
+  const [startTime, setStartTime] = useState('')
+  const [endTime, setEndTime] = useState('')
+  const [editingSlot, setEditingSlot] = useState(null)
+  const slots = Array.isArray(event.timeSlots) ? [...event.timeSlots] : []
+  slots.sort((left, right) => `${left.slotDate}-${left.startTime}`.localeCompare(`${right.slotDate}-${right.startTime}`))
+  const timeZone = event.timeZone || getBrowserTimeZone()
+  const eventStart = getDateTimeParts(event.startDate, timeZone)
+  const eventEnd = getDateTimeParts(event.endDate, timeZone)
+  const eventStartDate = eventStart.date
+  const eventEndDate = eventEnd.date
+  const eventStartTime = eventStart.time
+  const eventEndTime = eventEnd.time
+
+  async function handleSubmit(formEvent) {
+    formEvent.preventDefault()
+    const validationError = validateSlotInput({
+      slotDate,
+      startTime,
+      endTime,
+      eventStartDate,
+      eventEndDate,
+      eventStartTime,
+      eventEndTime,
+    })
+    if (validationError) {
+      setError(validationError)
+      return
+    }
+    setError('')
+    setBusy(true)
+    try {
+      const saved = await admin.saveTimeSlot(event.id, {
+        slotDate,
+        startTime,
+        endTime,
+        timeZone,
+      })
+      if (saved) {
+        setSlotDate('')
+        setStartTime('')
+        setEndTime('')
+        await onChange()
+      } else {
+        setError(admin.getLastError() || admin.error || 'Unable to add this time slot.')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function toggleSlot(slot) {
+    setError('')
+    setBusy(true)
+    try {
+      const saved = await admin.updateTimeSlot(event.id, slot.id, {
+        isActive: !slot.isActive,
+      })
+      if (saved) await onChange()
+      else setError(admin.getLastError() || admin.error || 'Unable to update this time slot.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeSlot(slot) {
+    if (!window.confirm(`Remove the time slot on ${slot.slotDate} from ${String(slot.startTime).slice(0, 5)} to ${String(slot.endTime).slice(0, 5)}?`)) return
+    setError('')
+    setBusy(true)
+    try {
+      const removed = await admin.removeTimeSlot(event.id, slot.id)
+      if (removed) await onChange()
+      else setError(admin.getLastError() || admin.error || 'Unable to remove this time slot.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="pass-management">
+      <div className="pass-management-heading"><div><span className="admin-kicker">OPTIONAL SCHEDULE</span><h3>Time slots</h3></div></div>
+      {slots.length ? <div className="managed-pass-list">
+        {slots.map((slot) => <div className="managed-pass-row" key={slot.id}>
+          <div><strong>{slot.slotDate} · {String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)}</strong><span>{slot.bookedSlots} held/booked across passes of {slot.capacity} total places · {slot.isActive ? 'Active' : 'Disabled'}</span></div>
+          <div className="managed-pass-actions">
+            <button
+              type="button"
+              className="admin-secondary-button compact-button"
+              onClick={() => { setError(''); setEditingSlot(slot) }}
+              disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
+              title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings cannot be edited' : 'Edit time slot'}
+              aria-label={`Edit time slot on ${slot.slotDate}`}
+            ><Icon name="edit" /> Edit</button>
+            <button type="button" className="admin-secondary-button compact-button" onClick={() => toggleSlot(slot)} disabled={admin.busy || busy}>{slot.isActive ? 'Disable' : 'Enable'}</button>
+            <button
+              type="button"
+              className="icon-button small-icon-button danger-icon"
+              onClick={() => removeSlot(slot)}
+              disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
+              title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings can only be disabled' : 'Remove time slot'}
+              aria-label={`Remove time slot on ${slot.slotDate}`}
+            ><Icon name="close" /></button>
+          </div>
+        </div>)}
+      </div> : <p className="admin-muted">No time slots configured yet.</p>}
+      <form className="admin-form" onSubmit={handleSubmit}>
+        <div className="admin-form-grid">
+          <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={eventStartDate} max={eventEndDate} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
+          <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={setStartTime} placeholder="Select start time" required /></label>
+          <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
+        </div>
+        <p className="admin-muted">Each time slot uses the capacity configured on each pass. Availability is tracked separately for every pass, date, and time.</p>
+        {error && <p className="admin-form-error" role="alert">{error}</p>}
+        <button className="admin-primary-button" disabled={busy || admin.busy}>{busy || admin.busy ? 'Saving…' : 'Add time slot'} <Icon name="arrow" /></button>
+      </form>
+      {editingSlot && (
+        <TimeSlotDialog
+          key={editingSlot.id}
+          event={event}
+          slot={editingSlot}
+          admin={admin}
+          onClose={() => setEditingSlot(null)}
+          onSaved={async () => {
+            setEditingSlot(null)
+            await onChange()
+          }}
+        />
+      )}
+    </section>
   )
 }
 
@@ -220,22 +482,29 @@ function PassDialog({ eventId, pass, admin, onClose, onSaved }) {
       totalSlots: Number(form.get('totalSlots')),
     })
     if (result) await onSaved()
-    else setError(admin.error || 'Unable to save pass.')
+    else setError(admin.getLastError() || admin.error || 'Unable to save pass.')
   }
 
-  return (
-    <div className="admin-modal-backdrop nested-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="admin-dialog pass-editor" role="dialog" aria-modal="true" aria-labelledby="pass-editor-title">
-        <div className="admin-dialog-heading"><div><span className="admin-kicker">EVENT PASS</span><h2 id="pass-editor-title">{pass ? 'Edit pass' : 'Add a pass'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close pass editor"><Icon name="close" /></button></div>
-        <form className="admin-form" onSubmit={handleSubmit}>
-          <label>Pass name<NameInput name="name" defaultValue={sanitizeName(pass?.name || '')} required /></label>
-          <label>Description<input name="description" defaultValue={pass?.description || ''} /></label>
-          <div className="admin-form-grid"><label>Price (INR)<input name="price" type="number" min="0" step="0.01" defaultValue={pass?.price ?? 0} required /></label><label>Total slots<input name="totalSlots" type="number" min={Math.max(1, Number(pass?.soldSlots || 0))} step="1" defaultValue={pass?.totalSlots ?? 100} required /></label></div>
-          {error && <p className="admin-form-error" role="alert">{error}</p>}
-          <div className="admin-form-actions"><button type="button" className="admin-secondary-button" onClick={onClose}>Cancel</button><button className="admin-primary-button" disabled={admin.busy}>{admin.busy ? 'Saving…' : 'Save pass'} <Icon name="arrow" /></button></div>
-        </form>
-      </section>
-    </div>
+      return createPortal(
+      <div
+        className="admin-modal-backdrop nested-backdrop"
+        onMouseDown={(event) => {
+          event.stopPropagation()
+          if (event.target === event.currentTarget) onClose()
+        }}
+      >
+        <section className="admin-dialog pass-editor" role="dialog" aria-modal="true" aria-labelledby="pass-editor-title">
+          <div className="admin-dialog-heading"><div><span className="admin-kicker">EVENT PASS</span><h2 id="pass-editor-title">{pass ? 'Edit pass' : 'Add a pass'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close pass editor"><Icon name="close" /></button></div>
+          <form className="admin-form" onSubmit={handleSubmit}>
+            <label>Pass name<NameInput name="name" defaultValue={sanitizeName(pass?.name || '')} required /></label>
+            <label>Description<input name="description" defaultValue={pass?.description || ''} /></label>
+            <div className="admin-form-grid"><label>Price (INR)<input name="price" type="number" min="0" step="0.01" defaultValue={pass?.price ?? 0} required /></label><label>Total slots<input name="totalSlots" type="number" min={Math.max(1, Number(pass?.soldSlots || 0))} step="1" defaultValue={pass?.totalSlots ?? 100} required /></label></div>
+            {error && <p className="admin-form-error" role="alert">{error}</p>}
+            <div className="admin-form-actions"><button type="button" className="admin-secondary-button" onClick={onClose}>Cancel</button><button className="admin-primary-button" disabled={admin.busy}>{admin.busy ? 'Saving…' : 'Save pass'} <Icon name="arrow" /></button></div>
+          </form>
+        </section>
+    </div>,
+    document.body,
   )
 }
 
@@ -568,6 +837,7 @@ function RegistrationDetail({ registrationId, admin, onBack }) {
               <div><dt>Pass</dt><dd>{registrationPassName(registration)}</dd></div>
               {registrationPassPrice(registration) != null && <div><dt>Pass price</dt><dd>{formatMoney(registrationPassPrice(registration))} per person</dd></div>}
               <div><dt>Visit date</dt><dd>{formatDate(registration.selectedDate)}</dd></div>
+              {registration.slotStartTime && <div><dt>Visit time</dt><dd>{String(registration.slotStartTime).slice(0, 5)}–{String(registration.slotEndTime).slice(0, 5)}</dd></div>}
               <div><dt>Registered</dt><dd>{formatDate(registration.createdAt, true)}</dd></div>
               <div><dt>Quantity</dt><dd>{registration.quantity ?? 1}</dd></div>
               <div><dt>Amount</dt><dd>{formatMoney(registration.amount)}</dd></div>

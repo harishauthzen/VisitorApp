@@ -11,23 +11,38 @@ describe('PaymentService', () => {
     vi.stubEnv('NODE_ENV', 'production');
     const registrationRepository = {
       findOne: vi.fn().mockResolvedValue({ id: 5, userId: 7, status: 'pending' }),
-      update: vi.fn(),
+      save: vi.fn(),
+      manager: { transaction: vi.fn() },
     };
-    const service = new PaymentService(registrationRepository as any);
+    const eventService = { expirePendingRegistrations: vi.fn().mockResolvedValue(0) };
+    const service = new PaymentService(registrationRepository as any, eventService as any);
 
     await expect(
       service.createPayment({ id: 5, userId: 7 } as any, 7),
     ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(registrationRepository.update).not.toHaveBeenCalled();
+    expect(registrationRepository.save).not.toHaveBeenCalled();
   });
 
   it('preserves demo payment confirmation outside production', async () => {
     vi.stubEnv('NODE_ENV', 'development');
-    const registrationRepository = {
-      findOne: vi.fn().mockResolvedValue({ id: 5, userId: 7, status: 'pending' }),
-      update: vi.fn().mockResolvedValue({ affected: 1 }),
+    const registration = {
+      id: 5,
+      userId: 7,
+      status: 'pending',
+      holdExpiresAt: new Date(Date.now() + 60_000),
     };
-    const service = new PaymentService(registrationRepository as any);
+    const registrationRepository = {
+      findOne: vi.fn().mockResolvedValue(registration),
+      save: vi.fn().mockImplementation(async (value) => value),
+    };
+    const manager = {
+      getRepository: vi.fn().mockReturnValue(registrationRepository),
+    };
+    registrationRepository.manager = {
+      transaction: vi.fn((callback) => callback(manager)),
+    };
+    const eventService = { expirePendingRegistrations: vi.fn().mockResolvedValue(0) };
+    const service = new PaymentService(registrationRepository as any, eventService as any);
 
     await expect(
       service.createPayment({ id: 5, userId: 7 } as any, 7),
@@ -35,9 +50,51 @@ describe('PaymentService', () => {
       message: 'Payment confirmed successfully',
       paymentDetails: { status: 'confirmed' },
     });
-    expect(registrationRepository.update).toHaveBeenCalledWith(
-      { id: 5, userId: 7 },
-      { status: 'confirmed' },
+    expect(registrationRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'confirmed' }),
     );
+  });
+
+  it('does not accept payment for a cancelled pending hold', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    const registrationRepository = {
+      findOne: vi.fn().mockResolvedValue({ id: 5, userId: 7, status: 'cancelled' }),
+      save: vi.fn(),
+    };
+    const manager = { getRepository: vi.fn().mockReturnValue(registrationRepository) };
+    registrationRepository.manager = {
+      transaction: vi.fn((callback) => callback(manager)),
+    };
+    const eventService = { expirePendingRegistrations: vi.fn().mockResolvedValue(0) };
+    const service = new PaymentService(registrationRepository as any, eventService as any);
+
+    await expect(
+      service.createPayment({ id: 5, userId: 7 } as any, 7),
+    ).rejects.toThrow('This registration is no longer payable');
+    expect(registrationRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('does not confirm payment after the reservation hold has expired', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    const registrationRepository = {
+      findOne: vi.fn().mockResolvedValue({
+        id: 5,
+        userId: 7,
+        status: 'pending',
+        holdExpiresAt: new Date(Date.now() - 1),
+      }),
+      save: vi.fn(),
+    };
+    const manager = { getRepository: vi.fn().mockReturnValue(registrationRepository) };
+    registrationRepository.manager = {
+      transaction: vi.fn((callback) => callback(manager)),
+    };
+    const eventService = { expirePendingRegistrations: vi.fn().mockResolvedValue(1) };
+    const service = new PaymentService(registrationRepository as any, eventService as any);
+
+    await expect(
+      service.createPayment({ id: 5, userId: 7 } as any, 7),
+    ).rejects.toThrow('reservation hold expired');
+    expect(registrationRepository.save).not.toHaveBeenCalled();
   });
 });

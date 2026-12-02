@@ -9,6 +9,7 @@ import {
 } from 'typeorm';
 
 import type { EventPass } from './event-pass.entity.js';
+import type { EventTimeSlot } from './event-time-slot.entity.js';
 
 @Entity('events')
 export class EventEntity {
@@ -30,11 +31,23 @@ export class EventEntity {
   @Column({ type: 'timestamp' })
   endDate: Date;
 
+  @Column({ name: 'time_zone', type: 'varchar', length: 100, nullable: true })
+  timeZone: string | null;
+
   @Column({ default: true })
   isActive: boolean;
 
+  @Column({ name: 'time_slots_enabled', default: false })
+  timeSlotsEnabled: boolean;
+
+  @Column({ name: 'dynamic_pricing_enabled', default: false })
+  dynamicPricingEnabled: boolean;
+
   @OneToMany('EventPass', 'event')
   passes: EventPass[];
+
+  @OneToMany('EventTimeSlot', 'event')
+  timeSlots: EventTimeSlot[];
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

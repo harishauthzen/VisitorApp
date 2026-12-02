@@ -30,6 +30,9 @@ The repository contains a React single-page application and a NestJS REST API ba
 - Create an account with email/phone OTP verification and sign in with email and password.
 - Request a password reset.
 - Reserve passes for an event and review registrations in **My events**.
+- Choose a date and time for events whose administrator has enabled time slots; events without time slots retain date-only booking. Event dates and slots use the event's stored IANA time zone.
+- See capacity-based price increases when enabled for an event. Pricing is independent of time-slot booking: date-only events use event-wide pass availability, while timed events use the selected pass's availability for that date and time.
+- Cancel a pending reservation. Pending reservations hold their places for 15 minutes; cancellation or expiry releases those places.
 - View registration and attendee details, including the QR code used for check-in.
 - View and update profile details.
 - Install the client as a progressive web app (PWA).
@@ -38,6 +41,8 @@ The repository contains a React single-page application and a NestJS REST API ba
 
 - View event and registration summaries from the administrator overview.
 - Create and edit events, and create, update, and manage pass capacity and pricing.
+- Enable time slots per event and add, disable, or re-enable dated time slots. Each pass's configured capacity applies independently to each time slot, with availability tracked by pass, date, and time.
+- Independently enable capacity-based pricing per event. The current policy increases the unit price by 5% below 50% remaining capacity, 10% below 25%, and 15% below 10%; a full inventory is unavailable rather than priced. Timed-event pricing uses the selected pass's remaining capacity for the selected time slot.
 - View all registrations or registrations for a particular event.
 - Inspect individual registration details.
 - Move events, passes, and registrations to the trash; restore them or permanently delete them.
@@ -48,6 +53,8 @@ The repository contains a React single-page application and a NestJS REST API ba
 
 - OTP delivery is **not configured**. In non-production mode, the API returns OTP codes to support local development. In production mode, signup and password recovery report that OTP delivery is unavailable. Configure a delivery provider before using these flows in production.
 - The payment endpoint is a **demo confirmation flow**, not a payment gateway. It marks a registration as confirmed only outside production and is explicitly disabled in production.
+- Time-slot booking and capacity-based pricing are disabled by default and configured per event. A timed slot takes its capacity from the event passes rather than requiring another capacity value; each pass can use its configured capacity at every active slot. Event and slot times use an IANA time zone (new events default to the administrator's browser time zone); slot dates and times must remain within the event start/end timestamps, including the event's start and end times on their respective dates. Pricing is calculated and snapshotted by the API when a reservation is created; displayed estimates may change if availability changes before submission.
+- New pending reservations hold capacity for 15 minutes. A background expiry check and booking/availability requests release expired holds; visitors can also cancel pending reservations from **My events**. Confirmed registrations cannot be cancelled through this visitor action.
 - This repository does not include an administrator account bootstrap script. An administrator account must be provisioned through your trusted deployment/database process.
 
 ## Application panels and routes
@@ -124,9 +131,10 @@ The backend is written in TypeScript with strict compiler options. The client is
 ## Data model
 
 - **User** — email, phone, password hash, profile fields, verification flags, and role.
-- **Event** — name, description, location, start/end timestamps, active state, and soft-delete timestamp.
+- **Event** — name, description, location, start/end timestamps, IANA time zone, active state, optional time-slot and dynamic-pricing settings, and soft-delete timestamp.
+- **EventTimeSlot** — event relationship, local booking date and time range, aggregate booked/held count, and active state. Per-pass capacity is derived from the associated event pass.
 - **EventPass** — event relationship, name, price, capacity, sold count, description, active state, and soft-delete metadata.
-- **EventRegistration** — attendee and user details, event/pass relationships, quantity, selected date, amount, status, QR token, check-in state, scan count, and historical event/pass snapshots.
+- **EventRegistration** — attendee and user details, event/pass/time-slot relationships, quantity, selected date and time snapshots, amount and price snapshots, pending-hold expiry, status, QR token, check-in state, and scan count.
 - **Otp** — email/phone, code, purpose, verification state, and expiry.
 
 Registrations keep event and pass snapshots so that historical details can still be displayed if the related event or pass is removed.
@@ -303,7 +311,7 @@ The backend is a JSON REST API. Protected endpoints require a bearer token in th
 | `/payment` | Demo registration payment confirmation and lookup | Signed-in visitor or administrator |
 | `/admin` | Administrator API check | Administrator |
 
-Common event operations include `GET /events`, `GET /events/:id`, `POST /events/:id/register`, administrator event/pass CRUD and restore endpoints, `POST /events/registrations/verify-qr`, and `GET /events/registrations/scan-count`. See the controllers under `backend/src/` for request DTOs, exact methods, and authorization guards.
+Common event operations include `GET /events`, `GET /events/:id`, `GET /events/:id/slots?date=YYYY-MM-DD&passId=<id>`, `POST /events/:id/register`, and `PATCH /events/registrations/:id/cancel`. The `passId` query parameter returns capacity for that pass at each time slot. Administrators can create, update, disable, re-enable, and remove slots through the `/events/:id/slots` endpoints; a slot with active reservations cannot be removed. See the controllers under `backend/src/` for request DTOs, exact methods, and authorization guards.
 
 ## Testing and quality
 

@@ -7,6 +7,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -14,6 +15,8 @@ import { AuthGuard } from '@nestjs/passport';
 import { CreateEventDto } from './dto/create-event.dto.js';
 import { CreateEventPassDto } from './dto/create-event-pass.dto.js';
 import { CreateRegistrationDto } from './dto/create-registration.dto.js';
+import { CreateEventTimeSlotDto } from './dto/create-event-time-slot.dto.js';
+import { UpdateEventTimeSlotDto } from './dto/update-event-time-slot.dto.js';
 import { EventService } from './event.service.js';
 import { AdminAuthGuard } from '../auth/guards/admin-guards.js';
 
@@ -74,6 +77,15 @@ export class EventController {
     return this.eventService.softDeleteRegistration(registrationID);
   }
 
+  @Patch('registrations/:id/cancel')
+  @UseGuards(AuthGuard(['user-jwt', 'admin-jwt']))
+  cancelPendingRegistration(
+    @Req() req: any,
+    @Param('id', ParseIntPipe) registrationId: number,
+  ) {
+    return this.eventService.cancelPendingRegistration(registrationId, req.user.id);
+  }
+
   @Patch('registrations/:id/restore')
   @UseGuards(AdminAuthGuard)
   restoreRegistration(@Param('id', ParseIntPipe) registrationID: number) {
@@ -88,7 +100,7 @@ export class EventController {
 
   @Get('deleted')
   @UseGuards(AdminAuthGuard)
-  getAllDeletedEvents(){
+  getAllDeletedEvents() {
     return this.eventService.getAllDeletedEvents();
   }
 
@@ -101,6 +113,19 @@ export class EventController {
   @Get(':id')
   getEventById(@Param('id', ParseIntPipe) id: number) {
     return this.eventService.getEventById(id);
+  }
+
+  @Get(':id/slots')
+  getEventTimeSlots(
+    @Param('id', ParseIntPipe) eventId: number,
+    @Query('date') slotDate?: string,
+    @Query('passId') passId?: string,
+  ) {
+    return this.eventService.getEventTimeSlots(
+      eventId,
+      slotDate,
+      passId === undefined ? undefined : Number(passId),
+    );
   }
 
   @Patch(':id')
@@ -144,6 +169,34 @@ export class EventController {
     @Body() dto: CreateEventPassDto,
   ) {
     return this.eventService.createPass(eventId, dto);
+  }
+
+  @Post(':id/slots')
+  @UseGuards(AdminAuthGuard)
+  createEventTimeSlot(
+    @Param('id', ParseIntPipe) eventId: number,
+    @Body() dto: CreateEventTimeSlotDto,
+  ) {
+    return this.eventService.createEventTimeSlot(eventId, dto);
+  }
+
+  @Patch(':id/slots/:slotId')
+  @UseGuards(AdminAuthGuard)
+  updateEventTimeSlot(
+    @Param('id', ParseIntPipe) eventId: number,
+    @Param('slotId', ParseIntPipe) slotId: number,
+    @Body() dto: UpdateEventTimeSlotDto,
+  ) {
+    return this.eventService.updateEventTimeSlot(eventId, slotId, dto);
+  }
+
+  @Delete(':id/slots/:slotId')
+  @UseGuards(AdminAuthGuard)
+  deleteEventTimeSlot(
+    @Param('id', ParseIntPipe) eventId: number,
+    @Param('slotId', ParseIntPipe) slotId: number,
+  ) {
+    return this.eventService.deleteEventTimeSlot(eventId, slotId);
   }
 
   @Get(':id/passes')

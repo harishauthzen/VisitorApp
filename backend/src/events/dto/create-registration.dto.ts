@@ -1,4 +1,4 @@
-import { IsDateString, IsEmail, IsNotEmpty, IsNumber, Matches, IsString, Min } from 'class-validator';
+import { IsDateString, IsEmail, IsNotEmpty, IsNumber, IsOptional, Matches, IsString, Min } from 'class-validator';
 import { NoEmoji } from '../../common/emojiValidator.decorator.js';
 
 export class CreateRegistrationDto {
@@ -30,4 +30,9 @@ export class CreateRegistrationDto {
   @IsNotEmpty()
   @IsNumber()
   passId: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  timeSlotId?: number;
 }

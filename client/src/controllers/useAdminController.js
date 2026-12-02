@@ -20,6 +20,7 @@ export function useAdminController(token) {
   const navigate = useNavigate()
   const route = getAdminRoute(location.pathname)
   const routeInitialized = useRef(false)
+  const lastActionErrorRef = useRef('')
   const { section, registrationId, eventId } = route
   const [summary, setSummary] = useState(null)
   const [events, setEvents] = useState([])
@@ -177,16 +178,19 @@ export function useAdminController(token) {
   }
 
 
-  async function runAction(action, message) {
+  async function runAction(action, message, refreshAfter = true) {
     setBusy(true)
     setError('')
+    lastActionErrorRef.current = ''
     try {
       const result = await action()
-      await refresh()
+      if (refreshAfter) await refresh()
       setNotice({ type: 'success', message })
       return result
     } catch (actionError) {
-      setError(actionError.message || 'The requested change could not be saved.')
+      const errorMessage = actionError.message || 'The requested change could not be saved.'
+      lastActionErrorRef.current = errorMessage
+      setError(errorMessage)
       return false
     } finally {
       setBusy(false)
@@ -218,6 +222,30 @@ export function useAdminController(token) {
         ? adminModel.updatePass(eventId, passId, details, token)
         : adminModel.createPass(eventId, details, token),
       passId ? 'Pass changes saved.' : 'Pass created.',
+    )
+  }
+
+  async function saveTimeSlot(eventId, details) {
+    return runAction(
+      () => adminModel.createTimeSlot(eventId, details, token),
+      'Time slot created.',
+      false,
+    )
+  }
+
+  async function updateTimeSlot(eventId, slotId, details) {
+    return runAction(
+      () => adminModel.updateTimeSlot(eventId, slotId, details, token),
+      details.isActive === false ? 'Time slot disabled.' : 'Time slot updated.',
+      false,
+    )
+  }
+
+  async function removeTimeSlot(eventId, slotId) {
+    return runAction(
+      () => adminModel.deleteTimeSlot(eventId, slotId, token),
+      'Time slot removed.',
+      false,
     )
   }
 
@@ -336,6 +364,7 @@ export function useAdminController(token) {
     deletedRegistrations,
     loading,
     error,
+    getLastError: () => lastActionErrorRef.current,
     busy,
     notice,
     dismissNotice: () => setNotice(null),
@@ -357,6 +386,9 @@ export function useAdminController(token) {
     restoreEvent,
     permanentlyDeleteEvent,
     savePass,
+    saveTimeSlot,
+    updateTimeSlot,
+    removeTimeSlot,
     removePass,
     restorePass,
     permanentlyDeletePass,

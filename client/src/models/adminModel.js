@@ -79,6 +79,29 @@ export const adminModel = {
     return request(`/events/${id}`, { token, cache: 'no-store' })
   },
 
+  createTimeSlot(eventId, details, token) {
+    return request(`/events/${eventId}/slots`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify(details),
+    })
+  },
+
+  updateTimeSlot(eventId, slotId, details, token) {
+    return request(`/events/${eventId}/slots/${slotId}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(details),
+    })
+  },
+
+  deleteTimeSlot(eventId, slotId, token) {
+    return request(`/events/${eventId}/slots/${slotId}`, {
+      token,
+      method: 'DELETE',
+    })
+  },
+
   verifyQr(qrToken, token) {
     return request('/events/registrations/verify-qr', {
       method: 'POST',

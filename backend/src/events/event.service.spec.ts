@@ -2,6 +2,103 @@ import { BadRequestException } from '@nestjs/common';
 import { describe, it, expect, vi } from 'vitest';
 import { EventController } from './event.controller.js';
 import { EventService } from './event.service.js';
+import { EventEntity } from './event.entity.js';
+import { EventPass } from './event-pass.entity.js';
+import { EventRegistration } from './event-registration.entity.js';
+import { EventTimeSlot } from './event-time-slot.entity.js';
+
+function makeRegistrationFixture({
+  eventOverrides = {},
+  passOverrides = {},
+  timeSlot = null,
+  timeSlotPassBooked = 0,
+  registrations = [],
+} = {}) {
+  const event = {
+    id: 7,
+    name: 'Event',
+    isActive: true,
+    timeSlotsEnabled: false,
+    dynamicPricingEnabled: false,
+    startDate: '2099-09-10T00:00:00.000Z',
+    endDate: '2099-09-15T23:59:59.000Z',
+    ...eventOverrides,
+  };
+  const pass = {
+    id: 1,
+    name: 'Standard',
+    totalSlots: 100,
+    soldSlots: 20,
+    price: 1000,
+    isActive: true,
+    eventId: event.id,
+    ...passOverrides,
+  };
+  const eventRepo = {
+    findOne: vi.fn().mockResolvedValue(event),
+    find: vi.fn().mockResolvedValue([]),
+    update: vi.fn().mockResolvedValue({ affected: 0 }),
+    save: vi.fn().mockImplementation(async (value) => value),
+  };
+  const passRepo = {
+    findOne: vi.fn().mockResolvedValue(pass),
+    find: vi.fn().mockResolvedValue([]),
+    save: vi.fn().mockImplementation(async (value) => value),
+  };
+  const timeSlotRepo = {
+    findOne: vi.fn().mockResolvedValue(timeSlot),
+    find: vi.fn().mockResolvedValue([]),
+    save: vi.fn().mockImplementation(async (value) => value),
+    remove: vi.fn().mockImplementation(async (value) => value),
+    create: vi.fn((value) => value),
+  };
+  const registrationQueryBuilder = {
+    withDeleted: vi.fn().mockReturnThis(),
+    select: vi.fn().mockReturnThis(),
+    where: vi.fn().mockReturnThis(),
+    andWhere: vi.fn().mockReturnThis(),
+    getRawOne: vi.fn().mockResolvedValue({ bookedSlots: timeSlotPassBooked }),
+  };
+  const registrationRepo = {
+    find: vi.fn().mockResolvedValue(registrations),
+    count: vi.fn().mockResolvedValue(0),
+    createQueryBuilder: vi.fn().mockReturnValue(registrationQueryBuilder),
+    findOne: vi.fn().mockImplementation(async ({ where }) =>
+      registrations.find((registration) =>
+        registration.id === where.id && registration.userId === where.userId,
+      ) ?? null),
+    create: vi.fn((value) => value),
+    save: vi.fn().mockImplementation(async (value) => ({ ...value, id: value.id ?? 9 })),
+  };
+  const repositories = new Map([
+    [EventEntity, eventRepo],
+    [EventPass, passRepo],
+    [EventRegistration, registrationRepo],
+    [EventTimeSlot, timeSlotRepo],
+  ]);
+  const manager = {
+    getRepository: vi.fn((entity) => repositories.get(entity)),
+  };
+  const dataSource = {
+    transaction: vi.fn((callback) => callback(manager)),
+  };
+  const service = new EventService(
+    dataSource as any,
+    passRepo as any,
+    registrationRepo as any,
+    eventRepo as any,
+    timeSlotRepo as any,
+  );
+  return {
+    service,
+    event,
+    pass,
+    timeSlotRepo,
+    passRepo,
+    registrationRepo,
+    dataSource,
+  };
+}
 
 describe('EventService', () => {
   it('returns empty collections for trash endpoints when no records are deleted', async () => {
@@ -104,93 +201,578 @@ describe('EventService', () => {
     );
   });
 
-  it('should register attendee when passes are available', async () => {
-    const passRepo = {
-      findOne: vi.fn().mockResolvedValue({
-        id: 1,
-        name: 'Premium',
-        totalSlots: 100,
-        soldSlots: 20,
-        price: 1500,
-        event: { id: 7 },
-      }),
-      save: vi.fn().mockImplementation(async (pass) => ({ ...pass })),
-    };
+  it('preserves date-only booking and stores a fixed-price pending hold by default', async () => {
+    const fixture = makeRegistrationFixture({
+      passOverrides: { name: 'Premium', price: 1500, soldSlots: 90 },
+    });
 
-    const registrationRepo = {
-      create: vi.fn((data) => data),
-      save: vi.fn().mockImplementation(async (data) => ({ ...data, id: 9 })),
-    };
-
-    const eventRepo = {
-      update: vi.fn().mockResolvedValue({ affected: 0 }),
-      findOne: vi.fn().mockResolvedValue({
-        id: 7,
-        name: 'Event',
-        isActive: true,
-        startDate: '2099-09-10T00:00:00.000Z',
-        endDate: '2099-09-15T23:59:59.000Z',
-      }),
-    };
-    const service = new EventService(
-      {} as any,
-      passRepo as any,
-      registrationRepo as any,
-      eventRepo as any,
-    );
-
-    const registration = await service.createRegistration({
+    const registration = await fixture.service.createRegistration({
       eventId: 7,
       passId: 1,
       attendeeName: 'John Doe',
       email: 'john@example.com',
       phone: '+1234567890',
       quantity: 5,
-      selectedDate: '2026-09-12',
+      selectedDate: '2099-09-12',
     },1);
 
-    expect(registration.quantity).toBe(5);
-    expect(passRepo.save).toHaveBeenCalled();
-    expect(registrationRepo.save).toHaveBeenCalled();
+    expect(registration).toMatchObject({
+      quantity: 5,
+      amount: 7500,
+      status: 'pending',
+      passPriceSnapshot: '1500',
+      priceIncreasePercentSnapshot: 0,
+      timeSlotId: null,
+    });
+    expect(registration.holdExpiresAt.getTime()).toBeGreaterThan(Date.now());
+    expect(fixture.pass.soldSlots).toBe(95);
+    expect(fixture.passRepo.save).toHaveBeenCalled();
+    expect(fixture.registrationRepo.save).toHaveBeenCalled();
+  });
+
+  it('applies capacity pricing independently to a normal event pass', async () => {
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { dynamicPricingEnabled: true },
+      passOverrides: { totalSlots: 100, soldSlots: 51, price: 1000 },
+    });
+
+    const registration = await fixture.service.createRegistration({
+      eventId: 7,
+      passId: 1,
+      attendeeName: 'Pricing Visitor',
+      email: 'pricing@example.com',
+      phone: '1234567890',
+      quantity: 2,
+      selectedDate: '2099-09-12',
+    }, 3);
+
+    expect(registration).toMatchObject({
+      amount: 2100,
+      passPriceSnapshot: '1050',
+      basePriceSnapshot: '1000',
+      priceIncreasePercentSnapshot: 5,
+    });
+    expect(fixture.pass.soldSlots).toBe(53);
+  });
+
+  it('returns a current server-calculated price for normal-event pass options', async () => {
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { dynamicPricingEnabled: true },
+      passOverrides: { soldSlots: 51, price: 1000 },
+    });
+    fixture.event.passes = [fixture.pass];
+
+    await expect(fixture.service.getEventById(7))
+      .resolves.toMatchObject({
+        passes: [{ priceIncreasePercent: 5, currentPrice: 1050 }],
+      });
+  });
+
+  it('requires and reserves an available event time slot', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 21,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true, dynamicPricingEnabled: true },
+      passOverrides: { price: 1000, totalSlots: 40 },
+      timeSlot: slot,
+      timeSlotPassBooked: 21,
+    });
+
+    const registration = await fixture.service.createRegistration({
+      eventId: 7,
+      passId: 1,
+      timeSlotId: 12,
+      attendeeName: 'Timed Visitor',
+      email: 'timed@example.com',
+      phone: '1234567890',
+      quantity: 2,
+      selectedDate: '2099-09-12',
+    }, 3);
+
+    expect(registration).toMatchObject({
+      timeSlotId: 12,
+      slotStartTimeSnapshot: '10:00',
+      amount: 2100,
+      priceIncreasePercentSnapshot: 5,
+    });
+    expect(slot.bookedSlots).toBe(23);
+    expect(fixture.pass.soldSlots).toBe(22);
+    expect(fixture.timeSlotRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
+    );
+    expect(fixture.passRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
+    );
+  });
+
+  it('creates non-overlapping slots only for opted-in events', async () => {
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true },
+    });
+    const slotDetails = {
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+    };
+
+    await expect(fixture.service.createEventTimeSlot(7, slotDetails))
+      .resolves.toMatchObject({ eventId: 7, isActive: true });
+
+    fixture.timeSlotRepo.find.mockResolvedValue([{
+      id: 1,
+      slotDate: '2099-09-12',
+      startTime: '10:00:00',
+      endTime: '11:00:00',
+      isActive: true,
+    }]);
+    await expect(fixture.service.createEventTimeSlot(7, {
+      ...slotDetails,
+      startTime: '10:30',
+      endTime: '11:30',
+    })).rejects.toThrow('cannot overlap');
+
+    const dateOnlyFixture = makeRegistrationFixture();
+    await expect(dateOnlyFixture.service.createEventTimeSlot(7, slotDetails))
+      .rejects.toThrow('Enable time-slot booking');
+  });
+
+  it('allows disabling a slot even when it has existing bookings', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00:00',
+      endTime: '11:00:00',
+      bookedSlots: 8,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true },
+      timeSlot: slot,
+      passOverrides: { totalSlots: 3 },
+      timeSlotPassBooked: 2,
+    });
+
+    await expect(fixture.service.updateEventTimeSlot(7, 12, { isActive: false }))
+      .resolves.toMatchObject({ id: 12, isActive: false });
+    expect(fixture.timeSlotRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ isActive: false }),
+    );
+  });
+
+  it('allows a valid disabled slot to be enabled again', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00:00',
+      endTime: '11:00:00',
+      bookedSlots: 3,
+      isActive: false,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true, timeZone: 'Asia/Kolkata' },
+      timeSlot: slot,
+    });
+
+    await expect(fixture.service.updateEventTimeSlot(7, 12, {
+      isActive: true,
+    })).resolves.toMatchObject({ id: 12, isActive: true });
+  });
+
+  it('removes an empty slot but protects slots with active reservations', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 0,
+      isActive: false,
+    };
+    const fixture = makeRegistrationFixture({ timeSlot: slot });
+
+    await expect(fixture.service.deleteEventTimeSlot(7, 12))
+      .resolves.toEqual({ deleted: true });
+    expect(fixture.timeSlotRepo.remove).toHaveBeenCalledWith(slot);
+
+    fixture.registrationRepo.count.mockResolvedValue(1);
+    await expect(fixture.service.deleteEventTimeSlot(7, 12))
+      .rejects.toThrow('disable it instead');
+  });
+
+  it('rejects slot times outside event start and end bounds on boundary dates', async () => {
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
+        timeSlotsEnabled: true,
+        startDate: '2099-09-10T10:00:00.000Z',
+        endDate: '2099-09-10T18:00:00.000Z',
+      },
+    });
+
+    await expect(fixture.service.createEventTimeSlot(7, {
+      slotDate: '2099-09-10',
+      startTime: '09:59',
+      endTime: '10:30',
+    })).rejects.toThrow('cannot start before the event start time');
+
+    await expect(fixture.service.createEventTimeSlot(7, {
+      slotDate: '2099-09-10',
+      startTime: '17:30',
+      endTime: '18:01',
+    })).rejects.toThrow('cannot end after the event end time');
+  });
+
+  it('checks event boundaries in the event time zone instead of UTC', async () => {
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
+        timeSlotsEnabled: true,
+        timeZone: 'Asia/Kolkata',
+        startDate: '2099-09-10T03:30:00.000Z',
+        endDate: '2099-09-10T12:30:00.000Z',
+      },
+    });
+
+    await expect(fixture.service.createEventTimeSlot(7, {
+      slotDate: '2099-09-10',
+      startTime: '08:59',
+      endTime: '09:30',
+      timeZone: 'Asia/Kolkata',
+    })).rejects.toThrow('cannot start before the event start time');
+
+    await expect(fixture.service.createEventTimeSlot(7, {
+      slotDate: '2099-09-10',
+      startTime: '17:30',
+      endTime: '18:01',
+      timeZone: 'Asia/Kolkata',
+    })).rejects.toThrow('cannot end after the event end time');
+  });
+
+  it('allows each timed slot to use the pass capacity independently of other slots', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 3,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true },
+      passOverrides: { totalSlots: 3, soldSlots: 3 },
+      timeSlot: slot,
+      timeSlotPassBooked: 2,
+    });
+
+    const registration = await fixture.service.createRegistration({
+      eventId: 7,
+      passId: 1,
+      timeSlotId: 12,
+      attendeeName: 'Timed Visitor',
+      email: 'timed@example.com',
+      phone: '1234567890',
+      quantity: 1,
+      selectedDate: '2099-09-12',
+    }, 3);
+
+    expect(registration.timeSlotId).toBe(12);
+    expect(fixture.pass.soldSlots).toBe(4);
+  });
+
+  it('allows editing an unbooked slot schedule and rejects rescheduling a booked or overlapping slot', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-10',
+      startTime: '10:00:00',
+      endTime: '11:00:00',
+      bookedSlots: 0,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
+        timeSlotsEnabled: true,
+        startDate: '2099-09-10T09:00:00.000Z',
+        endDate: '2099-09-12T18:00:00.000Z',
+      },
+      timeSlot: slot,
+    });
+    fixture.timeSlotRepo.find.mockResolvedValue([
+      slot,
+      {
+        id: 13,
+        eventId: 7,
+        slotDate: '2099-09-11',
+        startTime: '14:00:00',
+        endTime: '15:00:00',
+        bookedSlots: 0,
+        isActive: true,
+      },
+    ]);
+
+    await expect(fixture.service.updateEventTimeSlot(7, 12, {
+      slotDate: '2099-09-11',
+      startTime: '11:30',
+      endTime: '12:30',
+    })).resolves.toMatchObject({
+      id: 12,
+      slotDate: '2099-09-11',
+      startTime: '11:30',
+      endTime: '12:30',
+    });
+
+    await expect(fixture.service.updateEventTimeSlot(7, 12, {
+      slotDate: '2099-09-11',
+      startTime: '14:30',
+      endTime: '15:30',
+    })).rejects.toThrow('cannot overlap');
+
+    slot.bookedSlots = 2;
+    await expect(fixture.service.updateEventTimeSlot(7, 12, {
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+    })).rejects.toThrow('cannot be moved or rescheduled');
+  });
+
+  it('rejects slot updates that cross the event start-time boundary', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 0,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
+        timeSlotsEnabled: true,
+        startDate: '2099-09-10T10:00:00.000Z',
+        endDate: '2099-09-10T18:00:00.000Z',
+      },
+      timeSlot: slot,
+    });
+
+    await expect(fixture.service.updateEventTimeSlot(7, 12, {
+      startTime: '09:30',
+    })).rejects.toThrow('cannot start before the event start time');
+  });
+
+  it('rejects event time changes that would leave an active slot outside its bounds', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-10',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 0,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
+        timeSlotsEnabled: true,
+        startDate: '2099-09-10T10:00:00.000Z',
+        endDate: '2099-09-10T18:00:00.000Z',
+      },
+    });
+    fixture.timeSlotRepo.find.mockResolvedValue([slot]);
+
+    await expect(fixture.service.updateEvent(7, {
+      startDate: '2099-09-10T10:30:00.000Z',
+    })).rejects.toThrow('cannot start before the event start time');
+  });
+
+  it('keeps time-slot mode enabled while active timed reservations exist', async () => {
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true },
+    });
+    fixture.registrationRepo.count.mockResolvedValue(1);
+
+    await expect(fixture.service.updateEvent(7, {
+      timeSlotsEnabled: false,
+    })).rejects.toThrow('disable individual slots instead');
+  });
+
+  it('returns fresh slot availability and its current pricing tier', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00:00',
+      endTime: '11:00:00',
+      bookedSlots: 51,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true, dynamicPricingEnabled: true },
+      passOverrides: { totalSlots: 100 },
+      timeSlotPassBooked: 51,
+    });
+    fixture.timeSlotRepo.find.mockResolvedValue([slot]);
+
+    await expect(fixture.service.getEventTimeSlots(7, slot.slotDate, 1))
+      .resolves.toMatchObject([
+        { id: 12, remainingCapacity: 49, priceIncreasePercent: 5 },
+      ]);
+  });
+
+  it('rejects a time-slot booking that omits its slot or exceeds its remaining capacity', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 2,
+      isActive: true,
+    };
+    const fixture = makeRegistrationFixture({
+      eventOverrides: { timeSlotsEnabled: true },
+      passOverrides: { totalSlots: 3 },
+      timeSlotPassBooked: 2,
+      timeSlot: slot,
+    });
+    const details = {
+      eventId: 7,
+      passId: 1,
+      attendeeName: 'Timed Visitor',
+      email: 'timed@example.com',
+      phone: '1234567890',
+      quantity: 2,
+      selectedDate: '2099-09-12',
+    };
+
+    await expect(fixture.service.createRegistration(details, 3))
+      .rejects.toThrow('Choose an available time slot');
+    await expect(fixture.service.createRegistration({ ...details, timeSlotId: 12 }, 3))
+      .rejects.toThrow('Not enough places remain');
+    await expect(fixture.service.createRegistration({
+      ...details,
+      timeSlotId: 12,
+      quantity: 1,
+      selectedDate: '2099-09-13',
+    }, 3)).rejects.toThrow('not available for this date');
+    expect(slot.bookedSlots).toBe(2);
+    expect(fixture.pass.soldSlots).toBe(20);
+  });
+
+  it('releases pending pass and time-slot inventory when the owner cancels', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 23,
+      isActive: true,
+    };
+    const registration = {
+      id: 9,
+      userId: 3,
+      status: 'pending',
+      passId: 1,
+      timeSlotId: 12,
+      quantity: 2,
+    };
+    const fixture = makeRegistrationFixture({
+      timeSlot: slot,
+      registrations: [registration],
+      passOverrides: { soldSlots: 22 },
+    });
+
+    await expect(fixture.service.cancelPendingRegistration(9, 3))
+      .resolves.toMatchObject({ status: 'cancelled' });
+    expect(fixture.pass.soldSlots).toBe(20);
+    expect(slot.bookedSlots).toBe(21);
+  });
+
+  it('prevents another user from cancelling a reservation', async () => {
+    const registration = {
+      id: 9,
+      userId: 3,
+      status: 'pending',
+      passId: 1,
+      quantity: 2,
+    };
+    const fixture = makeRegistrationFixture({
+      registrations: [registration],
+      passOverrides: { soldSlots: 22 },
+    });
+
+    await expect(fixture.service.cancelPendingRegistration(9, 4))
+      .rejects.toThrow('Registration not found');
+    expect(fixture.pass.soldSlots).toBe(22);
+  });
+
+  it('does not allow a visitor to cancel a confirmed registration', async () => {
+    const registration = {
+      id: 9,
+      userId: 3,
+      status: 'confirmed',
+      passId: 1,
+      quantity: 2,
+    };
+    const fixture = makeRegistrationFixture({
+      registrations: [registration],
+      passOverrides: { soldSlots: 22 },
+    });
+
+    await expect(fixture.service.cancelPendingRegistration(9, 3))
+      .rejects.toThrow('Only pending registrations');
+    expect(fixture.pass.soldSlots).toBe(22);
+  });
+
+  it('expires pending holds and releases inventory exactly once', async () => {
+    const slot = {
+      id: 12,
+      eventId: 7,
+      slotDate: '2099-09-12',
+      startTime: '10:00',
+      endTime: '11:00',
+      bookedSlots: 23,
+      isActive: true,
+    };
+    const expiredRegistration = {
+      id: 9,
+      userId: 3,
+      status: 'pending',
+      passId: 1,
+      timeSlotId: 12,
+      quantity: 2,
+    };
+    const fixture = makeRegistrationFixture({
+      timeSlot: slot,
+      registrations: [expiredRegistration],
+      passOverrides: { soldSlots: 22 },
+    });
+
+    await expect(fixture.service.expirePendingRegistrations()).resolves.toBe(1);
+    expect(expiredRegistration.status).toBe('cancelled');
+    expect(fixture.pass.soldSlots).toBe(20);
+    expect(slot.bookedSlots).toBe(21);
   });
 
   it('should reject registration when requested slots exceed available capacity', async () => {
-    const passRepo = {
-      findOne: vi.fn().mockResolvedValue({
-        id: 1,
-        name: 'Basic',
+    const fixture = makeRegistrationFixture({
+      passOverrides: {
+        eventId: 2,
         totalSlots: 10,
         soldSlots: 8,
         price: 500,
-        event: { id: 2 },
-      }),
-      save: vi.fn().mockImplementation(async (pass) => ({ ...pass })),
-    };
-
-    const registrationRepo = {
-      create: vi.fn((data) => data),
-      save: vi.fn(),
-    };
-
-    const eventRepo = {
-      update: vi.fn().mockResolvedValue({ affected: 0 }),
-      findOne: vi.fn().mockResolvedValue({
-        id: 2,
-        name: 'Event',
-        isActive: true,
-        startDate: '2099-09-10T00:00:00.000Z',
-        endDate: '2099-09-15T23:59:59.000Z',
-      }),
-    };
-    const service = new EventService(
-      {} as any,
-      passRepo as any,
-      registrationRepo as any,
-      eventRepo as any,
-    );
-
+      },
+      eventOverrides: { id: 2 },
+    });
     await expect(
-      service.createRegistration({
+      fixture.service.createRegistration({
         eventId: 2,
         passId: 1,
         attendeeName: 'Jane Doe',
@@ -203,61 +785,34 @@ describe('EventService', () => {
   });
 
   it('should reject registration dates outside the event date range', async () => {
-    const passRepo = {
-      findOne: vi.fn().mockResolvedValue({
-        id: 1,
-        name: 'Standard',
-        totalSlots: 50,
-        soldSlots: 5,
-        price: 1000,
-        event: {
-          id: 8,
-          startDate: '2026-09-10T00:00:00.000Z',
-          endDate: '2026-09-15T23:59:59.000Z',
-        },
-      }),
-      save: vi.fn().mockImplementation(async (pass) => ({ ...pass })),
-    };
-
-    const registrationRepo = {
-      create: vi.fn((data) => data),
-      save: vi.fn().mockImplementation(async (data) => ({ ...data, id: 10 })),
-    };
-
-    const eventRepo = {
-      update: vi.fn().mockResolvedValue({ affected: 0 }),
-      findOne: vi.fn().mockResolvedValue({
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
         id: 8,
-        name: 'Event',
-        isActive: true,
         startDate: '2026-09-10T00:00:00.000Z',
         endDate: '2026-09-15T23:59:59.000Z',
-      }),
-    };
-    const service = new EventService(
-      {} as any,
-      passRepo as any,
-      registrationRepo as any,
-      eventRepo as any,
-    );
+      },
+      passOverrides: { eventId: 8, totalSlots: 50, soldSlots: 5 },
+    });
 
     await expect(
-      service.createRegistration({
+      fixture.service.createRegistration({
         eventId: 8,
         passId: 1,
         attendeeName: 'Valid Day',
         email: 'valid@example.com',
+        phone: '1234567890',
         quantity: 1,
         selectedDate: '2026-09-12',
       },1),
     ).resolves.toMatchObject({ selectedDate: '2026-09-12' });
 
     await expect(
-      service.createRegistration({
+      fixture.service.createRegistration({
         eventId: 8,
         passId: 1,
         attendeeName: 'Invalid Day',
         email: 'invalid@example.com',
+        phone: '1234567890',
         quantity: 1,
         selectedDate: '2026-09-16',
       },1),
@@ -302,6 +857,17 @@ describe('EventService', () => {
     ).resolves.toEqual({ id: 77 });
 
     expect(createRegistration).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes the authenticated account id to pending-reservation cancellation', async () => {
+    const cancelPendingRegistration = vi.fn().mockResolvedValue({ id: 15, status: 'cancelled' });
+    const controller = new EventController({ cancelPendingRegistration } as any);
+
+    await expect(controller.cancelPendingRegistration(
+      { user: { id: 42 } } as any,
+      15,
+    )).resolves.toMatchObject({ status: 'cancelled' });
+    expect(cancelPendingRegistration).toHaveBeenCalledWith(15, 42);
   });
 
   it('should update an event and a pass by id for admin management', async () => {

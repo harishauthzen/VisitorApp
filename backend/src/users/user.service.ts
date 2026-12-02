@@ -97,7 +97,7 @@ export class UsersService {
             where: {
                 userId: userId
             },
-            relations: { event: true, pass: true }
+            relations: { event: true, pass: true, timeSlot: true }
         });
 
         if (!registratedEvents || registratedEvents.length === 0) {
@@ -123,11 +123,16 @@ export class UsersService {
                 name: registration.pass?.name ??
                     registration.passNameSnapshot ??
                     'Deleted pass',
-                price: registration.pass?.price ??
-                    registration.passPriceSnapshot,
+                price: registration.passPriceSnapshot ??
+                    registration.pass?.price,
             },
             amount: registration.amount,
             selectedDate: registration.selectedDate,
+            slotStartTime: registration.slotStartTimeSnapshot,
+            slotEndTime: registration.slotEndTimeSnapshot,
+            holdExpiresAt: registration.holdExpiresAt,
+            basePriceSnapshot: registration.basePriceSnapshot,
+            priceIncreasePercentSnapshot: registration.priceIncreasePercentSnapshot,
             status: registration.status,
             quantity: registration.quantity,
         }));
@@ -140,7 +145,7 @@ export class UsersService {
             where: {
                 id: registrationId,
             },
-            relations: { event: true, pass: true }
+            relations: { event: true, pass: true, timeSlot: true }
         });
 
         if (!registration || registration.userId !== userId) {
@@ -164,11 +169,16 @@ export class UsersService {
                 name: registration.pass?.name ??
                     registration.passNameSnapshot ??
                     'Deleted pass',
-                price: registration.pass?.price ??
-                    registration.passPriceSnapshot,
+                price: registration.passPriceSnapshot ??
+                    registration.pass?.price,
             },
             amount: registration.amount,
             selectedDate: registration.selectedDate,
+            slotStartTime: registration.slotStartTimeSnapshot,
+            slotEndTime: registration.slotEndTimeSnapshot,
+            holdExpiresAt: registration.holdExpiresAt,
+            basePriceSnapshot: registration.basePriceSnapshot,
+            priceIncreasePercentSnapshot: registration.priceIncreasePercentSnapshot,
             status: registration.status,
             quantity: registration.quantity,
             qrToken: registration.status === 'confirmed' ? registration.qrToken : undefined,

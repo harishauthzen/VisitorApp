@@ -1027,6 +1027,12 @@ h1,
   font: 700 19px 'Manrope', sans-serif;
 }
 
+.event-pass-price-note {
+  margin: 7px 0 0;
+  color: #78877f;
+  font-size: 11px;
+}
+
 .event-pass-card h3 {
   margin: 8px 0 16px;
   color: var(--ink);
@@ -2367,6 +2373,31 @@ h1,
   text-align: end;
 }
 
+.registration-cancel-button {
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: #a64b45;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-align: end;
+}
+
+.registration-cancel-button:disabled {
+  cursor: wait;
+  opacity: .6;
+}
+
+.registration-hold-expiry {
+  max-width: 150px;
+  color: #7e8d85;
+  font-size: 10px;
+  text-align: right;
+}
+
 .registration-view-button {
   border: 0;
   min-height: 34px;
@@ -2600,6 +2631,19 @@ h1,
   text-align: right;
 }
 
+.registration-detail-actions {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.registration-detail-actions small {
+  flex-basis: 100%;
+  color: #7e8d85;
+  font-size: 12px;
+}
 
 .registration-qr-code {
   position: relative;

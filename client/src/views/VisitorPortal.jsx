@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import NameInput from './NameInput.jsx'
+import DateTimePicker from './DateTimePicker.jsx'
 import { sanitizeName } from '../utils/nameText.js'
+import { formatDateKey, getBrowserTimeZone, getDateTimeParts } from '../utils/eventTime.js'
 import { QRCodeSVG } from 'qrcode.react'
 
 const eventImages = [
@@ -14,18 +16,24 @@ function imageUrl(id, width = 1000) {
   return `https://images.unsplash.com/${id}?auto=format&fit=crop&w=${width}&q=82`
 }
 
-function dateLabel(value, options = { month: 'short', day: 'numeric', year: 'numeric' }) {
+function dateLabel(value, options = { month: 'short', day: 'numeric', year: 'numeric' }, timeZone) {
   if (!value) return 'Date to be announced'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? 'Date to be announced' : date.toLocaleDateString('en-US', options)
+  return Number.isNaN(date.getTime())
+    ? 'Date to be announced'
+    : date.toLocaleDateString('en-US', { ...options, ...(timeZone ? { timeZone } : {}) })
 }
 
-function timeLabel(value) {
+function timeLabel(value, timeZone) {
   if (!value) return ''
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? ''
-    : date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+    : date.toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      ...(timeZone ? { timeZone } : {}),
+    })
 }
 
 function formatMoney(value) {
@@ -90,7 +98,7 @@ function Header({ visitor }) {
         <span>gather<span className="brand-period">.</span></span>
       </a>
       <div className="header-actions">
-        {visitor.role === 'admin' && visitor.adminVisitorMode && <button className="return-user-button" onClick={visitor.returnToAdmin}>← <span>Admin panel</span></button>}
+        {visitor.role === 'admin' && <button className="return-user-button" onClick={visitor.returnToAdmin}>← <span>Admin panel</span></button>}
         {visitor.token ? (
           <div className="account-menu" ref={profileMenuRef} onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setProfileMenuOpen(false)
@@ -141,6 +149,7 @@ function Hero({ featuredEvent, onExplore }) {
 function EventCard({ event, index, onOpen }) {
   const image = eventImages[index % eventImages.length]
   const ended = event.isActive === false
+  const timeZone = event.timeZone || getBrowserTimeZone()
   return (
     <article className={`event-card${ended ? ' event-card-ended' : ''}`}>
       <button className="event-image-button" disabled={ended} onClick={() => onOpen(event)} aria-label={ended ? `${event.name}, event ended` : `View ${event.name}`}>
@@ -149,7 +158,7 @@ function EventCard({ event, index, onOpen }) {
         {!ended && <span className="image-arrow" aria-hidden="true">↗</span>}
       </button>
       <div className="event-card-content">
-        <div className="event-card-date">{dateLabel(event.startDate, { month: 'short', day: 'numeric' }).toUpperCase()}</div>
+        <div className="event-card-date">{dateLabel(event.startDate, { month: 'short', day: 'numeric' }, timeZone).toUpperCase()}</div>
         <h3>{event.name}</h3>
         <p className="event-card-description">{event.description || 'A good reason to get out, meet up, and make a day of it.'}</p>
         <div className="event-card-meta">
@@ -167,6 +176,7 @@ function EventDetails({ event, loading, onClose, onReserve }) {
 
   const passes = Array.isArray(event.passes) ? event.passes.filter((pass) => pass.isActive !== false) : []
   const image = eventImages[(Number(event.id) || 0) % eventImages.length]
+  const timeZone = event.timeZone || getBrowserTimeZone()
 
   return (
     <article className="event-detail-page">
@@ -179,8 +189,8 @@ function EventDetails({ event, loading, onClose, onReserve }) {
       <div className="event-detail-body">
         <section className="event-overview">
           <ScrollReveal className="event-date-facts">
-            <div><span>DATES</span><strong>{dateLabel(event.startDate)}{event.endDate && new Date(event.endDate).toDateString() !== new Date(event.startDate).toDateString() ? ` – ${dateLabel(event.endDate)}` : ''}</strong></div>
-            <div><span>START TIME</span><strong>{timeLabel(event.startDate) || 'See event schedule'}</strong></div>
+            <div><span>DATES</span><strong>{dateLabel(event.startDate, undefined, timeZone)}{event.endDate && getDateTimeParts(event.endDate, timeZone).date !== getDateTimeParts(event.startDate, timeZone).date ? ` – ${dateLabel(event.endDate, undefined, timeZone)}` : ''}</strong></div>
+            <div><span>START TIME · {timeZone}</span><strong>{timeLabel(event.startDate, timeZone) || 'See event schedule'}</strong></div>
             <div><span>LOCATION</span><strong>{event.location || 'To be announced'}</strong></div>
             <div><span>STATUS</span><strong className={event.isActive === false ? 'detail-inactive' : 'detail-active'}>{event.isActive === false ? 'Registration closed' : 'Registration open'}</strong></div>
           </ScrollReveal>
@@ -189,16 +199,21 @@ function EventDetails({ event, loading, onClose, onReserve }) {
         <section className="event-passes-section">
           <ScrollReveal className="passes-section-heading"><div><p className="eyebrow">PICK YOUR EXPERIENCE</p><h2>Passes & inclusions</h2></div><span>{passes.length} {passes.length === 1 ? 'pass type' : 'pass types'}</span></ScrollReveal>
           {passes.length ? <div className="event-pass-grid">{passes.map((pass) => {
-            const remaining = Math.max(0, Number(pass.totalSlots || 0) - Number(pass.soldSlots || 0))
+            const remaining = event.timeSlotsEnabled
+              ? Number(pass.totalSlots || 0)
+              : Math.max(0, Number(pass.totalSlots || 0) - Number(pass.soldSlots || 0))
             const soldOut = remaining === 0
-            const capacity = Number(pass.totalSlots || 0) > 0 ? Math.min(100, Number(pass.soldSlots || 0) / Number(pass.totalSlots) * 100) : 0
+            const capacity = !event.timeSlotsEnabled && Number(pass.totalSlots || 0) > 0
+              ? Math.min(100, Number(pass.soldSlots || 0) / Number(pass.totalSlots) * 100)
+              : 0
             return <ScrollReveal className="event-pass-reveal" key={pass.id}>
               <article className="event-pass-card">
-                <div className="event-pass-topline"><span>PASS {String(pass.id).padStart(2, '0')}</span><strong>{formatPrice(pass.price)}</strong></div>
+                <div className="event-pass-topline"><span>PASS {String(pass.id).padStart(2, '0')}</span><strong>{formatPrice(event.dynamicPricingEnabled && !event.timeSlotsEnabled ? pass.currentPrice : pass.price)}</strong></div>
+                {event.dynamicPricingEnabled && <p className="event-pass-price-note">{event.timeSlotsEnabled ? 'Price is based on the time selected.' : pass.priceIncreasePercent > 0 ? `Includes a ${pass.priceIncreasePercent}% capacity increase.` : 'Current price may increase as capacity fills.'}</p>}
                 <h3>{pass.name}</h3>
                 <p className="event-pass-inclusion-title">What’s included</p>
                 <p className="event-pass-description">{pass.description || 'Pass details have not been provided.'}</p>
-                <div className="event-pass-capacity"><div><span>{soldOut ? 'Sold out' : `${remaining} spots remaining`}</span><span>{pass.totalSlots} total</span></div><div className="capacity-track"><span style={{ width: `${capacity}%` }} /></div></div>
+                <div className="event-pass-capacity"><div><span>{soldOut ? 'Sold out' : event.timeSlotsEnabled ? `${remaining} places per time slot` : `${remaining} spots remaining`}</span><span>{pass.totalSlots} total</span></div>{!event.timeSlotsEnabled && <div className="capacity-track"><span style={{ width: `${capacity}%` }} /></div>}</div>
                 <button className="primary-button event-pass-cta" disabled={soldOut || event.isActive === false} onClick={() => onReserve(pass)}>{soldOut ? 'Sold out' : 'Reserve this pass'} <span aria-hidden="true">→</span></button>
               </article>
             </ScrollReveal>
@@ -398,24 +413,83 @@ function BookingDialog({ visitor }) {
   const [error, setError] = useState('')
   const [quantity, setQuantity] = useState(1)
   const event = visitor.bookingEvent
+  const timeZone = event?.timeZone || getBrowserTimeZone()
+  const initialDate = event ? getDateTimeParts(event.startDate, timeZone).date : ''
+  const [selectedDate, setSelectedDate] = useState(initialDate)
+  const [selectedTimeSlotId, setSelectedTimeSlotId] = useState('')
+  const [slotResult, setSlotResult] = useState(null)
   const pass = visitor.selectedPass
-  if (!visitor.bookingOpen || !event || !pass) return null
+  const startDate = event ? getDateTimeParts(event.startDate, timeZone).date : ''
+  const endDate = event ? getDateTimeParts(event.endDate, timeZone).date : ''
+  const eventId = event?.id
+  const usesTimeSlots = event?.timeSlotsEnabled === true
+  const isBookingOpen = visitor.bookingOpen
+  const getEventTimeSlots = visitor.getEventTimeSlots
 
-  const startDate = new Date(event.startDate)
-  const endDate = new Date(event.endDate)
-  const remaining = Math.max(0, Number(pass.totalSlots || 0) - Number(pass.soldSlots || 0))
+  useEffect(() => {
+    if (!isBookingOpen || !usesTimeSlots || !eventId || !selectedDate) return undefined
+
+    let active = true
+    getEventTimeSlots(eventId, selectedDate, pass?.id)
+      .then((result) => {
+        if (active) setSlotResult({
+          slotDate: selectedDate,
+          slots: Array.isArray(result) ? result : [],
+          error: '',
+        })
+      })
+      .catch((requestError) => {
+        if (active) {
+          setSlotResult({
+            slotDate: selectedDate,
+            slots: [],
+            error: requestError.message || 'Unable to load times for this date.',
+          })
+        }
+      })
+
+    return () => { active = false }
+  }, [isBookingOpen, usesTimeSlots, eventId, selectedDate, pass?.id, getEventTimeSlots])
+
+  if (!isBookingOpen || !event || !pass) return null
+
+  const timeSlots = slotResult?.slotDate === selectedDate ? slotResult.slots : []
+  const timeSlotsLoading = usesTimeSlots && Boolean(selectedDate) && slotResult?.slotDate !== selectedDate
+  const timeSlotsError = slotResult?.slotDate === selectedDate ? slotResult.error : ''
+  const selectedTimeSlot = timeSlots.find((slot) => Number(slot.id) === Number(selectedTimeSlotId))
+  const remainingPassSlots = usesTimeSlots
+    ? Number(pass.totalSlots || 0)
+    : Math.max(0, Number(pass.totalSlots || 0) - Number(pass.soldSlots || 0))
+  const remaining = Math.min(
+    remainingPassSlots,
+    usesTimeSlots ? Number(selectedTimeSlot?.remainingCapacity || 0) : remainingPassSlots,
+  )
+  const priceIncreasePercent = !event.dynamicPricingEnabled
+    ? 0
+    : usesTimeSlots
+      ? Number(selectedTimeSlot?.priceIncreasePercent || 0)
+      : Number(pass.priceIncreasePercent || 0)
+  const unitPrice = usesTimeSlots
+    ? Math.round(Number(pass.price || 0) * (1 + priceIncreasePercent / 100) * 100) / 100
+    : Number(pass.currentPrice ?? pass.price)
+  const selectedQuantity = Math.min(quantity, Math.max(remaining, 1))
 
   async function handleSubmit(formEvent) {
     formEvent.preventDefault()
     setError('')
+    if (!selectedDate) {
+      setError('Please select a visit date.')
+      return
+    }
     const form = new FormData(formEvent.currentTarget)
     try {
       await visitor.submitReservation({
         attendeeName: sanitizeName(form.get('attendeeName')),
         email: form.get('email'),
         phone: form.get('phone'),
-        selectedDate: form.get('selectedDate'),
+        selectedDate,
         quantity: Number(form.get('quantity')),
+        ...(usesTimeSlots ? { timeSlotId: Number(form.get('timeSlotId')) } : {}),
       })
     } catch (err) {
       setError(err.message || 'We could not complete your reservation.')
@@ -428,7 +502,7 @@ function BookingDialog({ visitor }) {
         <button className="dialog-close" onClick={() => visitor.setBookingOpen(false)} aria-label="Close reservation">×</button>
         <p className="eyebrow">ONE STEP FROM A GOOD DAY</p>
         <h2 id="booking-title">Reserve your spot</h2>
-        <div className="booking-summary"><div><strong>{event.name}</strong><span>{pass.name} · {formatPrice(pass.price)} per person</span></div><span className="summary-date">{dateLabel(event.startDate, { month: 'short', day: 'numeric' })}</span></div>
+        <div className="booking-summary"><div><strong>{event.name}</strong><span>{pass.name} · {formatPrice(unitPrice)} per person{priceIncreasePercent > 0 ? ` (${priceIncreasePercent}% capacity increase)` : ''}</span></div><span className="summary-date">{selectedDate ? formatDateKey(selectedDate, { month: 'short', day: 'numeric' }) : ''}{selectedTimeSlot ? ` · ${String(selectedTimeSlot.startTime).slice(0, 5)}` : ''}</span></div>
         <form className="form-stack" onSubmit={handleSubmit}>
           <label>Attendee name<NameInput name="attendeeName" autoComplete="name" placeholder="Full name" required /></label>
           <div className="form-grid">
@@ -436,13 +510,21 @@ function BookingDialog({ visitor }) {
             <label>Phone number<input name="phone" type="tel" autoComplete="tel" inputMode="numeric" pattern="[0-9]{10}" minLength="10" maxLength="10" placeholder="10-digit phone number" title="Enter exactly 10 digits" required /></label>
           </div>
           <div className="form-grid">
-            <label>Visit date<input name="selectedDate" type="date" min={startDate.toISOString().slice(0, 10)} max={endDate.toISOString().slice(0, 10)} defaultValue={startDate.toISOString().slice(0, 10)} required /></label>
-            <label>People<select name="quantity" value={Math.min(quantity, remaining) || 1} onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))}>{Array.from({ length: Math.min(10, remaining) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>)}</select></label>
+            <label>Visit date<DateTimePicker type="date" name="selectedDate" label="Visit date" min={startDate} max={endDate} value={selectedDate} onChange={(nextDate) => { setSelectedDate(nextDate); setSelectedTimeSlotId('') }} placeholder="Select visit date" required /></label>
+            {!usesTimeSlots && <label>People<select name="quantity" value={selectedQuantity} onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))}>{Array.from({ length: Math.min(10, remainingPassSlots) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>)}</select></label>}
           </div>
+          {usesTimeSlots && <>
+            <label>Visit time<select name="timeSlotId" value={selectedTimeSlotId} onChange={(changeEvent) => setSelectedTimeSlotId(changeEvent.target.value)} required disabled={timeSlotsLoading || !timeSlots.length}>
+              <option value="">{timeSlotsLoading ? 'Loading available times…' : timeSlots.length ? 'Select a time' : 'No times available for this date'}</option>
+              {timeSlots.filter((slot) => Number(slot.remainingCapacity) > 0).map((slot) => <option key={slot.id} value={slot.id}>{String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)} · {slot.remainingCapacity} places left</option>)}
+            </select></label>
+            <label>People<select name="quantity" value={selectedQuantity} onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))} disabled={!selectedTimeSlot}>{Array.from({ length: Math.min(10, remaining) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>)}</select></label>
+          </>}
+          {timeSlotsError && <p className="form-error" role="alert">{timeSlotsError}</p>}
           {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="booking-total"><span>Amount due at event</span><strong>{formatPrice((Number(pass.price) || 0) * quantity)}</strong></div>
+          <div className="booking-total"><span>Amount due at event</span><strong>{formatPrice(unitPrice * selectedQuantity)}</strong></div>
           <button className="primary-button full-button" disabled={visitor.submitting || !remaining}>{visitor.submitting ? 'Reserving…' : 'Confirm reservation'} <span aria-hidden="true">→</span></button>
-          <p className="booking-fineprint">Enter Your details to confirm reservation.</p>
+          <p className="booking-fineprint">{event.dynamicPricingEnabled ? 'Price is based on current remaining capacity and is confirmed when you reserve.' : 'Enter your details to confirm reservation.'} A 15-minute hold begins after the reservation is created.</p>
         </form>
       </section>
     </div>
@@ -506,11 +588,15 @@ function MyEventsPage({ visitor }) {
               <ScrollReveal className="registration-row-reveal" delay={Math.min(index * 70, 280)} key={registration.id || `${registration.event?.name || registration.eventNameSnapshot}-${registration.selectedDate}-${index}`}>
                 <article className="registration-row">
                   <div className="registration-date"><strong>{day}</strong><span>{month}</span></div>
-                  <div className="registration-main"><h2>{registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}</h2><p>{registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'}{(registration.pass?.price ?? registration.passPriceSnapshot) != null && ` · ${formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person`} · {registration.quantity} {registration.quantity === 1 ? 'attendee' : 'attendees'}{registration.attendeeName ? ` · ${registration.attendeeName}` : ''}</p></div>
+                  <div className="registration-main"><h2>{registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}</h2><p>{registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'}{(registration.pass?.price ?? registration.passPriceSnapshot) != null && ` · ${formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person`} · {registration.quantity} {registration.quantity === 1 ? 'attendee' : 'attendees'}{registration.attendeeName ? ` · ${registration.attendeeName}` : ''}{registration.slotStartTime && ` · ${String(registration.slotStartTime).slice(0, 5)}–${String(registration.slotEndTime).slice(0, 5)}`}</p></div>
                   <div className="registration-payment"><strong>{formatPrice(registration.amount)}</strong><span>Reservation total</span></div>
                   <div className="registration-status-block">
                     <span className={`registration-status status-${String(registration.status || 'pending').toLowerCase()}`}>{registration.status || 'pending'}</span>
-                    {String(registration.status || '').toLowerCase() === 'pending' && <button className="registration-pay-button" onClick={() => visitor.startDemoPayment(registration)}>Confirm payment</button>}
+                    {String(registration.status || '').toLowerCase() === 'pending' && <>
+                      <button className="registration-pay-button" onClick={() => visitor.startDemoPayment(registration)}>Confirm payment</button>
+                      <button className="registration-cancel-button" disabled={visitor.submitting} onClick={() => visitor.cancelPendingRegistration(registration.id)}>Cancel reservation</button>
+                      {registration.holdExpiresAt && <small className="registration-hold-expiry">Hold until {formatDate(registration.holdExpiresAt, true)}</small>}
+                    </>}
                   </div>
                   <button className="visitor-secondary-button row-edit-button registration-view-button" onClick={() => visitor.viewRegistration(registration.id)} aria-label={`View registration ${registration.id}`}><Icon name="eye" /> View</button>
                 </article>
@@ -607,13 +693,18 @@ function RegistrationDetailsPage({ visitor }) {
               <div><dt>Phone</dt><dd>{registration.phone || 'Not provided'}</dd></div>
               <div><dt>Event</dt><dd>{registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}</dd></div>
               <div><dt>Pass</dt><dd>{registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'}</dd></div>
-              {(registration.pass?.price ?? registration.passPriceSnapshot) != null && <div><dt>Pass price</dt><dd>{formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person</dd></div>}
+              {(registration.pass?.price ?? registration.passPriceSnapshot) != null &&               <div><dt>Pass price</dt><dd>{formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person{Number(registration.priceIncreasePercentSnapshot) > 0 ? ` (includes ${registration.priceIncreasePercentSnapshot}% capacity increase)` : ''}</dd></div>}
               <div><dt>Visit date</dt><dd>{formatDate(registration.selectedDate)}</dd></div>
+              {registration.slotStartTime && <div><dt>Visit time</dt><dd>{String(registration.slotStartTime).slice(0, 5)}–{String(registration.slotEndTime).slice(0, 5)}</dd></div>}
               <div><dt>Registered</dt><dd>{formatDate(registration.createdAt, true)}</dd></div>
               <div><dt>Quantity</dt><dd>{registration.quantity ?? 1}</dd></div>
               <div><dt>Amount</dt><dd>{formatMoney(registration.amount)}</dd></div>
               <div><dt>Payment status</dt><dd><span className={`payment-status ${registration.status || ''}`}>{registration.status || 'Unknown'}</span></dd></div>
             </dl>
+            {registration.status === 'pending' && <div className="registration-detail-actions">
+              <button className="secondary-button" disabled={visitor.submitting} onClick={() => visitor.cancelPendingRegistration(registration.id)}>Cancel reservation</button>
+              {registration.holdExpiresAt && <small>Places held until {formatDate(registration.holdExpiresAt, true)}.</small>}
+            </div>}
           </article>
         </ScrollReveal>
         <ScrollReveal className="registration-detail-reveal" delay={100}>
@@ -939,7 +1030,7 @@ function VisitorPortal({ visitor }) {
       </footer>
       {visitor.notice && <div className={`notice notice-${visitor.notice.type}`} role="status"><span>{visitor.notice.message}</span><button onClick={visitor.dismissNotice} aria-label="Dismiss notification">×</button></div>}
       {visitor.authOpen && <AuthDialog open onClose={() => visitor.setAuthOpen(false)} onSubmit={visitor.signIn} onRequestCode={visitor.requestSignupCode} onCompleteSignup={visitor.completeSignup} onRequestPasswordReset={visitor.requestPasswordReset} onResetPassword={visitor.resetPassword} submitting={visitor.submitting} intent={visitor.pendingPage} />}
-      <BookingDialog visitor={visitor} />
+      <BookingDialog key={visitor.bookingOpen ? visitor.bookingEvent?.id : 'closed'} visitor={visitor} />
       <DemoPaymentDialog visitor={visitor} />
     </div>
     <button className="back-to-top" type="button" onClick={scrollToTop} aria-label="Move to top">

@@ -955,6 +955,12 @@
 }
 
 .admin-modal-backdrop {
+  --admin-ink: #243c36;
+  --admin-muted: #73817b;
+  --admin-line: #e2e9e4;
+  --admin-bg: #f5f7f5;
+  --admin-green: #28735f;
+  --admin-coral: #c76c56;
   position: fixed;
   z-index: 20;
   inset: 0;
@@ -962,8 +968,11 @@
   display: grid;
   place-items: center;
   overflow-y: auto;
+  color: var(--admin-ink);
+  font-family: 'DM Sans', sans-serif;
   background: rgba(20, 43, 36, .48);
   backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
 }
 
 .admin-dialog {
@@ -975,7 +984,7 @@
   border-radius: 5px;
   background: white;
   box-shadow: 0 24px 80px rgba(17, 39, 31, .23);
-  animation: admin-dialog-in .18s ease both;
+  animation: admin-dialog-in .18s ease backwards;
 }
 
 .admin-dialog-heading {
@@ -1061,6 +1070,33 @@
   grid-column: 1 / -1;
 }
 
+.admin-feature-toggle {
+  grid-template-columns: 18px 1fr !important;
+  align-items: start;
+  gap: 10px !important;
+  padding: 10px 12px;
+  border: 1px solid #e3eae5;
+  border-radius: 3px;
+}
+
+.admin-feature-toggle input {
+  width: 16px;
+  min-height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--admin-green);
+}
+
+.admin-feature-toggle span {
+  display: grid;
+  gap: 3px;
+}
+
+.admin-feature-toggle small {
+  color: #89968f;
+  font-size: 11px;
+  font-weight: 400;
+}
+
 .admin-form-error {
   margin: 0;
   color: #a54e3e;
@@ -1118,13 +1154,19 @@
 
 .compact-button {
   min-height: 34px;
-  padding: 0 7px;
+  padding: 0 9px;
+  gap: 5px;
   font-size: 12px;
 }
 
 .compact-button .admin-icon {
   width: 13px;
   height: 13px;
+}
+
+.managed-pass-actions button:disabled {
+  opacity: .52;
+  cursor: not-allowed;
 }
 
 .managed-pass-list {
@@ -1161,6 +1203,9 @@
 
 .managed-pass-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
 }
 
@@ -1185,8 +1230,10 @@
 }
 
 .nested-backdrop {
-  z-index: 30;
-  background: rgba(20, 43, 36, .27);
+  z-index: 1200;
+  background: rgba(20, 43, 36, .32);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
 }
 
 .pass-editor {

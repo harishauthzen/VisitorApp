@@ -1,4 +1,4 @@
-import { IsDateString, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsDateString, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 import { NoEmoji } from '../../common/emojiValidator.decorator.js';
 
 export class CreateEventDto {
@@ -23,4 +23,17 @@ export class CreateEventDto {
   @IsNotEmpty()
   @IsDateString()
   endDate: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  timeZone?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  timeSlotsEnabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  dynamicPricingEnabled?: boolean;
 }

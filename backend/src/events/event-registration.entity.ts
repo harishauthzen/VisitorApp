@@ -11,6 +11,7 @@ import {
 
 import type { EventEntity } from './event.entity.js';
 import type { EventPass } from './event-pass.entity.js';
+import type { EventTimeSlot } from './event-time-slot.entity.js';
 import type { User } from '../users/user.entity.js';
 
 @Entity('event_registrations')
@@ -44,6 +45,9 @@ export class EventRegistration {
   @Column({ default: 'pending' })
   status: 'confirmed' | 'pending' | 'cancelled';
 
+  @Column({ name: 'hold_expires_at', type: 'timestamptz', nullable: true })
+  holdExpiresAt: Date | null;
+
   @Column({ name: 'user_id' })
   userId: number;
 
@@ -74,6 +78,19 @@ export class EventRegistration {
   @JoinColumn({ name: 'pass_id' })
   pass: EventPass | null;
 
+  @Column({ name: 'time_slot_id', nullable: true })
+  timeSlotId: number | null;
+
+  @ManyToOne('EventTimeSlot', { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'time_slot_id' })
+  timeSlot: EventTimeSlot | null;
+
+  @Column({ name: 'slot_start_time_snapshot', type: 'time', nullable: true })
+  slotStartTimeSnapshot: string | null;
+
+  @Column({ name: 'slot_end_time_snapshot', type: 'time', nullable: true })
+  slotEndTimeSnapshot: string | null;
+
   // Historical snapshots
   @Column({ type: 'varchar', nullable: true })
   eventNameSnapshot: string | null;
@@ -83,6 +100,12 @@ export class EventRegistration {
 
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   passPriceSnapshot: string | null;
+
+  @Column({ name: 'base_price_snapshot', type: 'decimal', precision: 10, scale: 2, nullable: true })
+  basePriceSnapshot: string | null;
+
+  @Column({ name: 'price_increase_percent_snapshot', type: 'int', nullable: true })
+  priceIncreasePercentSnapshot: number | null;
 
   @Column({ type: 'varchar', unique: true, nullable: true })
   qrToken: string | null;

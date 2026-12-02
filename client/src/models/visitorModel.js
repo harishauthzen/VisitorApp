@@ -43,6 +43,15 @@ export const visitorModel = {
     return request(`/events/${id}`)
   },
 
+  getEventTimeSlots(id, date, passId) {
+    const params = new URLSearchParams()
+    if (date) params.set('date', date)
+    if (passId) params.set('passId', passId)
+    const search = params.toString()
+    const query = search ? `?${search}` : ''
+    return request(`/events/${id}/slots${query}`)
+  },
+
   async login(email, password) {
     const result = await request('/auth/login', {
       method: 'POST',
@@ -135,6 +144,13 @@ export const visitorModel = {
       method: 'POST',
       token,
       body: JSON.stringify(payment),
+    })
+  },
+
+  cancelPendingRegistration(id, token) {
+    return request(`/events/registrations/${id}/cancel`, {
+      method: 'PATCH',
+      token,
     })
   },
 }
