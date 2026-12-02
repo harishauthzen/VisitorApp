@@ -3,6 +3,7 @@ import NameInput from './NameInput.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
 import { sanitizeName } from '../utils/nameText.js'
 import { formatDateKey, getBrowserTimeZone, getDateTimeParts } from '../utils/eventTime.js'
+import { downloadEventTicket } from '../utils/ticketDownload.js'
 import { QRCodeSVG } from 'qrcode.react'
 
 const eventImages = [
@@ -562,6 +563,7 @@ function DemoPaymentDialog({ visitor }) {
 function Icon({ name, className = '' }) {
   const paths = {
     eye: <><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
+    download: <><path d="M12 3v12m0 0-4-4m4 4 4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></>,
   }
   return <svg className={`user-icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
@@ -612,6 +614,10 @@ function MyEventsPage({ visitor }) {
 }
 
 function RegistrationDetailsPage({ visitor }) {
+  const qrCodeRef = useRef(null)
+  const [downloadingTicket, setDownloadingTicket] = useState(false)
+  const [downloadError, setDownloadError] = useState('')
+
   if (visitor.myEventsDetailsLoading) {
     return (
       <section className="account-page">
@@ -665,6 +671,23 @@ function RegistrationDetailsPage({ visitor }) {
     )
   }
 
+  const canDownloadTicket = String(registration.status || '').toLowerCase() === 'confirmed'
+    && Boolean(registration.qrToken)
+
+  async function handleDownloadTicket() {
+    if (!canDownloadTicket || downloadingTicket) return
+    setDownloadError('')
+    setDownloadingTicket(true)
+    try {
+      const qrSvgElement = qrCodeRef.current?.querySelector('svg')
+      await downloadEventTicket({ registration, qrSvgElement })
+    } catch (error) {
+      setDownloadError(error.message || 'Unable to download your ticket. Please try again.')
+    } finally {
+      setDownloadingTicket(false)
+    }
+  }
+
   return (
     <section className="account-page">
       <ScrollReveal className="account-page-heading">
@@ -714,7 +737,7 @@ function RegistrationDetailsPage({ visitor }) {
             <p className="registration-qr-id">Registration #{registration.id}</p>
 
             <div className="registration-qr-code">
-              <div className={!registration?.qrToken ? 'qr-blurred' : ''}>
+              <div ref={qrCodeRef} className={!registration?.qrToken ? 'qr-blurred' : ''}>
                 <QRCodeSVG
                   value={registration?.qrToken || 'INVALID-QR'}
                   size={280}
@@ -738,6 +761,21 @@ function RegistrationDetailsPage({ visitor }) {
                 </div>
               )}
             </div>
+
+            {canDownloadTicket && (
+              <div className="registration-qr-actions">
+                <button
+                  type="button"
+                  className="primary-button registration-download-button"
+                  onClick={handleDownloadTicket}
+                  disabled={downloadingTicket}
+                >
+                  <Icon name="download" className="download-ticket-icon" />
+                  <span>{downloadingTicket ? 'Preparing ticket…' : 'Download ticket'}</span>
+                </button>
+                {downloadError && <p className="form-error" role="alert">{downloadError}</p>}
+              </div>
+            )}
           </article>
         </ScrollReveal>
       </div>

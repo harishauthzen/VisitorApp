@@ -118,6 +118,7 @@ export class UsersService {
                 name: registration.event?.name ??
                     registration.eventNameSnapshot ??
                     'Deleted event',
+                location: registration.event?.location ?? null,
             },
             pass: {
                 name: registration.pass?.name ??
@@ -164,6 +165,7 @@ export class UsersService {
                 name: registration.event?.name ??
                     registration.eventNameSnapshot ??
                     'Deleted event',
+                location: registration.event?.location ?? null,
             },
             pass: {
                 name: registration.pass?.name ??
