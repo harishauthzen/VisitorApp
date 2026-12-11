@@ -7,11 +7,12 @@ import { EventEntity } from './event.entity.js';
 import { EventPass } from './event-pass.entity.js';
 import { EventRegistration } from './event-registration.entity.js';
 import { EventTimeSlot } from './event-time-slot.entity.js';
+import { QrScanHistory } from './qr-scan-history.entity.js';
 import { AdminJwtStrategy } from '../auth/strategies/jtw-strategies.js';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([EventEntity, EventPass, EventRegistration, EventTimeSlot]),
+    TypeOrmModule.forFeature([EventEntity, EventPass, EventRegistration, EventTimeSlot, QrScanHistory]),
     PassportModule.register({ defaultStrategy: 'admin-jwt' }),
   ],
   controllers: [EventController],

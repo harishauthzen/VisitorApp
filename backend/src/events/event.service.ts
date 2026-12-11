@@ -16,6 +16,7 @@ import { EventEntity } from './event.entity.js';
 import { EventPass } from './event-pass.entity.js';
 import { EventRegistration } from './event-registration.entity.js';
 import { EventTimeSlot } from './event-time-slot.entity.js';
+import { QrScanHistory } from './qr-scan-history.entity.js';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { getFinalUnitPrice, getPriceIncreasePercent } from './pricing-policy.js';
@@ -35,6 +36,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     private readonly eventRepository: Repository<EventEntity>,
     @InjectRepository(EventTimeSlot)
     private readonly timeSlotRepository: Repository<EventTimeSlot>,
+    @InjectRepository(QrScanHistory)
+    private readonly qrScanHistoryRepository?: Repository<QrScanHistory>,
   ) { }
 
   onModuleInit(): void {
@@ -1025,64 +1028,332 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Pass expired');
     }
 
-    if (registration.isCheckedIn) {
+    const eventName =
+      (registration.eventNameSnapshot && registration.eventNameSnapshot !== 'Deleted event'
+        ? registration.eventNameSnapshot
+        : undefined)
+      ?? registration.event?.name
+      ?? registration.eventNameSnapshot
+      ?? 'Deleted event';
+    const passName =
+      (registration.passNameSnapshot && registration.passNameSnapshot !== 'Deleted pass'
+        ? registration.passNameSnapshot
+        : undefined)
+      ?? registration.pass?.name
+      ?? registration.passNameSnapshot
+      ?? 'Deleted pass';
 
+    if (registration.isCheckedIn) {
       registration.scanCount = (registration.scanCount ?? 0) + 1;
       await this.registrationRepository.save(registration);
+
+      const scanRecord = await this.recordQrScan({
+        registration,
+        eventName,
+        passName,
+        scanResult: 'repeated',
+        scannedByAdminId: userId,
+      });
 
       return {
         valid: false,
         repeated: true,
         attendeeName: registration.attendeeName,
-        event: registration.event?.name ??
-          registration.eventNameSnapshot ??
-          'Deleted event',
-        pass: registration.pass?.name ??
-          registration.passNameSnapshot ??
-          'Deleted pass',
+        event: eventName,
+        pass: passName,
         quantity: registration.quantity,
         selectedDate: registration.selectedDate,
         scanCount: registration.scanCount,
         status: registration.status,
-      }
+        scannedAt: scanRecord?.scannedAt ?? new Date(),
+      };
     }
 
     registration.isCheckedIn = true;
     registration.scanCount = (registration.scanCount ?? 0) + 1;
     await this.registrationRepository.save(registration);
 
+    const scanRecord = await this.recordQrScan({
+      registration,
+      eventName,
+      passName,
+      scanResult: 'allowed',
+      scannedByAdminId: userId,
+    });
+
     return {
       valid: true,
       attendeeName: registration.attendeeName,
-      event: registration.event?.name ??
-        registration.eventNameSnapshot ??
-        'Deleted event',
-      pass: registration.pass?.name ??
-        registration.passNameSnapshot ??
-        'Deleted pass',
+      event: eventName,
+      pass: passName,
       quantity: registration.quantity,
       selectedDate: registration.selectedDate,
       scanCount: registration.scanCount,
-      status: registration.status
+      status: registration.status,
+      scannedAt: scanRecord?.scannedAt ?? new Date(),
     };
   }
 
-  async scanCount() {
-    const registrations = await this.registrationRepository.find({});
+  private async recordQrScan({
+    registration,
+    eventName,
+    passName,
+    scanResult,
+    scannedByAdminId,
+  }: {
+    registration: EventRegistration;
+    eventName: string;
+    passName: string;
+    scanResult: 'allowed' | 'repeated';
+    scannedByAdminId?: number;
+  }): Promise<QrScanHistory | null> {
+    if (!this.qrScanHistoryRepository) return null;
 
-    if (!registrations || registrations.length === 0) {
-      throw new NotFoundException('No registrations found');
+    const entry = this.qrScanHistoryRepository.create({
+      registrationId: registration.id,
+      eventId: registration.eventId ?? registration.event?.id ?? null,
+      passId: registration.passId ?? registration.pass?.id ?? null,
+      scannedByAdminId: scannedByAdminId ?? null,
+      attendeeName: registration.attendeeName || 'Visitor',
+      email: registration.email ?? null,
+      phone: registration.phone ?? null,
+      eventNameSnapshot: eventName,
+      passNameSnapshot: passName,
+      selectedDate: registration.selectedDate ?? null,
+      slotStartTimeSnapshot: registration.slotStartTimeSnapshot ?? null,
+      slotEndTimeSnapshot: registration.slotEndTimeSnapshot ?? null,
+      quantity: registration.quantity ?? 1,
+      scanNumber: registration.scanCount ?? 1,
+      scanResult,
+    });
+
+    return this.qrScanHistoryRepository.save(entry);
+  }
+
+  async scanCount(timeZone?: string) {
+    if (!this.qrScanHistoryRepository) {
+      return {
+        totalScanCount: 0,
+        todayScanCount: 0,
+        allowedScanCount: 0,
+        repeatedScanCount: 0,
+      };
     }
 
-    const totalScanCount = registrations.reduce(
-      (total, registration) => total + (registration.scanCount ?? 0),
-      0
-    )
+    const safeTimeZone = this.getSafeTimeZone(timeZone);
+    const todayKey = this.getDateTimeParts(new Date(), safeTimeZone).date;
+    const { start: todayStart, end: todayEnd } = this.getLocalDayBounds(todayKey, safeTimeZone);
+
+    const [totalScanCount, todayScanCount, allowedScanCount, repeatedScanCount] = await Promise.all([
+      this.qrScanHistoryRepository.count(),
+      this.qrScanHistoryRepository
+        .createQueryBuilder('scan')
+        .where('scan.scannedAt >= :todayStart AND scan.scannedAt < :todayEnd', {
+          todayStart,
+          todayEnd,
+        })
+        .getCount(),
+      this.qrScanHistoryRepository.count({ where: { scanResult: 'allowed' } }),
+      this.qrScanHistoryRepository.count({ where: { scanResult: 'repeated' } }),
+    ]);
 
     return {
-      totalScanCount
+      totalScanCount,
+      todayScanCount,
+      allowedScanCount,
+      repeatedScanCount,
+    };
+  }
+
+  async getScanHistory(filters: {
+    search?: string;
+    eventId?: number;
+    result?: string;
+    date?: string;
+    fromDate?: string;
+    toDate?: string;
+    timeZone?: string;
+  } = {}) {
+    const safeTimeZone = this.getSafeTimeZone(filters.timeZone);
+    const summary = await this.scanCount(safeTimeZone);
+
+    if (!this.qrScanHistoryRepository) {
+      return {
+        records: [],
+        summary: {
+          ...summary,
+          filteredCount: 0,
+        },
+      };
     }
 
+    const query = this.qrScanHistoryRepository
+      .createQueryBuilder('scan')
+      .leftJoinAndSelect('scan.registration', 'registration')
+      .orderBy('scan.scannedAt', 'DESC')
+      .addOrderBy('scan.id', 'DESC');
+
+    if (filters.eventId !== undefined && Number.isInteger(filters.eventId) && filters.eventId > 0) {
+      query.andWhere('scan.eventId = :eventId', { eventId: filters.eventId });
+    }
+
+    if (filters.result === 'allowed' || filters.result === 'repeated') {
+      query.andWhere('scan.scanResult = :result', { result: filters.result });
+    }
+
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    if (filters.date && datePattern.test(filters.date)) {
+      const { start, end } = this.getLocalDayBounds(filters.date, safeTimeZone);
+      query.andWhere('scan.scannedAt >= :dateStart AND scan.scannedAt < :dateEnd', {
+        dateStart: start,
+        dateEnd: end,
+      });
+    } else {
+      if (filters.fromDate && datePattern.test(filters.fromDate)) {
+        const { start } = this.getLocalDayBounds(filters.fromDate, safeTimeZone);
+        query.andWhere('scan.scannedAt >= :fromStart', { fromStart: start });
+      }
+      if (filters.toDate && datePattern.test(filters.toDate)) {
+        const { end } = this.getLocalDayBounds(filters.toDate, safeTimeZone);
+        query.andWhere('scan.scannedAt < :toEnd', { toEnd: end });
+      }
+    }
+
+    const trimmedSearch = filters.search?.trim();
+    if (trimmedSearch) {
+      query.andWhere(
+        `(scan.attendeeName ILIKE :search
+          OR COALESCE(scan.email, '') ILIKE :search
+          OR COALESCE(scan.phone, '') ILIKE :search
+          OR scan.eventNameSnapshot ILIKE :search
+          OR scan.passNameSnapshot ILIKE :search)`,
+        { search: `%${trimmedSearch}%` },
+      );
+    }
+
+    const rows = await query.getMany();
+
+    const records = rows.map((scan) => ({
+      id: scan.id,
+      registrationId: scan.registrationId,
+      registrationActive: Boolean(scan.registration && !scan.registration.deletedAt),
+      eventId: scan.eventId,
+      passId: scan.passId,
+      scannedByAdminId: scan.scannedByAdminId,
+      attendeeName: scan.attendeeName,
+      email: scan.email,
+      phone: scan.phone,
+      eventName: scan.eventNameSnapshot,
+      passName: scan.passNameSnapshot,
+      selectedDate: scan.selectedDate,
+      slotStartTime: scan.slotStartTimeSnapshot,
+      slotEndTime: scan.slotEndTimeSnapshot,
+      quantity: scan.quantity,
+      scanNumber: scan.scanNumber,
+      scanResult: scan.scanResult,
+      scannedAt: scan.scannedAt,
+    }));
+
+    return {
+      records,
+      summary: {
+        ...summary,
+        filteredCount: records.length,
+      },
+    };
+  }
+
+  async getDeletedScanHistory() {
+    if (!this.qrScanHistoryRepository) {
+      return [];
+    }
+
+    const deletedScans = await this.qrScanHistoryRepository.find({
+      withDeleted: true,
+      where: {
+        deletedAt: Not(IsNull()),
+      },
+      order: {
+        deletedAt: 'DESC',
+        id: 'DESC',
+      },
+    });
+
+    return deletedScans.map((scan) => ({
+      id: scan.id,
+      registrationId: scan.registrationId,
+      eventId: scan.eventId,
+      passId: scan.passId,
+      scannedByAdminId: scan.scannedByAdminId,
+      attendeeName: scan.attendeeName,
+      email: scan.email,
+      phone: scan.phone,
+      eventName: scan.eventNameSnapshot,
+      passName: scan.passNameSnapshot,
+      selectedDate: scan.selectedDate,
+      slotStartTime: scan.slotStartTimeSnapshot,
+      slotEndTime: scan.slotEndTimeSnapshot,
+      quantity: scan.quantity,
+      scanNumber: scan.scanNumber,
+      scanResult: scan.scanResult,
+      scannedAt: scan.scannedAt,
+      deletedAt: scan.deletedAt,
+    }));
+  }
+
+  async softDeleteScanHistoryRecord(scanId: number): Promise<{ deleted: true }> {
+    if (!this.qrScanHistoryRepository) {
+      throw new Error('QR scan history repository is not configured');
+    }
+
+    const record = await this.qrScanHistoryRepository.findOne({
+      where: { id: scanId },
+    });
+
+    if (!record) {
+      throw new NotFoundException('Scan history record not found');
+    }
+
+    await this.qrScanHistoryRepository.softDelete(scanId);
+    return { deleted: true };
+  }
+
+  async restoreScanHistoryRecord(scanId: number): Promise<void> {
+    if (!this.qrScanHistoryRepository) {
+      throw new Error('QR scan history repository is not configured');
+    }
+
+    const record = await this.qrScanHistoryRepository.findOne({
+      where: { id: scanId },
+      withDeleted: true,
+    });
+
+    if (!record) {
+      throw new NotFoundException('Scan history record not found');
+    }
+
+    if (!record.deletedAt) {
+      throw new BadRequestException('Scan history record is not deleted');
+    }
+
+    await this.qrScanHistoryRepository.restore(scanId);
+  }
+
+  async permanentlyDeleteScanHistoryRecord(scanId: number): Promise<void> {
+    if (!this.qrScanHistoryRepository) {
+      throw new Error('QR scan history repository is not configured');
+    }
+
+    const record = await this.qrScanHistoryRepository.findOne({
+      where: { id: scanId },
+      withDeleted: true,
+    });
+
+    if (!record) {
+      throw new NotFoundException('Scan history record not found');
+    }
+
+    await this.qrScanHistoryRepository.delete(scanId);
   }
 
   async getRegistrationById(id: number) {
@@ -1581,6 +1852,46 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Event time zone must be a valid IANA time zone');
     }
     return timeZone;
+  }
+
+  private getSafeTimeZone(timeZone?: string): string {
+    if (typeof timeZone !== 'string' || !timeZone.trim()) return 'UTC';
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
+      return timeZone;
+    } catch {
+      return 'UTC';
+    }
+  }
+
+  private localMidnightToUtc(year: number, month: number, day: number, timeZone: string): Date {
+    const target = Date.UTC(year, month - 1, day, 0, 0, 0);
+    let timestamp = target;
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const parts = this.getDateTimeParts(new Date(timestamp), timeZone);
+      const [pYear, pMonth, pDay] = parts.date.split('-').map(Number);
+      const [pHour, pMinute, pSecond] = parts.time.split(':').map(Number);
+      const represented = Date.UTC(pYear, pMonth - 1, pDay, pHour, pMinute, pSecond);
+      const adjustment = target - represented;
+      if (adjustment === 0) return new Date(timestamp);
+      timestamp += adjustment;
+    }
+
+    return new Date(timestamp);
+  }
+
+  private getLocalDayBounds(dateKey: string, timeZone: string): { start: Date; end: Date } {
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const start = this.localMidnightToUtc(year, month, day, timeZone);
+    const nextUtc = new Date(Date.UTC(year, month - 1, day + 1));
+    const end = this.localMidnightToUtc(
+      nextUtc.getUTCFullYear(),
+      nextUtc.getUTCMonth() + 1,
+      nextUtc.getUTCDate(),
+      timeZone,
+    );
+    return { start, end };
   }
 
   private getDateTimeParts(value: Date | string, timeZone: string): {

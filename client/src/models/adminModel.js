@@ -112,8 +112,61 @@ export const adminModel = {
     })
   },
 
-  getTotalScanCount(token){
-    return request('/events/registrations/scan-count', { token, cache: 'no-store' })
+  getTotalScanCount(token, timeZone) {
+    const query = timeZone ? `?timeZone=${encodeURIComponent(timeZone)}` : ''
+    return request(`/events/registrations/scan-count${query}`, { token, cache: 'no-store' })
+  },
+
+  async getScanHistory(token, filters = {}) {
+    const params = new URLSearchParams()
+    if (filters.search) params.set('search', filters.search)
+    if (filters.eventId) params.set('eventId', String(filters.eventId))
+    if (filters.result) params.set('result', filters.result)
+    if (filters.date) params.set('date', filters.date)
+    if (filters.fromDate) params.set('fromDate', filters.fromDate)
+    if (filters.toDate) params.set('toDate', filters.toDate)
+    if (filters.timeZone) params.set('timeZone', filters.timeZone)
+    const search = params.toString()
+    const query = search ? `?${search}` : ''
+    try {
+      return await request(`/events/registrations/scan-history${query}`, { token, cache: 'no-store' })
+    } catch (error) {
+      if (error.status === 404) {
+        return {
+          records: [],
+          summary: {
+            totalScanCount: 0,
+            todayScanCount: 0,
+            allowedScanCount: 0,
+            repeatedScanCount: 0,
+            filteredCount: 0,
+          },
+        }
+      }
+      throw error
+    }
+  },
+
+  async getDeletedScanHistory(token) {
+    try {
+      const records = await request('/events/registrations/scan-history/deleted', { token, cache: 'no-store' })
+      return Array.isArray(records) ? records : []
+    } catch (error) {
+      if (error.status === 404) return []
+      throw error
+    }
+  },
+
+  deleteScanHistoryRecord(scanId, token) {
+    return request(`/events/registrations/scan-history/${scanId}`, { token, method: 'DELETE' })
+  },
+
+  restoreScanHistoryRecord(scanId, token) {
+    return request(`/events/registrations/scan-history/${scanId}/restore`, { token, method: 'PATCH' })
+  },
+
+  permanentlyDeleteScanHistoryRecord(scanId, token) {
+    return request(`/events/registrations/scan-history/${scanId}/permanent`, { token, method: 'DELETE' })
   },
 
   createEvent(details, token) {

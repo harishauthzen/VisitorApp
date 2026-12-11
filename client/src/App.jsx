@@ -26,7 +26,7 @@ function App() {
       return <Navigate replace to={`/registrations/${registrationId}${visitorMode}`} />
     }
     if (page === 'admin') {
-      const validSection = ['events', 'registrations', 'trash', 'scanner'].includes(section)
+      const validSection = ['events', 'registrations', 'trash', 'scanner', 'scan-history'].includes(section)
       const destination = registrationId
         && /^\d+$/.test(registrationId)
         ? `/admin/registrations/${registrationId}`
@@ -45,7 +45,7 @@ function App() {
   if (!['/', '/my-events', '/profile'].includes(location.pathname) &&
       !/^\/events\/\d+$/.test(location.pathname) &&
       !/^\/registrations\/\d+$/.test(location.pathname) &&
-      !['/admin', '/admin/events', '/admin/registrations', '/admin/trash', '/admin/scanner'].includes(location.pathname) &&
+      !['/admin', '/admin/events', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history'].includes(location.pathname) &&
       !/^\/admin\/registrations\/\d+$/.test(location.pathname) &&
       !/^\/admin\/events\/\d+\/registrations$/.test(location.pathname)) {
     return <Navigate replace to="/" />

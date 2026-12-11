@@ -593,10 +593,11 @@ export function useVisitorController() {
   async function confirmDemoPayment() {
     if (!pendingPayment || !token) return
     const originPage = paymentOriginPage
+    const confirmedId = Number(pendingPayment.id)
     setSubmitting(true)
     try {
       const payment = {
-        id: Number(pendingPayment.id),
+        id: confirmedId,
         userId: Number(pendingPayment.userId),
         amount: Number(pendingPayment.amount),
         status: pendingPayment.status || 'pending',
@@ -606,7 +607,16 @@ export function useVisitorController() {
       setPendingPayment(null)
       setPaymentOriginPage(null)
       setNotice({ type: 'success', message: 'Demo payment confirmed. Your registration is complete.' })
-      if (originPage === 'my-events') await loadMyEvents()
+      if (originPage === 'my-events') {
+        await loadMyEvents()
+      } else if (originPage === 'registration-details' || myEventsDetails?.id === confirmedId) {
+        try {
+          const updatedDetails = await visitorModel.getRegisteredEventsDetails(confirmedId, token)
+          setMyEventsDetails(updatedDetails)
+        } catch (refreshError) {
+          setMyEventsDetailsError(refreshError.message || 'Unable to refresh registration details.')
+        }
+      }
     } catch (error) {
       setNotice({ type: 'error', message: error.message || 'Demo payment could not be confirmed.' })
       if (/expired|no longer payable/i.test(error.message || '')) {

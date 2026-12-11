@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { adminModel } from '../models/adminModel.js'
+import { getBrowserTimeZone } from '../utils/eventTime.js'
 
-const sections = ['overview', 'events', 'registrations', 'trash', 'scanner']
+const sections = ['overview', 'events', 'registrations', 'trash', 'scanner', 'scan-history']
 
 function getAdminRoute(pathname) {
   const eventRegistrations = pathname.match(/^\/admin\/events\/(\d+)\/registrations$/)
@@ -11,7 +12,7 @@ function getAdminRoute(pathname) {
   const registration = pathname.match(/^\/admin\/registrations\/(\d+)$/)
   if (registration) return { section: 'registrations', eventId: '', registrationId: registration[1] }
 
-  const section = pathname.match(/^\/admin\/(events|registrations|trash|scanner)$/)?.[1] || 'overview'
+  const section = pathname.match(/^\/admin\/(events|registrations|trash|scanner|scan-history)$/)?.[1] || 'overview'
   return { section, eventId: '', registrationId: '' }
 }
 
@@ -28,6 +29,7 @@ export function useAdminController(token) {
   const [deletedEvents, setDeletedEvents] = useState([])
   const [deletedPasses, setDeletedPasses] = useState([])
   const [deletedRegistrations, setDeletedRegistrations] = useState([])
+  const [deletedScanHistory, setDeletedScanHistory] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -35,7 +37,8 @@ export function useAdminController(token) {
   const [qrResult, setQrResult] = useState(null)
   const [qrLoading, setQrLoading] = useState(false)
   const [qrError, setQrError] = useState('')
-  const [totalScanCount, setTotalScanCount] = useState(null);
+  const [totalScanCount, setTotalScanCount] = useState(null)
+  const [scanHistory, setScanHistory] = useState([])
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
 
   useEffect(() => {
@@ -45,14 +48,27 @@ export function useAdminController(token) {
   }, [notice])
 
   const loadDeletedRecords = useCallback(async () => {
-    const [nextEvents, nextPasses, nextRegistrations] = await Promise.all([
+    const [nextEvents, nextPasses, nextRegistrations, nextScanHistory] = await Promise.all([
       adminModel.getDeletedEvents(token),
       adminModel.getDeletedPasses(token),
       adminModel.getDeletedRegistrations(token),
+      adminModel.getDeletedScanHistory(token),
     ])
     setDeletedEvents(nextEvents)
     setDeletedPasses(nextPasses)
     setDeletedRegistrations(nextRegistrations)
+    setDeletedScanHistory(nextScanHistory)
+  }, [token])
+
+  const loadScanHistory = useCallback(async () => {
+    const result = await adminModel.getScanHistory(token, {
+      timeZone: getBrowserTimeZone(),
+    })
+    setScanHistory(Array.isArray(result?.records) ? result.records : [])
+    if (result?.summary) {
+      setTotalScanCount(result.summary)
+    }
+    return result
   }, [token])
 
   async function refresh() {
@@ -74,6 +90,7 @@ export function useAdminController(token) {
       setRegistrations(nextRegistrations);
       await scanCount()
       if (route.section === 'trash') await loadDeletedRecords()
+      if (route.section === 'scan-history') await loadScanHistory()
       setDetailRefreshKey((key) => key + 1)
     } catch (requestError) {
       setError(
@@ -125,7 +142,12 @@ export function useAdminController(token) {
     const nextRoute = getAdminRoute(location.pathname)
     const isInitialRoute = !routeInitialized.current
     routeInitialized.current = true
-    if (isInitialRoute && nextRoute.section !== 'trash' && !nextRoute.eventId) return
+    if (
+      isInitialRoute
+      && nextRoute.section !== 'trash'
+      && nextRoute.section !== 'scan-history'
+      && !nextRoute.eventId
+    ) return
     if (nextRoute.registrationId) return
 
     let active = true
@@ -135,6 +157,8 @@ export function useAdminController(token) {
       try {
         if (nextRoute.section === 'trash') {
           await loadDeletedRecords()
+        } else if (nextRoute.section === 'scan-history') {
+          await loadScanHistory()
         } else if (nextRoute.section === 'registrations') {
           const nextRegistrations = nextRoute.eventId
             ? await adminModel.getRegistrationsByEvent(nextRoute.eventId, token)
@@ -150,7 +174,7 @@ export function useAdminController(token) {
 
     void loadSectionData()
     return () => { active = false }
-  }, [location.pathname, token, loadDeletedRecords])
+  }, [location.pathname, token, loadDeletedRecords, loadScanHistory])
 
   async function selectSection(nextSection) {
     if (!sections.includes(nextSection)) return;
@@ -164,9 +188,14 @@ export function useAdminController(token) {
 
   function backToRegistrations() {
     const previousPath = location.state?.from
-    navigate(previousPath && /^\/admin\/events\/\d+\/registrations$/.test(previousPath)
-      ? previousPath
-      : '/admin/registrations')
+    if (
+      previousPath === '/admin/scan-history'
+      || (previousPath && /^\/admin\/events\/\d+\/registrations$/.test(previousPath))
+    ) {
+      navigate(previousPath)
+      return
+    }
+    navigate('/admin/registrations')
   }
 
   const getRegistration = useCallback((id) => adminModel.getRegistration(id, token), [token]);
@@ -204,16 +233,101 @@ export function useAdminController(token) {
     )
   }
 
+  async function runBulkAction(items, runItem, { singular, plural, verb, actionLabel = 'Deleted', failureFallback = 'The selected items could not be updated.' }) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { succeededIds: [], deletedIds: [], failedCount: 0, errorMessage: '' }
+    }
+
+    setBusy(true)
+    setError('')
+    lastActionErrorRef.current = ''
+
+    const succeededIds = []
+    let failedCount = 0
+    let lastError = ''
+
+    try {
+      for (const item of items) {
+        try {
+          await runItem(item)
+          succeededIds.push(typeof item === 'object' && item !== null ? item.id : item)
+        } catch (itemError) {
+          failedCount += 1
+          lastError = itemError.message || 'The requested change could not be saved.'
+        }
+      }
+
+      if (succeededIds.length > 0) {
+        await refresh()
+      }
+
+      if (failedCount === 0) {
+        const label = succeededIds.length === 1 ? singular : plural
+        setNotice({ type: 'success', message: `${succeededIds.length} ${label} ${verb}.` })
+      } else {
+        const summaryError = succeededIds.length > 0
+          ? `${actionLabel} ${succeededIds.length} of ${items.length}; ${failedCount} failed${lastError ? `: ${lastError}` : '.'}`
+          : (lastError || failureFallback)
+        lastActionErrorRef.current = summaryError
+        setError(summaryError)
+        if (succeededIds.length > 0) {
+          const label = succeededIds.length === 1 ? singular : plural
+          setNotice({ type: 'success', message: `${succeededIds.length} ${label} ${verb}.` })
+        }
+      }
+
+      return { succeededIds, deletedIds: succeededIds, failedCount, errorMessage: lastError }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function removeEvent(id) {
     return runAction(() => adminModel.deleteEvent(id, token), 'Event deleted.')
+  }
+
+  async function removeEvents(ids) {
+    return runBulkAction(
+      ids,
+      (id) => adminModel.deleteEvent(id, token),
+      {
+        singular: 'event',
+        plural: 'events',
+        verb: 'moved to trash',
+        actionLabel: 'Moved',
+        failureFallback: 'The selected events could not be moved to trash.',
+      },
+    )
   }
 
   async function restoreEvent(id) {
     return (await runAction(() => adminModel.restoreEvent(id, token), 'Event restored.')) !== false
   }
 
+  async function restoreEvents(ids) {
+    return runBulkAction(
+      ids,
+      (id) => adminModel.restoreEvent(id, token),
+      {
+        singular: 'event',
+        plural: 'events',
+        verb: 'restored',
+        actionLabel: 'Restored',
+        failureFallback: 'The selected events could not be restored.',
+      },
+    )
+  }
+
   async function permanentlyDeleteEvent(id) {
     return (await runAction(() => adminModel.permanentlyDeleteEvent(id, token), 'Event permanently deleted.')) !== false
+  }
+
+  async function permanentlyDeleteEvents(ids) {
+    return runBulkAction(
+      ids,
+      (id) => adminModel.permanentlyDeleteEvent(id, token),
+      { singular: 'event', plural: 'events', verb: 'permanently deleted', actionLabel: 'Deleted', failureFallback: 'The selected events could not be deleted.' },
+    )
   }
 
   async function savePass(eventId, passId, details) {
@@ -257,20 +371,72 @@ export function useAdminController(token) {
     return (await runAction(() => adminModel.restorePass(eventId, passId, token), 'Pass restored.')) !== false
   }
 
+  async function restorePasses(passes) {
+    return runBulkAction(
+      passes,
+      (pass) => adminModel.restorePass(pass.eventId ?? 0, pass.id, token),
+      {
+        singular: 'pass',
+        plural: 'passes',
+        verb: 'restored',
+        actionLabel: 'Restored',
+        failureFallback: 'The selected passes could not be restored.',
+      },
+    )
+  }
+
   async function permanentlyDeletePass(eventId, passId) {
     return (await runAction(() => adminModel.permanentlyDeletePass(eventId, passId, token), 'Pass permanently deleted.')) !== false
+  }
+
+  async function permanentlyDeletePasses(passes) {
+    return runBulkAction(
+      passes,
+      (pass) => adminModel.permanentlyDeletePass(pass.eventId ?? 0, pass.id, token),
+      { singular: 'pass', plural: 'passes', verb: 'permanently deleted', actionLabel: 'Deleted', failureFallback: 'The selected passes could not be deleted.' },
+    )
   }
 
   async function removeRegistration(id) {
     return (await runAction(() => adminModel.deleteRegistration(id, token), 'Registration deleted.')) !== false
   }
 
+  async function removeRegistrations(ids) {
+    return runBulkAction(
+      ids,
+      (id) => adminModel.deleteRegistration(id, token),
+      { singular: 'registration', plural: 'registrations', verb: 'moved to trash', actionLabel: 'Moved', failureFallback: 'The selected registrations could not be deleted.' },
+    )
+  }
+
   async function restoreRegistration(id) {
     return (await runAction(() => adminModel.restoreRegistration(id, token), 'Registration restored.')) !== false
   }
 
+  async function restoreRegistrations(ids) {
+    return runBulkAction(
+      ids,
+      (id) => adminModel.restoreRegistration(id, token),
+      {
+        singular: 'registration',
+        plural: 'registrations',
+        verb: 'restored',
+        actionLabel: 'Restored',
+        failureFallback: 'The selected registrations could not be restored.',
+      },
+    )
+  }
+
   async function permanentlyDeleteRegistration(id) {
     return (await runAction(() => adminModel.permanentlyDeleteRegistration(id, token), 'Registration permanently deleted.')) !== false
+  }
+
+  async function permanentlyDeleteRegistrations(ids) {
+    return runBulkAction(
+      ids,
+      (id) => adminModel.permanentlyDeleteRegistration(id, token),
+      { singular: 'registration', plural: 'registrations', verb: 'permanently deleted', actionLabel: 'Deleted', failureFallback: 'The selected registrations could not be deleted.' },
+    )
   }
 
   function getEvent(id) {
@@ -316,7 +482,7 @@ export function useAdminController(token) {
     setError('');
 
     try {
-      const result = await adminModel.getTotalScanCount(token);
+      const result = await adminModel.getTotalScanCount(token, getBrowserTimeZone());
       setTotalScanCount(result);
       return result;
     } catch (error) {
@@ -328,11 +494,74 @@ export function useAdminController(token) {
     }
   }
 
+  async function removeScanRecord(scanId) {
+    return (await runAction(
+      () => adminModel.deleteScanHistoryRecord(scanId, token),
+      'Scan record moved to trash.',
+    )) !== false
+  }
+
+  async function removeScanRecords(scanIds) {
+    return runBulkAction(
+      scanIds,
+      (scanId) => adminModel.deleteScanHistoryRecord(scanId, token),
+      {
+        singular: 'scan record',
+        plural: 'scan records',
+        verb: 'moved to trash',
+        actionLabel: 'Moved',
+        failureFallback: 'The selected scan records could not be moved to trash.',
+      },
+    )
+  }
+
+  async function restoreScanRecord(scanId) {
+    return (await runAction(
+      () => adminModel.restoreScanHistoryRecord(scanId, token),
+      'Scan record restored.',
+    )) !== false
+  }
+
+  async function restoreScanRecords(scanIds) {
+    return runBulkAction(
+      scanIds,
+      (scanId) => adminModel.restoreScanHistoryRecord(scanId, token),
+      {
+        singular: 'scan record',
+        plural: 'scan records',
+        verb: 'restored',
+        actionLabel: 'Restored',
+        failureFallback: 'The selected scan records could not be restored.',
+      },
+    )
+  }
+
+  async function permanentlyDeleteScanRecord(scanId) {
+    return (await runAction(
+      () => adminModel.permanentlyDeleteScanHistoryRecord(scanId, token),
+      'Scan record permanently deleted.',
+    )) !== false
+  }
+
+  async function permanentlyDeleteScanRecords(scanIds) {
+    return runBulkAction(
+      scanIds,
+      (scanId) => adminModel.permanentlyDeleteScanHistoryRecord(scanId, token),
+      {
+        singular: 'scan record',
+        plural: 'scan records',
+        verb: 'permanently deleted',
+        actionLabel: 'Deleted',
+        failureFallback: 'The selected scan records could not be deleted.',
+      },
+    )
+  }
+
   useEffect(() => {
     if (!token) return;
 
     let active = true
-    adminModel.getTotalScanCount(token)
+    adminModel.getTotalScanCount(token, getBrowserTimeZone())
       .then((result) => {
         if (active) setTotalScanCount(result)
       })
@@ -362,6 +591,7 @@ export function useAdminController(token) {
     deletedEvents,
     deletedPasses,
     deletedRegistrations,
+    deletedScanHistory,
     loading,
     error,
     getLastError: () => lastActionErrorRef.current,
@@ -380,20 +610,36 @@ export function useAdminController(token) {
     qrError,
     scanCount,
     totalScanCount,
+    scanHistory,
+    loadScanHistory,
+    removeScanRecord,
+    removeScanRecords,
+    restoreScanRecord,
+    restoreScanRecords,
+    permanentlyDeleteScanRecord,
+    permanentlyDeleteScanRecords,
     detailRefreshKey,
     getRegistration,
     removeEvent,
+    removeEvents,
     restoreEvent,
+    restoreEvents,
     permanentlyDeleteEvent,
+    permanentlyDeleteEvents,
     savePass,
     saveTimeSlot,
     updateTimeSlot,
     removeTimeSlot,
     removePass,
     restorePass,
+    restorePasses,
     permanentlyDeletePass,
+    permanentlyDeletePasses,
     removeRegistration,
+    removeRegistrations,
     restoreRegistration,
+    restoreRegistrations,
     permanentlyDeleteRegistration,
+    permanentlyDeleteRegistrations,
   }
 }

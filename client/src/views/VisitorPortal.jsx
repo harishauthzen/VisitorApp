@@ -61,7 +61,7 @@ function formatPrice(value) {
     : new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount)
 }
 
-function Header({ visitor }) {
+function Header({ visitor, scrolled, scrollProgressRef }) {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const profileMenuRef = useRef(null)
 
@@ -90,7 +90,7 @@ function Header({ visitor }) {
   }
 
   return (
-    <header className="site-header">
+    <header className={`site-header${scrolled ? ' is-scrolled' : ''}`}>
       <a className="brand" href="/" aria-label="Gather home" onClick={(event) => {
         event.preventDefault()
         visitor.openPage('discover')
@@ -108,38 +108,101 @@ function Header({ visitor }) {
               <span className="account-avatar">{visitor.email?.[0]?.toUpperCase() || 'V'}</span>
             </button>
             {profileMenuOpen && <div className="profile-popover" role="menu">
-              <div className="profile-popover-heading"><strong>{visitor.email || 'Gather account'}</strong><span>{visitor.role === 'admin' ? 'Administrator' : 'Visitor account'}</span></div>
-              <button role="menuitem" onClick={() => navigateTo('profile')}>Profile</button>
-              <button role="menuitem" onClick={() => navigateTo('my-events')}>My events</button>
+              <div className="profile-popover-heading">
+                <span className="profile-popover-avatar" aria-hidden="true">{visitor.email?.[0]?.toUpperCase() || 'V'}</span>
+                <div className="profile-popover-meta">
+                  <strong>{visitor.email || 'Gather account'}</strong>
+                  <span className="profile-popover-role">{visitor.role === 'admin' ? 'Administrator' : 'Visitor account'}</span>
+                </div>
+              </div>
               <div className="profile-popover-divider" />
-              <button className="profile-logout" role="menuitem" onClick={() => { setProfileMenuOpen(false); visitor.signOut() }}>Log out</button>
+              <button
+                className={visitor.activePage === 'profile' ? 'is-active' : ''}
+                role="menuitem"
+                onClick={() => navigateTo('profile')}
+              >
+                <Icon name="user" className="popover-item-icon" />
+                <span>Profile</span>
+                <span className="popover-item-arrow" aria-hidden="true">→</span>
+              </button>
+              <button
+                className={visitor.activePage === 'my-events' ? 'is-active' : ''}
+                role="menuitem"
+                onClick={() => navigateTo('my-events')}
+              >
+                <Icon name="calendar" className="popover-item-icon" />
+                <span>My events</span>
+                <span className="popover-item-arrow" aria-hidden="true">→</span>
+              </button>
+              <div className="profile-popover-divider" />
+              <button className="profile-logout" role="menuitem" onClick={() => { setProfileMenuOpen(false); visitor.signOut() }}>
+                <Icon name="logout" className="popover-item-icon" />
+                <span>Log out</span>
+              </button>
             </div>}
           </div>
         ) : (
           <button className="sign-in-button" onClick={() => visitor.setAuthOpen(true)}>Sign in <span aria-hidden="true">↗</span></button>
         )}
       </div>
+      <div className="header-scroll-track" aria-hidden="true">
+        <span className="header-scroll-bar" ref={scrollProgressRef} />
+      </div>
     </header>
   )
 }
 
-function Hero({ featuredEvent, onExplore }) {
+function Hero({ featuredEvent, onExplore, onOpenFeatured }) {
+  const canOpenFeatured = Boolean(featuredEvent && featuredEvent.isActive !== false && onOpenFeatured)
+
   return (
     <section className="hero" id="top">
-      <div className="hero-copy">
-        <p className="eyebrow"><span className="eyebrow-dot" /> GOOD THINGS HAPPEN TOGETHER</p>
-        <h1>Make room for<br /><span>something memorable.</span></h1>
-        <p className="hero-description">Find your next favorite thing, from the people making it happen.</p>
-        <button className="primary-button hero-button" onClick={onExplore}>Explore what’s on <span aria-hidden="true">↓</span></button>
-        <div className="hero-footnote"><span className="avatar-stack"><i>J</i><i>M</i><i>A</i></span><span>Good company. Better plans.</span></div>
+      <div className="hero-ambient" aria-hidden="true">
+        <span className="hero-orb hero-orb-emerald" />
+        <span className="hero-orb hero-orb-gold" />
       </div>
-      <div className="hero-visual" role="img" aria-label="A crowd enjoying a live event">
+      <div className="hero-copy">
+        <p className="eyebrow hero-stagger hero-stagger-1">
+          <span className="eyebrow-dot" /> GOOD THINGS HAPPEN TOGETHER
+        </p>
+        <h1 className="hero-stagger hero-stagger-2">
+          Make room for<br /><span>something memorable.</span>
+        </h1>
+        <p className="hero-description hero-stagger hero-stagger-3">
+          Find your next favorite thing, from the people making it happen.
+        </p>
+        <div className="hero-cta-row hero-stagger hero-stagger-4">
+          <button className="primary-button hero-button" onClick={onExplore}>
+            Explore what’s on <span aria-hidden="true">↓</span>
+          </button>
+          <a className="hero-secondary-link" href="#about">
+            How it works <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+        <div className="hero-footnote hero-stagger hero-stagger-5">
+          <span className="avatar-stack"><i>J</i><i>M</i><i>A</i></span>
+          <span>Good company. Better plans.</span>
+        </div>
+      </div>
+      <div className={`hero-visual${canOpenFeatured ? ' is-interactive' : ''}`} role="region" aria-label="Featured live event">
         <img src={imageUrl('photo-1506157786151-b8491531f063', 1400)} alt="A crowd gathered beneath the lights at a live event" />
         <div className="hero-image-shade" />
         <div className="image-caption">
-          <span className="caption-kicker">THE NEXT GOOD PLAN</span>
-          <strong>{featuredEvent?.name || 'A little more life, together.'}</strong>
-          <span>{featuredEvent ? `${dateLabel(featuredEvent.startDate)}${featuredEvent.location ? ` · ${featuredEvent.location}` : ''}` : 'Discover experiences worth leaving home for.'}</span>
+          <div className="image-caption-copy">
+            <span className="caption-kicker">THE NEXT GOOD PLAN</span>
+            <strong>{featuredEvent?.name || 'A little more life, together.'}</strong>
+            <span>{featuredEvent ? `${dateLabel(featuredEvent.startDate)}${featuredEvent.location ? ` · ${featuredEvent.location}` : ''}` : 'Discover experiences worth leaving home for.'}</span>
+          </div>
+          {canOpenFeatured && (
+            <button
+              type="button"
+              className="hero-featured-cta"
+              onClick={() => onOpenFeatured(featuredEvent)}
+              aria-label={`View featured event ${featuredEvent.name}`}
+            >
+              View <span aria-hidden="true">↗</span>
+            </button>
+          )}
         </div>
         <span className="hero-sticker" aria-hidden="true">BE<br />THERE</span>
       </div>
@@ -545,8 +608,8 @@ function DemoPaymentDialog({ visitor }) {
         <h2 id="demo-payment-title">Confirm your payment</h2>
         <p className="demo-payment-intro">This is a demo confirmation. No payment provider or card charge is involved.</p>
         <div className="demo-payment-summary">
-          <div><span>EVENT</span><strong>{visitor.bookingEvent?.name || 'Gather event'}</strong></div>
-          <div><span>PASS</span><strong>{visitor.selectedPass?.name || 'Selected pass'} · {registration.quantity} {Number(registration.quantity) === 1 ? 'attendee' : 'attendees'}</strong></div>
+          <div><span>EVENT</span><strong>{registration.event?.name || registration.eventNameSnapshot || visitor.bookingEvent?.name || 'Gather event'}</strong></div>
+          <div><span>PASS</span><strong>{registration.pass?.name || registration.passNameSnapshot || visitor.selectedPass?.name || 'Selected pass'} · {registration.quantity} {Number(registration.quantity) === 1 ? 'attendee' : 'attendees'}</strong></div>
           <div><span>REGISTRATION</span><strong>#{registration.id}</strong></div>
           <div className="demo-payment-amount"><span>DEMO AMOUNT</span><strong>{formatPrice(registration.amount)}</strong></div>
         </div>
@@ -564,16 +627,60 @@ function Icon({ name, className = '' }) {
   const paths = {
     eye: <><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
     download: <><path d="M12 3v12m0 0-4-4m4 4 4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></>,
+    copy: <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
+    check: <path d="M20 6 9 17l-5-5" />,
+    pin: <><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z" /><circle cx="12" cy="10" r="3" /></>,
+    lock: <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
+    user: <><circle cx="12" cy="8" r="4" /><path d="M4 20a8 8 0 0 1 16 0" /></>,
+    calendar: <><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></>,
+    logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /></>,
+    refresh: <><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></>,
+    shield: <><path d="M12 3 4 7v5c0 5 3.4 8.5 8 10 4.6-1.5 8-5 8-10V7l-8-4Z" /><path d="m9 12 2 2 4-4" /></>,
+    edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" /></>,
   }
   return <svg className={`user-icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
 
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  const copied = document.execCommand('copy')
+  document.body.removeChild(textarea)
+  if (!copied) {
+    throw new Error('Unable to copy token in this browser.')
+  }
+}
+
 function MyEventsPage({ visitor }) {
+  const count = visitor.myEvents.length
   return (
-    <section className="account-page">
+    <section className="account-page my-events-page">
       <ScrollReveal className="account-page-heading">
-        <div><p className="eyebrow">YOUR PLANS, ALL IN ONE PLACE</p><h1>My events</h1><p>Reservations made with your Gather account.</p></div>
-        <button className="secondary-button" onClick={() => visitor.loadMyEvents()} disabled={visitor.myEventsLoading}>{visitor.myEventsLoading ? 'Refreshing…' : 'Refresh'}</button>
+        <div>
+          <p className="eyebrow"><span className="eyebrow-dot" /> YOUR PLANS, ALL IN ONE PLACE</p>
+          <div className="account-title-row">
+            <h1>My events</h1>
+            {!visitor.myEventsLoading && !visitor.myEventsError && (
+              <span className="account-count-pill">
+                {count} {count === 1 ? 'reservation' : 'reservations'}
+              </span>
+            )}
+          </div>
+          <p>Reservations made with your Gather account.</p>
+        </div>
+        <button className="secondary-button account-refresh-button" onClick={() => visitor.loadMyEvents()} disabled={visitor.myEventsLoading}>
+          <Icon name="refresh" className={`refresh-button-icon${visitor.myEventsLoading ? ' is-spinning' : ''}`} />
+          {visitor.myEventsLoading ? 'Refreshing…' : 'Refresh'}
+        </button>
       </ScrollReveal>
       {visitor.myEventsError ? (
         <ScrollReveal className="account-state"><span className="state-symbol">!</span><h2>We couldn’t load your events.</h2><p>{visitor.myEventsError}</p><button className="secondary-button" onClick={() => visitor.loadMyEvents()}>Try again</button></ScrollReveal>
@@ -586,17 +693,20 @@ function MyEventsPage({ visitor }) {
             const validDate = !Number.isNaN(selectedDate.getTime())
             const day = validDate ? selectedDate.toLocaleDateString('en-US', { day: '2-digit' }) : '--'
             const month = validDate ? selectedDate.toLocaleDateString('en-US', { month: 'short' }) : 'TBA'
+            const rowStatus = String(registration.status || 'pending').toLowerCase()
             return (
               <ScrollReveal className="registration-row-reveal" delay={Math.min(index * 70, 280)} key={registration.id || `${registration.event?.name || registration.eventNameSnapshot}-${registration.selectedDate}-${index}`}>
-                <article className="registration-row">
+                <article className={`registration-row row-status-${rowStatus}`}>
                   <div className="registration-date"><strong>{day}</strong><span>{month}</span></div>
                   <div className="registration-main"><h2>{registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}</h2><p>{registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'}{(registration.pass?.price ?? registration.passPriceSnapshot) != null && ` · ${formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person`} · {registration.quantity} {registration.quantity === 1 ? 'attendee' : 'attendees'}{registration.attendeeName ? ` · ${registration.attendeeName}` : ''}{registration.slotStartTime && ` · ${String(registration.slotStartTime).slice(0, 5)}–${String(registration.slotEndTime).slice(0, 5)}`}</p></div>
                   <div className="registration-payment"><strong>{formatPrice(registration.amount)}</strong><span>Reservation total</span></div>
                   <div className="registration-status-block">
-                    <span className={`registration-status status-${String(registration.status || 'pending').toLowerCase()}`}>{registration.status || 'pending'}</span>
-                    {String(registration.status || '').toLowerCase() === 'pending' && <>
-                      <button className="registration-pay-button" onClick={() => visitor.startDemoPayment(registration)}>Confirm payment</button>
-                      <button className="registration-cancel-button" disabled={visitor.submitting} onClick={() => visitor.cancelPendingRegistration(registration.id)}>Cancel reservation</button>
+                    <span className={`registration-status status-${rowStatus}`}><i aria-hidden="true" />{registration.status || 'pending'}</span>
+                    {rowStatus === 'pending' && <>
+                      <div className="registration-row-quick-actions">
+                        <button className="registration-pay-button" onClick={() => visitor.startDemoPayment(registration)}>Confirm payment</button>
+                        <button className="registration-cancel-button" disabled={visitor.submitting} onClick={() => visitor.cancelPendingRegistration(registration.id)}>Cancel</button>
+                      </div>
                       {registration.holdExpiresAt && <small className="registration-hold-expiry">Hold until {formatDate(registration.holdExpiresAt, true)}</small>}
                     </>}
                   </div>
@@ -615,8 +725,15 @@ function MyEventsPage({ visitor }) {
 
 function RegistrationDetailsPage({ visitor }) {
   const qrCodeRef = useRef(null)
+  const copyTimerRef = useRef(null)
   const [downloadingTicket, setDownloadingTicket] = useState(false)
   const [downloadError, setDownloadError] = useState('')
+  const [copiedToken, setCopiedToken] = useState('')
+  const [copyError, setCopyError] = useState('')
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current)
+  }, [])
 
   if (visitor.myEventsDetailsLoading) {
     return (
@@ -671,11 +788,38 @@ function RegistrationDetailsPage({ visitor }) {
     )
   }
 
-  const canDownloadTicket = String(registration.status || '').toLowerCase() === 'confirmed'
-    && Boolean(registration.qrToken)
+  const status = String(registration.status || 'pending').toLowerCase()
+  const isConfirmed = status === 'confirmed'
+  const isPending = status === 'pending'
+  const isCancelled = status === 'cancelled'
+  const hasQrToken = isConfirmed && Boolean(registration.qrToken)
+  const tokenCopied = hasQrToken && copiedToken === registration.qrToken
+  const eventName = registration.event?.name || registration.eventNameSnapshot || 'Deleted event'
+  const eventLocation = registration.event?.location || ''
+  const passName = registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'
+  const passPrice = registration.pass?.price ?? registration.passPriceSnapshot
+  const visitTime = registration.slotStartTime
+    ? `${String(registration.slotStartTime).slice(0, 5)}–${String(registration.slotEndTime || '').slice(0, 5)}`
+    : ''
+  const attendeeName = registration.attendeeName || 'Visitor'
+  const attendeeInitials = attendeeName
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase() || 'V'
+  const quantity = Number(registration.quantity ?? 1)
+  const statusLabel = isConfirmed
+    ? 'Payment confirmed'
+    : isPending
+      ? 'Payment pending'
+      : isCancelled
+        ? 'Cancelled'
+        : (registration.status || 'Unknown')
 
   async function handleDownloadTicket() {
-    if (!canDownloadTicket || downloadingTicket) return
+    if (!hasQrToken || downloadingTicket) return
     setDownloadError('')
     setDownloadingTicket(true)
     try {
@@ -688,94 +832,247 @@ function RegistrationDetailsPage({ visitor }) {
     }
   }
 
+  async function handleCopyToken() {
+    if (!hasQrToken) return
+    setCopyError('')
+    try {
+      await copyTextToClipboard(registration.qrToken)
+      setCopiedToken(registration.qrToken)
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedToken('')
+      }, 2400)
+    } catch (error) {
+      setCopyError(error.message || 'Unable to copy token. Please select and copy it manually.')
+    }
+  }
+
   return (
-    <section className="account-page">
-      <ScrollReveal className="account-page-heading">
-        <div>
-          <p className="eyebrow">YOUR RESERVATION</p>
-          <h1>Registration details</h1>
-          <p>
-            {registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}
-          </p>
+    <section className="account-page visitor-registration-page">
+      <ScrollReveal className="account-page-heading visitor-reg-heading">
+        <div className="visitor-reg-title-group">
+          <div className="visitor-reg-eyebrow-row">
+            <p className="eyebrow">YOUR RESERVATION</p>
+            <span className="visitor-reg-ref">#{registration.id}</span>
+          </div>
+          <h1>{eventName}</h1>
+          <div className="visitor-reg-subtitle">
+            <span className={`visitor-status-pill status-${status}`}>
+              <i aria-hidden="true" />
+              {statusLabel}
+            </span>
+            {eventLocation && (
+              <span className="visitor-reg-location">
+                <Icon name="pin" className="visitor-inline-icon" />
+                {eventLocation}
+              </span>
+            )}
+          </div>
         </div>
         <button
-          className="secondary-button"
+          className="secondary-button visitor-reg-back"
           onClick={() => visitor.openPage('my-events')}
         >
           ← My events
         </button>
       </ScrollReveal>
 
-      <div className="registration-detail-grid">
+      <div className="visitor-reg-grid">
         <ScrollReveal className="registration-detail-reveal">
-          <article className="registration-detail-card">
-            <span className="user-kicker">ATTENDEE</span>
-            <h2>{registration.attendeeName || 'Visitor'}</h2>
-            <dl className="registration-detail-list">
+          <article className="visitor-reg-card visitor-reg-details-card">
+            <div className="visitor-reg-attendee-bar">
+              <span className="visitor-reg-avatar" aria-hidden="true">{attendeeInitials}</span>
+              <div className="visitor-reg-attendee-copy">
+                <span className="visitor-kicker">ATTENDEE</span>
+                <h2>{attendeeName}</h2>
+                {(registration.email || registration.phone) && (
+                  <p>{[registration.email, registration.phone].filter(Boolean).join(' · ')}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="visitor-reg-section-label">RESERVATION SUMMARY</div>
+            <dl className="visitor-reg-dl">
+              <div><dt>Event</dt><dd>{eventName}</dd></div>
+              {eventLocation && <div><dt>Venue</dt><dd>{eventLocation}</dd></div>}
               <div><dt>Email</dt><dd>{registration.email || 'Not provided'}</dd></div>
               <div><dt>Phone</dt><dd>{registration.phone || 'Not provided'}</dd></div>
-              <div><dt>Event</dt><dd>{registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}</dd></div>
-              <div><dt>Pass</dt><dd>{registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'}</dd></div>
-              {(registration.pass?.price ?? registration.passPriceSnapshot) != null &&               <div><dt>Pass price</dt><dd>{formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person{Number(registration.priceIncreasePercentSnapshot) > 0 ? ` (includes ${registration.priceIncreasePercentSnapshot}% capacity increase)` : ''}</dd></div>}
+              <div><dt>Pass</dt><dd>{passName}</dd></div>
+              {passPrice != null && (
+                <div>
+                  <dt>Pass price</dt>
+                  <dd>
+                    {formatPrice(passPrice)} per person
+                    {Number(registration.priceIncreasePercentSnapshot) > 0
+                      ? ` (includes ${registration.priceIncreasePercentSnapshot}% capacity increase)`
+                      : ''}
+                  </dd>
+                </div>
+              )}
               <div><dt>Visit date</dt><dd>{formatDate(registration.selectedDate)}</dd></div>
-              {registration.slotStartTime && <div><dt>Visit time</dt><dd>{String(registration.slotStartTime).slice(0, 5)}–{String(registration.slotEndTime).slice(0, 5)}</dd></div>}
-              <div><dt>Registered</dt><dd>{formatDate(registration.createdAt, true)}</dd></div>
-              <div><dt>Quantity</dt><dd>{registration.quantity ?? 1}</dd></div>
-              <div><dt>Amount</dt><dd>{formatMoney(registration.amount)}</dd></div>
-              <div><dt>Payment status</dt><dd><span className={`payment-status ${registration.status || ''}`}>{registration.status || 'Unknown'}</span></dd></div>
+              {visitTime && <div><dt>Visit time</dt><dd>{visitTime}</dd></div>}
+              <div><dt>Registered on</dt><dd>{formatDate(registration.createdAt, true)}</dd></div>
+              <div><dt>Quantity</dt><dd>{quantity}</dd></div>
+              <div><dt>Total paid / due</dt><dd>{formatMoney(registration.amount)}</dd></div>
+              <div>
+                <dt>Payment status</dt>
+                <dd>
+                  <span className={`visitor-status-pill status-${status}`}>
+                    <i aria-hidden="true" />
+                    {statusLabel}
+                  </span>
+                </dd>
+              </div>
             </dl>
-            {registration.status === 'pending' && <div className="registration-detail-actions">
-              <button className="secondary-button" disabled={visitor.submitting} onClick={() => visitor.cancelPendingRegistration(registration.id)}>Cancel reservation</button>
-              {registration.holdExpiresAt && <small>Places held until {formatDate(registration.holdExpiresAt, true)}.</small>}
-            </div>}
+
+            {isPending && (
+              <div className="visitor-reg-pending-box">
+                <div className="visitor-reg-pending-copy">
+                  <strong>Complete payment to unlock your entry pass</strong>
+                  {registration.holdExpiresAt && (
+                    <small>Places held until {formatDate(registration.holdExpiresAt, true)}.</small>
+                  )}
+                </div>
+                <div className="visitor-reg-pending-actions">
+                  <button
+                    type="button"
+                    className="primary-button visitor-reg-pay-cta"
+                    disabled={visitor.submitting}
+                    onClick={() => visitor.startDemoPayment(registration)}
+                  >
+                    Confirm payment
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button visitor-reg-cancel-cta"
+                    disabled={visitor.submitting}
+                    onClick={() => visitor.cancelPendingRegistration(registration.id)}
+                  >
+                    Cancel reservation
+                  </button>
+                </div>
+              </div>
+            )}
           </article>
         </ScrollReveal>
-        <ScrollReveal className="registration-detail-reveal" delay={100}>
-          <article className="registration-detail-card">
-            <span className="user-kicker">Your Registration QR</span>
-            <h2>Show this QR Code at time of entry</h2>
-            <p className="registration-qr-id">Registration #{registration.id}</p>
 
-            <div className="registration-qr-code">
-              <div ref={qrCodeRef} className={!registration?.qrToken ? 'qr-blurred' : ''}>
-                <QRCodeSVG
-                  value={registration?.qrToken || 'INVALID-QR'}
-                  size={280}
-                  level="H"
-                  style={{
-                    width: '100%',
-                    maxWidth: '280px',
-                    height: 'auto',
-                    display: 'block',
-                  }}
-                />
+        <ScrollReveal className="registration-detail-reveal visitor-pass-reveal" delay={100}>
+          <article className={`visitor-reg-card visitor-reg-pass-card${hasQrToken ? ' is-confirmed' : ''}`}>
+            <div className="visitor-pass-header">
+              <div>
+                <span className="visitor-kicker">DIGITAL ENTRY PASS</span>
+                <h2>
+                  {hasQrToken
+                    ? 'Show this QR code at entry'
+                    : isPending
+                      ? 'Entry pass pending payment'
+                      : 'Entry pass unavailable'}
+                </h2>
+              </div>
+              <span className="visitor-pass-id">#{registration.id}</span>
+            </div>
+
+            <div className="visitor-pass-body">
+              <div className="registration-qr-code visitor-qr-frame">
+                <div ref={qrCodeRef} className={!hasQrToken ? 'qr-blurred' : ''}>
+                  <QRCodeSVG
+                    value={hasQrToken ? registration.qrToken : 'LOCKED-QR-PREVIEW'}
+                    size={240}
+                    level="H"
+                    style={{
+                      width: '100%',
+                      maxWidth: '240px',
+                      height: 'auto',
+                      display: 'block',
+                    }}
+                  />
+                </div>
+
+                {!hasQrToken && (
+                  <div className="qr-error-overlay">
+                    <div className={`qr-error-content${isPending ? ' is-pending' : ''}`}>
+                      <span className="qr-error-icon" aria-hidden="true">
+                        {isPending ? <Icon name="lock" className="visitor-lock-icon" /> : '!'}
+                      </span>
+                      <strong>
+                        {isPending
+                          ? 'Payment required'
+                          : isCancelled
+                            ? 'Reservation cancelled'
+                            : 'QR unavailable'}
+                      </strong>
+                      <span>
+                        {isPending
+                          ? 'Confirm your payment to activate your QR code and entry token.'
+                          : isCancelled
+                            ? 'This registration is inactive and cannot be used for entry.'
+                            : 'Unable to generate your QR code right now.'}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {!registration?.qrToken && (
-                <div className="qr-error-overlay">
-                  <div className="qr-error-content">
-                    <span className="qr-error-icon">!</span>
-                    <strong>QR unavailable</strong>
-                    <span>Unable to generate your QR code.</span>
+              {hasQrToken && (
+                <>
+                  <div className="visitor-token-box">
+                    <div className="visitor-token-header">
+                      <span className="visitor-token-label">QR ENTRY TOKEN</span>
+                      <span className="visitor-token-badge">Manual verification</span>
+                    </div>
+                    <div className="visitor-token-row">
+                      <code className="visitor-token-value" title={registration.qrToken}>
+                        {registration.qrToken}
+                      </code>
+                      <button
+                        type="button"
+                        className={`visitor-token-copy${tokenCopied ? ' is-copied' : ''}`}
+                        onClick={handleCopyToken}
+                        aria-label={tokenCopied ? 'QR token copied' : 'Copy QR token'}
+                      >
+                        <Icon name={tokenCopied ? 'check' : 'copy'} className="visitor-token-copy-icon" />
+                        <span>{tokenCopied ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                    {copyError ? (
+                      <p className="form-error visitor-token-error" role="alert">{copyError}</p>
+                    ) : (
+                      <p className="visitor-token-caption" role="status" aria-live="polite">
+                        {tokenCopied
+                          ? 'Token copied to clipboard. Share it at check-in for manual entry verification.'
+                          : 'Copy this token if scanning the QR code is not possible at entry.'}
+                      </p>
+                    )}
                   </div>
+
+                  <div className="registration-qr-actions">
+                    <button
+                      type="button"
+                      className="primary-button registration-download-button"
+                      onClick={handleDownloadTicket}
+                      disabled={downloadingTicket}
+                    >
+                      <Icon name="download" className="download-ticket-icon" />
+                      <span>{downloadingTicket ? 'Preparing ticket…' : 'Download ticket'}</span>
+                    </button>
+                    {downloadError && <p className="form-error" role="alert">{downloadError}</p>}
+                  </div>
+                </>
+              )}
+
+              {isPending && (
+                <div className="registration-qr-actions">
+                  <button
+                    type="button"
+                    className="primary-button registration-download-button"
+                    onClick={() => visitor.startDemoPayment(registration)}
+                    disabled={visitor.submitting}
+                  >
+                    <span>{visitor.submitting ? 'Processing…' : 'Confirm payment to unlock'}</span>
+                  </button>
                 </div>
               )}
             </div>
-
-            {canDownloadTicket && (
-              <div className="registration-qr-actions">
-                <button
-                  type="button"
-                  className="primary-button registration-download-button"
-                  onClick={handleDownloadTicket}
-                  disabled={downloadingTicket}
-                >
-                  <Icon name="download" className="download-ticket-icon" />
-                  <span>{downloadingTicket ? 'Preparing ticket…' : 'Download ticket'}</span>
-                </button>
-                {downloadError && <p className="form-error" role="alert">{downloadError}</p>}
-              </div>
-            )}
           </article>
         </ScrollReveal>
       </div>
@@ -835,12 +1132,43 @@ function ProfilePage({ visitor }) {
   }
 
   return (
-    <section className="account-page">
-      <ScrollReveal className="account-page-heading"><div><p className="eyebrow">YOUR GATHER ACCOUNT</p><h1>Profile</h1><p>Keep your visitor details up to date.</p></div></ScrollReveal>
+    <section className="account-page profile-page">
+      <ScrollReveal className="account-page-heading">
+        <div>
+          <p className="eyebrow"><span className="eyebrow-dot" /> YOUR GATHER ACCOUNT</p>
+          <h1>Profile</h1>
+          <p>Keep your visitor details up to date.</p>
+        </div>
+      </ScrollReveal>
       <ScrollReveal className="profile-layout">
-        <aside className="profile-identity"><span className="profile-avatar">{initials}</span><strong>{[profile.firstName, profile.lastName].filter(Boolean).join(' ') || 'Gather visitor'}</strong><span>{profile.email}</span></aside>
+        <aside className="profile-identity">
+          <div className="profile-identity-top">
+            <span className="profile-avatar">{initials}</span>
+            <div className="profile-identity-copy">
+              <strong>{[profile.firstName, profile.lastName].filter(Boolean).join(' ') || 'Gather visitor'}</strong>
+              <span className="profile-identity-email">{profile.email}</span>
+            </div>
+          </div>
+          <span className="profile-verified-badge">
+            <Icon name="shield" className="profile-badge-icon" />
+            Verified account
+          </span>
+          {(profile.city || profile.company || profile.phone) && (
+            <div className="profile-identity-facts">
+              {profile.phone && <div><span>Phone</span><strong>{profile.phone}</strong></div>}
+              {profile.city && <div><span>City</span><strong>{profile.city}</strong></div>}
+              {profile.company && <div><span>Company</span><strong>{profile.company}</strong></div>}
+            </div>
+          )}
+        </aside>
         <form className="profile-form" onSubmit={handleSubmit}>
-          <div className="profile-form-heading"><div><h2>Personal details</h2><p>Email and phone are verified account identifiers.</p></div><span className="edit-mark" aria-hidden="true">✎</span></div>
+          <div className="profile-form-heading">
+            <div><h2>Personal details</h2><p>Email and phone are verified account identifiers.</p></div>
+            <span className={`edit-mark${hasChanges ? ' is-dirty' : ''}`}>
+              <Icon name="edit" className="profile-edit-icon" />
+              {hasChanges ? 'Unsaved changes' : 'Editable'}
+            </span>
+          </div>
           <div className="profile-field-grid">
             <label>First name<NameInput name="firstName" value={draftDetails.firstName} onChange={(event) => updateDraft('firstName', event.target.value)} autoComplete="given-name" required minLength="2" maxLength="50" /></label>
             <label>Last name<NameInput name="lastName" value={draftDetails.lastName} onChange={(event) => updateDraft('lastName', event.target.value)} autoComplete="family-name" required minLength="2" maxLength="50" /></label>
@@ -858,7 +1186,7 @@ function ProfilePage({ visitor }) {
             <label className="company-field">Company<input name="company" value={draftDetails.company} onChange={(event) => updateDraft('company', event.target.value)} autoComplete="organization" required minLength="2" maxLength="150" /></label>
           </div>
           {visitor.profileError && <p className="form-error" role="alert">{visitor.profileError}</p>}
-          <div className="profile-form-actions"><span>Only name, gender, city, and company can be edited.</span><div className="profile-form-buttons">{hasChanges && <button className="secondary-button" type="button" disabled={visitor.profileSaving} onClick={() => setProfileDraft({ profile, details: savedDetails })}>Cancel</button>}<button className="primary-button" disabled={!hasChanges || visitor.profileSaving}>{visitor.profileSaving ? 'Saving…' : 'Save changes'} <span aria-hidden="true">→</span></button></div></div>
+          <div className="profile-form-actions"><span>Only name, gender, city, and company can be edited.</span><div className="profile-form-buttons">{hasChanges && <button className="secondary-button" type="button" disabled={visitor.profileSaving} onClick={() => setProfileDraft({ profile, details: savedDetails })}>Cancel</button>}<button className="primary-button profile-save-button" disabled={!hasChanges || visitor.profileSaving}>{visitor.profileSaving ? 'Saving…' : 'Save changes'} <span aria-hidden="true">→</span></button></div></div>
         </form>
       </ScrollReveal>
     </section>
@@ -900,7 +1228,11 @@ function ScrollReveal({ children, className = '', delay = 0 }) {
 
 function VisitorPortal({ visitor }) {
   const [eventPagination, setEventPagination] = useState({ page: 1, search: visitor.search, location: visitor.location })
+  const [headerScrolled, setHeaderScrolled] = useState(false)
+  const [showBackToTop, setShowBackToTop] = useState(false)
   const eventsSectionRef = useRef(null)
+  const searchInputRef = useRef(null)
+  const scrollProgressRef = useRef(null)
   const shouldScrollToEventsRef = useRef(false)
   const eventsPerPage = 9
   const eventPageCount = Math.ceil(visitor.filteredEvents.length / eventsPerPage)
@@ -923,6 +1255,57 @@ function VisitorPortal({ visitor }) {
     eventsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [currentEventPage])
 
+  useEffect(() => {
+    let rafId = 0
+
+    function updateScrollEffects() {
+      rafId = 0
+      const scrollTop = window.scrollY || document.documentElement.scrollTop || 0
+      const scrollable = Math.max(
+        document.documentElement.scrollHeight - window.innerHeight,
+        1,
+      )
+      const progress = Math.min(1, Math.max(0, scrollTop / scrollable))
+      if (scrollProgressRef.current) {
+        scrollProgressRef.current.style.transform = `scaleX(${progress})`
+      }
+      setHeaderScrolled(scrollTop > 18)
+      setShowBackToTop(scrollTop > 320)
+    }
+
+    function onScroll() {
+      if (!rafId) rafId = window.requestAnimationFrame(updateScrollEffects)
+    }
+
+    rafId = window.requestAnimationFrame(updateScrollEffects)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+      if (rafId) window.cancelAnimationFrame(rafId)
+    }
+  }, [visitor.activePage])
+
+  useEffect(() => {
+    if (visitor.activePage !== 'discover') return undefined
+
+    function onKeyDown(event) {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+      const active = document.activeElement
+      const isEditable = active && (
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)
+        || active.isContentEditable
+      )
+      if (isEditable) return
+      event.preventDefault()
+      searchInputRef.current?.focus()
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [visitor.activePage])
+
   function scrollToTop() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -930,18 +1313,49 @@ function VisitorPortal({ visitor }) {
   return (
     <>
     <div className="app-shell">
-      <Header visitor={visitor} />
+      <Header visitor={visitor} scrolled={headerScrolled} scrollProgressRef={scrollProgressRef} />
       <main>
         {visitor.activePage === 'event' ? <EventDetails event={visitor.selectedEvent} loading={visitor.detailLoading} onClose={visitor.closeEvent} onReserve={visitor.beginReservation} /> : visitor.activePage === 'my-events' ?
           <MyEventsPage visitor={visitor} /> : visitor.activePage === 'registration-details' ? (<RegistrationDetailsPage visitor={visitor} />) : visitor.activePage === 'profile' ? <ProfilePage visitor={visitor} /> : <>
-            <Hero featuredEvent={visitor.featuredEvent} onExplore={() => document.getElementById('events')?.scrollIntoView({ behavior: 'smooth' })} />
+            <Hero
+              featuredEvent={visitor.featuredEvent}
+              onExplore={() => document.getElementById('events')?.scrollIntoView({ behavior: 'smooth' })}
+              onOpenFeatured={visitor.openEvent}
+            />
             <section className="events-section" id="events" ref={eventsSectionRef}>
               <ScrollReveal className="section-heading">
                 <div><p className="eyebrow">YOUR NEXT OUT-OF-OFFICE MOMENT</p><h2>Find your kind of event.</h2></div>
                 <span className="event-count">{visitor.loading ? '…' : `${visitor.filteredEvents.length} ${visitor.filteredEvents.length === 1 ? 'event' : 'events'}`}</span>
               </ScrollReveal>
               <ScrollReveal className="event-toolbar">
-                <label className="search-field"><span className="search-icon" aria-hidden="true">⌕</span><input value={visitor.search} onChange={(event) => visitor.setSearch(event.target.value)} placeholder="Search events, places…" aria-label="Search events" /><kbd>/</kbd></label>
+                <label className="search-field">
+                  <span className="search-icon" aria-hidden="true">⌕</span>
+                  <input
+                    ref={searchInputRef}
+                    value={visitor.search}
+                    onChange={(event) => visitor.setSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        if (visitor.search) visitor.setSearch('')
+                        event.currentTarget.blur()
+                      }
+                    }}
+                    placeholder="Search events, places…"
+                    aria-label="Search events"
+                  />
+                  {visitor.search ? (
+                    <button
+                      type="button"
+                      className="search-clear-button"
+                      onClick={() => visitor.setSearch('')}
+                      aria-label="Clear search"
+                    >
+                      ×
+                    </button>
+                  ) : (
+                    <kbd title="Press / to search">/</kbd>
+                  )}
+                </label>
                 <label className="location-filter"><span>LOCATION</span><select value={visitor.location} onChange={(event) => visitor.setLocation(event.target.value)} aria-label="Filter by location"><option value="all">Everywhere</option>{visitor.locations.map((place) => <option key={place} value={place}>{place}</option>)}</select></label>
               </ScrollReveal>
               {visitor.loadError ? (
@@ -1071,7 +1485,14 @@ function VisitorPortal({ visitor }) {
       <BookingDialog key={visitor.bookingOpen ? visitor.bookingEvent?.id : 'closed'} visitor={visitor} />
       <DemoPaymentDialog visitor={visitor} />
     </div>
-    <button className="back-to-top" type="button" onClick={scrollToTop} aria-label="Move to top">
+    <button
+      className={`back-to-top${showBackToTop ? ' is-visible' : ''}`}
+      type="button"
+      onClick={scrollToTop}
+      aria-label="Move to top"
+      aria-hidden={!showBackToTop}
+      tabIndex={showBackToTop ? 0 : -1}
+    >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7" /></svg>
     </button>
     </>

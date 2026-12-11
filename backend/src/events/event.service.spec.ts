@@ -951,4 +951,211 @@ describe('EventService', () => {
       expect.objectContaining({ isCheckedIn: true, scanCount: 1 }),
     );
   });
+
+  it('records persistent QR scan history for allowed and repeated scans', async () => {
+    const registration = {
+      id: 42,
+      eventId: 7,
+      passId: 3,
+      qrToken: 'confirmed-token',
+      selectedDate: '2099-12-31',
+      slotStartTimeSnapshot: '10:00:00',
+      slotEndTimeSnapshot: '11:00:00',
+      status: 'confirmed',
+      isCheckedIn: false,
+      scanCount: 0,
+      attendeeName: 'Aarav Patel',
+      email: 'aarav@example.com',
+      phone: '9876543210',
+      quantity: 2,
+      eventNameSnapshot: 'Design Summit',
+      passNameSnapshot: 'VIP Pass',
+    };
+    const registrationRepo = {
+      findOne: vi.fn().mockResolvedValue(registration),
+      save: vi.fn().mockImplementation(async (value) => value),
+    };
+    const scanHistoryRepo = {
+      create: vi.fn((value) => value),
+      save: vi.fn().mockImplementation(async (value) => ({
+        id: 101,
+        scannedAt: new Date('2099-12-31T05:00:00.000Z'),
+        ...value,
+      })),
+    };
+    const service = new EventService(
+      {} as any,
+      {} as any,
+      registrationRepo as any,
+      {} as any,
+      {} as any,
+      scanHistoryRepo as any,
+    );
+
+    await expect(service.verifyQr('confirmed-token', 9)).resolves.toMatchObject({
+      valid: true,
+      scanCount: 1,
+      attendeeName: 'Aarav Patel',
+      event: 'Design Summit',
+      pass: 'VIP Pass',
+    });
+    expect(scanHistoryRepo.save).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      registrationId: 42,
+      eventId: 7,
+      scannedByAdminId: 9,
+      attendeeName: 'Aarav Patel',
+      eventNameSnapshot: 'Design Summit',
+      passNameSnapshot: 'VIP Pass',
+      scanResult: 'allowed',
+      scanNumber: 1,
+    }));
+
+    await expect(service.verifyQr('confirmed-token', 9)).resolves.toMatchObject({
+      valid: false,
+      repeated: true,
+      scanCount: 2,
+    });
+    expect(scanHistoryRepo.save).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      registrationId: 42,
+      scanResult: 'repeated',
+      scanNumber: 2,
+    }));
+  });
+
+  it('computes total and today scan counts from qr_scan_history independently of registrations', async () => {
+    const registrationRepo = {
+      find: vi.fn().mockResolvedValue([]),
+    };
+    const todayQueryBuilder = {
+      where: vi.fn().mockReturnThis(),
+      getCount: vi.fn().mockResolvedValue(3),
+    };
+    const scanHistoryRepo = {
+      count: vi.fn()
+        .mockResolvedValueOnce(12)
+        .mockResolvedValueOnce(9)
+        .mockResolvedValueOnce(3),
+      createQueryBuilder: vi.fn().mockReturnValue(todayQueryBuilder),
+    };
+    const service = new EventService(
+      {} as any,
+      {} as any,
+      registrationRepo as any,
+      {} as any,
+      {} as any,
+      scanHistoryRepo as any,
+    );
+
+    await expect(service.scanCount('Asia/Kolkata')).resolves.toEqual({
+      totalScanCount: 12,
+      todayScanCount: 3,
+      allowedScanCount: 9,
+      repeatedScanCount: 3,
+    });
+    expect(registrationRepo.find).not.toHaveBeenCalled();
+  });
+
+  it('returns filtered scan history records and supports soft-delete, trash listing, restore, and permanent delete', async () => {
+    const sampleScan = {
+      id: 55,
+      registrationId: null,
+      registration: null,
+      eventId: 7,
+      passId: 3,
+      scannedByAdminId: 9,
+      attendeeName: 'Deleted Reg Visitor',
+      email: 'visitor@example.com',
+      phone: '9999999999',
+      eventNameSnapshot: 'Design Summit',
+      passNameSnapshot: 'VIP Pass',
+      selectedDate: '2099-12-31',
+      slotStartTimeSnapshot: '10:00:00',
+      slotEndTimeSnapshot: '11:00:00',
+      quantity: 2,
+      scanNumber: 1,
+      scanResult: 'allowed',
+      scannedAt: new Date('2099-12-31T05:00:00.000Z'),
+      deletedAt: null as Date | null,
+    };
+    const historyQueryBuilder = {
+      leftJoinAndSelect: vi.fn().mockReturnThis(),
+      orderBy: vi.fn().mockReturnThis(),
+      addOrderBy: vi.fn().mockReturnThis(),
+      andWhere: vi.fn().mockReturnThis(),
+      getMany: vi.fn().mockResolvedValue([sampleScan]),
+    };
+    const countQueryBuilder = {
+      where: vi.fn().mockReturnThis(),
+      getCount: vi.fn().mockResolvedValue(1),
+    };
+    const deletedAt = new Date('2099-12-31T06:00:00.000Z');
+    const scanHistoryRepo = {
+      count: vi.fn()
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(0),
+      createQueryBuilder: vi.fn()
+        .mockReturnValueOnce(countQueryBuilder)
+        .mockReturnValueOnce(historyQueryBuilder),
+      find: vi.fn().mockResolvedValue([{ ...sampleScan, deletedAt }]),
+      findOne: vi.fn()
+        .mockResolvedValueOnce(sampleScan)
+        .mockResolvedValueOnce({ ...sampleScan, deletedAt })
+        .mockResolvedValueOnce({ ...sampleScan, deletedAt }),
+      softDelete: vi.fn().mockResolvedValue({ affected: 1 }),
+      restore: vi.fn().mockResolvedValue({ affected: 1 }),
+      delete: vi.fn().mockResolvedValue({ affected: 1 }),
+    };
+    const service = new EventService(
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      scanHistoryRepo as any,
+    );
+
+    const response = await service.getScanHistory({
+      search: 'Deleted',
+      eventId: 7,
+      result: 'allowed',
+      date: '2099-12-31',
+      timeZone: 'Asia/Kolkata',
+    });
+
+    expect(response).toMatchObject({
+      summary: {
+        totalScanCount: 1,
+        todayScanCount: 1,
+        allowedScanCount: 1,
+        repeatedScanCount: 0,
+        filteredCount: 1,
+      },
+      records: [
+        {
+          id: 55,
+          registrationId: null,
+          registrationActive: false,
+          attendeeName: 'Deleted Reg Visitor',
+          eventName: 'Design Summit',
+          passName: 'VIP Pass',
+          scanResult: 'allowed',
+        },
+      ],
+    });
+    expect(historyQueryBuilder.andWhere).toHaveBeenCalledTimes(4);
+
+    await expect(service.softDeleteScanHistoryRecord(55)).resolves.toEqual({ deleted: true });
+    expect(scanHistoryRepo.softDelete).toHaveBeenCalledWith(55);
+
+    await expect(service.getDeletedScanHistory()).resolves.toMatchObject([
+      { id: 55, attendeeName: 'Deleted Reg Visitor', eventName: 'Design Summit', deletedAt },
+    ]);
+
+    await expect(service.restoreScanHistoryRecord(55)).resolves.toBeUndefined();
+    expect(scanHistoryRepo.restore).toHaveBeenCalledWith(55);
+
+    await expect(service.permanentlyDeleteScanHistoryRecord(55)).resolves.toBeUndefined();
+    expect(scanHistoryRepo.delete).toHaveBeenCalledWith(55);
+  });
 });

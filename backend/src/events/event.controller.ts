@@ -61,8 +61,54 @@ export class EventController {
 
   @Get('registrations/scan-count')
   @UseGuards(AdminAuthGuard)
-  async scanCount() {
-    return this.eventService.scanCount();
+  async scanCount(@Query('timeZone') timeZone?: string) {
+    return this.eventService.scanCount(timeZone);
+  }
+
+  @Get('registrations/scan-history/deleted')
+  @UseGuards(AdminAuthGuard)
+  async getDeletedScanHistory() {
+    return this.eventService.getDeletedScanHistory();
+  }
+
+  @Get('registrations/scan-history')
+  @UseGuards(AdminAuthGuard)
+  async getScanHistory(
+    @Query('search') search?: string,
+    @Query('eventId') eventId?: string,
+    @Query('result') result?: string,
+    @Query('date') date?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('timeZone') timeZone?: string,
+  ) {
+    return this.eventService.getScanHistory({
+      search,
+      eventId: eventId ? Number(eventId) : undefined,
+      result,
+      date,
+      fromDate,
+      toDate,
+      timeZone,
+    });
+  }
+
+  @Delete('registrations/scan-history/:scanId')
+  @UseGuards(AdminAuthGuard)
+  async softDeleteScanHistoryRecord(@Param('scanId', ParseIntPipe) scanId: number) {
+    return this.eventService.softDeleteScanHistoryRecord(scanId);
+  }
+
+  @Patch('registrations/scan-history/:scanId/restore')
+  @UseGuards(AdminAuthGuard)
+  async restoreScanHistoryRecord(@Param('scanId', ParseIntPipe) scanId: number) {
+    return this.eventService.restoreScanHistoryRecord(scanId);
+  }
+
+  @Delete('registrations/scan-history/:scanId/permanent')
+  @UseGuards(AdminAuthGuard)
+  async permanentlyDeleteScanHistoryRecord(@Param('scanId', ParseIntPipe) scanId: number) {
+    return this.eventService.permanentlyDeleteScanHistoryRecord(scanId);
   }
 
   @Get('registrations/:id')
