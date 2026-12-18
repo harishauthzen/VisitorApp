@@ -3,7 +3,7 @@ import { request } from './visitorModel.js'
 export const adminModel = {
   async getEvents(token) {
     try {
-      const events = await request('/events', { token, cache: 'no-store' })
+      const events = await request('/events/admin/all', { token, cache: 'no-store' })
       return Array.isArray(events) ? events : []
     } catch (error) {
       if (error.status === 404) return []
@@ -76,7 +76,7 @@ export const adminModel = {
 
 
   getEvent(id, token) {
-    return request(`/events/${id}`, { token, cache: 'no-store' })
+    return request(`/events/admin/${id}`, { token, cache: 'no-store' })
   },
 
   createTimeSlot(eventId, details, token) {

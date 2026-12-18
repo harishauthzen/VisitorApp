@@ -6,14 +6,27 @@ import { getBrowserTimeZone } from '../utils/eventTime.js'
 const sections = ['overview', 'events', 'registrations', 'trash', 'scanner', 'scan-history']
 
 function getAdminRoute(pathname) {
+  if (pathname === '/admin/events/new') {
+    return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'new', managedEventId: '' }
+  }
+
+  const manageEvent = pathname.match(/^\/admin\/events\/(\d+)\/manage$/)
+  if (manageEvent) {
+    return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'manage', managedEventId: manageEvent[1] }
+  }
+
   const eventRegistrations = pathname.match(/^\/admin\/events\/(\d+)\/registrations$/)
-  if (eventRegistrations) return { section: 'registrations', eventId: eventRegistrations[1], registrationId: '' }
+  if (eventRegistrations) {
+    return { section: 'registrations', eventId: eventRegistrations[1], registrationId: '', eventEditorMode: '', managedEventId: '' }
+  }
 
   const registration = pathname.match(/^\/admin\/registrations\/(\d+)$/)
-  if (registration) return { section: 'registrations', eventId: '', registrationId: registration[1] }
+  if (registration) {
+    return { section: 'registrations', eventId: '', registrationId: registration[1], eventEditorMode: '', managedEventId: '' }
+  }
 
   const section = pathname.match(/^\/admin\/(events|registrations|trash|scanner|scan-history)$/)?.[1] || 'overview'
-  return { section, eventId: '', registrationId: '' }
+  return { section, eventId: '', registrationId: '', eventEditorMode: '', managedEventId: '' }
 }
 
 export function useAdminController(token) {
@@ -22,7 +35,7 @@ export function useAdminController(token) {
   const route = getAdminRoute(location.pathname)
   const routeInitialized = useRef(false)
   const lastActionErrorRef = useRef('')
-  const { section, registrationId, eventId } = route
+  const { section, registrationId, eventId, eventEditorMode, managedEventId } = route
   const [summary, setSummary] = useState(null)
   const [events, setEvents] = useState([])
   const [registrations, setRegistrations] = useState([])
@@ -148,7 +161,7 @@ export function useAdminController(token) {
       && nextRoute.section !== 'scan-history'
       && !nextRoute.eventId
     ) return
-    if (nextRoute.registrationId) return
+    if (nextRoute.registrationId || nextRoute.eventEditorMode) return
 
     let active = true
     async function loadSectionData() {
@@ -204,6 +217,31 @@ export function useAdminController(token) {
     if (!event?.id) return
 
     navigate(`/admin/events/${event.id}/registrations`)
+  }
+
+  function openNewEvent() {
+    navigate('/admin/events/new', { state: { from: location.pathname } })
+  }
+
+  function openManageEvent(event) {
+    const targetId = typeof event === 'object' ? event?.id : event
+    if (!targetId) return
+    navigate(`/admin/events/${targetId}/manage`, { state: { from: location.pathname } })
+  }
+
+  function backToEvents() {
+    if (location.state?.from === '/admin') {
+      navigate('/admin')
+      return
+    }
+    navigate('/admin/events')
+  }
+
+  async function quickUpdateEventBooking(id, patch, message) {
+    return runAction(
+      () => adminModel.updateEvent(id, patch, token),
+      message || 'Event booking state updated.',
+    )
   }
 
 
@@ -600,8 +638,14 @@ export function useAdminController(token) {
     dismissNotice: () => setNotice(null),
     refresh,
     saveEvent,
+    quickUpdateEventBooking,
     getEvent,
     eventId,
+    eventEditorMode,
+    managedEventId,
+    openNewEvent,
+    openManageEvent,
+    backToEvents,
     viewEventRegistrations,
     verifyQr,
     resetQrVerification,

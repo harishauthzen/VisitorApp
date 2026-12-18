@@ -45,9 +45,9 @@ function App() {
   if (!['/', '/my-events', '/profile'].includes(location.pathname) &&
       !/^\/events\/\d+$/.test(location.pathname) &&
       !/^\/registrations\/\d+$/.test(location.pathname) &&
-      !['/admin', '/admin/events', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history'].includes(location.pathname) &&
+      !['/admin', '/admin/events', '/admin/events/new', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history'].includes(location.pathname) &&
       !/^\/admin\/registrations\/\d+$/.test(location.pathname) &&
-      !/^\/admin\/events\/\d+\/registrations$/.test(location.pathname)) {
+      !/^\/admin\/events\/\d+\/(registrations|manage)$/.test(location.pathname)) {
     return <Navigate replace to="/" />
   }
 

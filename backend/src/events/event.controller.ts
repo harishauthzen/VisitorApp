@@ -32,7 +32,19 @@ export class EventController {
 
   @Get()
   getEvents() {
-    return this.eventService.getEvents();
+    return this.eventService.getEvents({ includeUnpublished: false });
+  }
+
+  @Get('admin/all')
+  @UseGuards(AdminAuthGuard)
+  getAdminEvents() {
+    return this.eventService.getEvents({ includeUnpublished: true });
+  }
+
+  @Get('admin/:id')
+  @UseGuards(AdminAuthGuard)
+  getAdminEventById(@Param('id', ParseIntPipe) id: number) {
+    return this.eventService.getEventById(id, { includeUnpublished: true });
   }
 
   @Get('dashboard/summary')
@@ -158,7 +170,7 @@ export class EventController {
 
   @Get(':id')
   getEventById(@Param('id', ParseIntPipe) id: number) {
-    return this.eventService.getEventById(id);
+    return this.eventService.getEventById(id, { includeUnpublished: false });
   }
 
   @Get(':id/slots')

@@ -1,5 +1,15 @@
-import { IsBoolean, IsDateString, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsDateString,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
 import { NoEmoji } from '../../common/emojiValidator.decorator.js';
+import { VALID_BOOKING_MODES, type BookingMode } from '../event-state.js';
 
 export class CreateEventDto {
   @IsNotEmpty()
@@ -23,6 +33,24 @@ export class CreateEventDto {
   @IsNotEmpty()
   @IsDateString()
   endDate: string;
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== '')
+  @IsDateString()
+  bookingStartDate?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== '')
+  @IsDateString()
+  bookingEndDate?: string | null;
+
+  @IsOptional()
+  @IsIn(VALID_BOOKING_MODES)
+  bookingMode?: BookingMode;
+
+  @IsOptional()
+  @IsBoolean()
+  isPublished?: boolean;
 
   @IsOptional()
   @IsString()

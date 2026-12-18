@@ -222,6 +222,7 @@ export default function DateTimePicker({
   onChange,
   min,
   max,
+  today,
   required = false,
   disabled = false,
   placeholder,
@@ -281,7 +282,7 @@ export default function DateTimePicker({
   const { hour12: draftHour12, period: draftPeriod } = to12Hour(parsedDraftTime.hours)
   const draftMinute = parsedDraftTime.minutes
 
-  const todayStr = getLocalTodayString()
+  const todayStr = parseDateString(today) ? today : getLocalTodayString()
   const calendarDays = useMemo(() => buildCalendarDays(viewYear, viewMonth), [viewYear, viewMonth])
 
   const yearOptions = useMemo(() => {
@@ -308,9 +309,9 @@ export default function DateTimePicker({
     const focusParts = parseDateTimeValue(initialFocusValue)
 
     if (showDate) {
-      let nextDate = currentParts.date || focusParts.date || getLocalTodayString()
+      let nextDate = currentParts.date || focusParts.date || todayStr
       nextDate = clampDate(nextDate, minBounds.date, maxBounds.date)
-      const parsed = parseDateString(nextDate) || parseDateString(getLocalTodayString())
+      const parsed = parseDateString(nextDate) || parseDateString(todayStr)
       setDraftDate(nextDate)
       setViewYear(parsed.year)
       setViewMonth(parsed.month)

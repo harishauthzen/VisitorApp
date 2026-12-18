@@ -7,10 +7,10 @@
 
 .dtp-trigger {
   width: 100%;
-  min-height: 37px;
+  min-height: 40px;
   border: 1px solid #dce5df;
-  border-radius: 2px;
-  padding: 8px 10px;
+  border-radius: 4px;
+  padding: 8px 11px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -20,7 +20,7 @@
   cursor: pointer;
   text-align: left;
   font-family: 'DM Sans', sans-serif;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 500;
   line-height: 1.3;
   transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
@@ -144,10 +144,10 @@
 }
 
 .dtp-kicker {
-  color: #7d8e86;
-  font-size: 10px;
+  color: #73867d;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: 1.1px;
+  letter-spacing: 1px;
   text-transform: uppercase;
 }
 
@@ -243,8 +243,8 @@
   grid-template-columns: repeat(7, 1fr);
   margin-bottom: 6px;
   text-align: center;
-  color: #82938b;
-  font-size: 11px;
+  color: #778980;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -255,7 +255,7 @@
 }
 
 .dtp-day {
-  height: 34px;
+  height: 35px;
   border: 1px solid transparent;
   border-radius: 4px;
   display: grid;
@@ -263,7 +263,7 @@
   background: transparent;
   color: #243c36;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   transition: background-color .12s ease, color .12s ease, border-color .12s ease;
 }
@@ -303,12 +303,12 @@
 
 .dtp-today-btn {
   border: 0;
-  padding: 4px 8px;
-  border-radius: 3px;
+  padding: 5px 10px;
+  border-radius: 4px;
   background: #edf4ef;
   color: #216b57;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -347,10 +347,10 @@
 
 .dtp-time-col-label {
   text-align: center;
-  color: #7d8e86;
-  font-size: 10px;
+  color: #73867d;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: .9px;
+  letter-spacing: .8px;
 }
 
 .dtp-time-list {
@@ -402,8 +402,8 @@
 
 .dtp-bounds-note {
   margin: 10px 0 0;
-  color: #788880;
-  font-size: 11px;
+  color: #6e8077;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -418,8 +418,8 @@
 }
 
 .dtp-btn {
-  min-width: 84px;
-  min-height: 36px;
+  min-width: 86px;
+  min-height: 38px;
   border-radius: 4px;
   padding: 0 16px;
   display: inline-flex;
@@ -427,7 +427,7 @@
   justify-content: center;
   cursor: pointer;
   font-family: 'DM Sans', sans-serif;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   transition: background-color .15s ease, border-color .15s ease, color .15s ease;
 }

@@ -49,17 +49,17 @@
 }
 
 .qr-stat-pill span {
-  color: #7d8d86;
-  font-size: 10px;
+  color: #70827a;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: .6px;
+  letter-spacing: .55px;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
 .qr-stat-pill strong {
   color: #243c36;
-  font: 700 18px/1.2 'Manrope', sans-serif;
+  font: 700 20px/1.2 'Manrope', sans-serif;
 }
 
 .qr-history-link {
@@ -104,7 +104,7 @@
 }
 
 .qr-mode-tab {
-  min-height: 40px;
+  min-height: 42px;
   border: 0;
   border-radius: 4px;
   padding: 6px 12px;
@@ -115,7 +115,7 @@
   background: transparent;
   color: #546a60;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
 }
@@ -168,7 +168,7 @@
   margin: 12px 0;
   text-align: center;
   color: #63756d;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 /* Idle state */
@@ -204,10 +204,10 @@
 }
 
 .qr-scanner-idle p {
-  max-width: 360px;
+  max-width: 380px;
   margin: 0 0 18px;
   color: #6d7d76;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 
@@ -237,7 +237,7 @@
 .qr-token-intro p {
   margin: 0;
   color: #6c7c75;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 
@@ -245,7 +245,7 @@
   display: grid;
   gap: 7px;
   color: #465d53;
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 
@@ -258,14 +258,14 @@
 .qr-token-input {
   flex: 1 1 0;
   min-width: 0;
-  min-height: 40px;
+  min-height: 42px;
   border: 1px solid #d4e0d8;
   border-radius: 4px;
   padding: 8px 12px;
   background: #fff;
   color: #1f3932;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .qr-token-input:focus {
@@ -275,15 +275,15 @@
 
 .qr-token-util-btn {
   flex: 0 0 auto;
-  min-height: 40px;
-  padding: 0 12px;
-  font-size: 12px;
+  min-height: 42px;
+  padding: 0 13px;
+  font-size: 13.5px;
 }
 
 .qr-token-error {
   margin: 0;
   color: #a54233;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -392,25 +392,25 @@
 
 .qr-result-badge {
   display: inline-block;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   background: rgb(255 255 255 / 72%);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
 .qr-result-message {
   margin: 0 0 14px;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
 }
 
 .qr-result-details {
   margin: 0 0 18px;
-  padding: 12px 14px;
+  padding: 13px 15px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
+  gap: 11px 16px;
   border-radius: 5px;
   background: rgb(255 255 255 / 68%);
 }
@@ -418,20 +418,20 @@
 .qr-result-details>div {
   min-width: 0;
   display: grid;
-  gap: 2px;
+  gap: 3px;
 }
 
 .qr-result-details dt {
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: .7px;
+  letter-spacing: .6px;
   text-transform: uppercase;
-  opacity: .75;
+  opacity: .78;
 }
 
 .qr-result-details dd {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -489,20 +489,20 @@
 }
 
 .qr-breakdown-grid span {
-  color: #778780;
-  font-size: 11px;
+  color: #6b7d75;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
 .qr-breakdown-grid strong {
   color: #243c36;
-  font: 700 20px/1.1 'Manrope', sans-serif;
+  font: 700 22px/1.1 'Manrope', sans-serif;
 }
 
 .qr-breakdown-link {
   width: 100%;
-  min-height: 36px;
-  font-size: 12px;
+  min-height: 38px;
+  font-size: 13.5px;
 }
 
 .qr-scanner-instructions ol {
@@ -512,9 +512,9 @@
 
 .qr-scanner-instructions li {
   margin-bottom: 8px;
-  color: #5e7168;
-  font-size: 13px;
-  line-height: 1.5;
+  color: #54685f;
+  font-size: 14px;
+  line-height: 1.55;
 }
 
 .qr-scanner-instructions li:last-child {

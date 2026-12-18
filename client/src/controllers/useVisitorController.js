@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { visitorModel } from '../models/visitorModel.js'
+import { compareEventsByBookingState, getEventStateMeta } from '../utils/eventState.js'
 
 const TOKEN_KEY = 'access_token'
 const LEGACY_SESSION_KEYS = [
@@ -87,6 +88,7 @@ export function useVisitorController() {
   const [loadError, setLoadError] = useState('')
   const [search, setSearch] = useState('')
   const [location, setLocation] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
   const [selectedEvent, setSelectedEvent] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [bookingEvent, setBookingEvent] = useState(null)
@@ -542,6 +544,7 @@ export function useVisitorController() {
       await refreshEvents()
     } catch (error) {
       setNotice({ type: 'error', message: error.message || 'Reservation could not be completed.' })
+      throw error
     } finally {
       setSubmitting(false)
     }
@@ -619,7 +622,7 @@ export function useVisitorController() {
       }
     } catch (error) {
       setNotice({ type: 'error', message: error.message || 'Demo payment could not be confirmed.' })
-      if (/expired|no longer payable/i.test(error.message || '')) {
+      if (/expired|no longer payable|already ended|already passed|no longer available/i.test(error.message || '')) {
         setPaymentOpen(false)
         setPendingPayment(null)
         setPaymentOriginPage(null)
@@ -670,29 +673,29 @@ export function useVisitorController() {
   }
 
   const locations = [...new Set(events.map((event) => event.location).filter(Boolean))]
-  const todayStart = new Date()
-  todayStart.setHours(0, 0, 0, 0)
-  const orderedEvents = [...events].sort((left, right) => {
-    const leftEnded = left.isActive === false
-    const rightEnded = right.isActive === false
-    const leftDate = new Date(left.startDate)
-    const rightDate = new Date(right.startDate)
-
-    if (leftEnded !== rightEnded) return leftEnded ? 1 : -1
-
-    const leftStartsTodayOrLater = leftDate.getTime() >= todayStart.getTime()
-    const rightStartsTodayOrLater = rightDate.getTime() >= todayStart.getTime()
-    if (leftStartsTodayOrLater !== rightStartsTodayOrLater) return leftStartsTodayOrLater ? -1 : 1
-
-    return leftDate.getTime() - rightDate.getTime()
-  })
-  const featuredEvent = orderedEvents.find((event) => event.isActive !== false) || orderedEvents[0]
+  const orderedEvents = [...events].sort(compareEventsByBookingState)
+  const featuredEvent = orderedEvents.find((event) => getEventStateMeta(event).bookingState === 'active')
+    || orderedEvents.find((event) => getEventStateMeta(event).bookingState === 'upcoming')
+    || orderedEvents[0]
+  const statusCounts = orderedEvents.reduce((counts, event) => {
+    const state = getEventStateMeta(event).bookingState
+    counts.all += 1
+    if (state === 'active') counts.active += 1
+    else if (state === 'upcoming') counts.upcoming += 1
+    else counts.closed += 1
+    return counts
+  }, { all: 0, active: 0, upcoming: 0, closed: 0 })
   const filteredEvents = orderedEvents.filter((event) => {
     const matchesSearch = `${event.name} ${event.description || ''} ${event.location || ''}`
       .toLowerCase()
       .includes(search.trim().toLowerCase())
     const matchesLocation = location === 'all' || event.location === location
-    return matchesSearch && matchesLocation
+    const state = getEventStateMeta(event).bookingState
+    const matchesStatus = statusFilter === 'all'
+      || (statusFilter === 'active' && state === 'active')
+      || (statusFilter === 'upcoming' && state === 'upcoming')
+      || (statusFilter === 'closed' && ['closed', 'sold_out', 'ended'].includes(state))
+    return matchesSearch && matchesLocation && matchesStatus
   })
 
   return {
@@ -700,6 +703,9 @@ export function useVisitorController() {
     featuredEvent,
     filteredEvents,
     locations,
+    statusFilter,
+    setStatusFilter,
+    statusCounts,
     loading,
     loadError,
     search,

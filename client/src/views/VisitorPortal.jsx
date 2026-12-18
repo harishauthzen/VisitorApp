@@ -3,6 +3,7 @@ import NameInput from './NameInput.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
 import { sanitizeName } from '../utils/nameText.js'
 import { formatDateKey, getBrowserTimeZone, getDateTimeParts } from '../utils/eventTime.js'
+import { formatEventTimestamp, getEventStateMeta } from '../utils/eventState.js'
 import { downloadEventTicket } from '../utils/ticketDownload.js'
 import { QRCodeSVG } from 'qrcode.react'
 
@@ -47,6 +48,18 @@ function formatMoney(value) {
 
 function formatDate(value, withTime = false) {
   if (!value) return 'Not set'
+  if (!withTime) {
+    const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim())
+    if (dateOnlyMatch) {
+      const [, year, month, day] = dateOnlyMatch.map(Number)
+      return new Date(Date.UTC(year, month - 1, day, 12)).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      })
+    }
+  }
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return 'Not set'
   return date.toLocaleString('en-IN', withTime
@@ -153,7 +166,8 @@ function Header({ visitor, scrolled, scrollProgressRef }) {
 }
 
 function Hero({ featuredEvent, onExplore, onOpenFeatured }) {
-  const canOpenFeatured = Boolean(featuredEvent && featuredEvent.isActive !== false && onOpenFeatured)
+  const featuredMeta = featuredEvent ? getEventStateMeta(featuredEvent) : null
+  const canOpenFeatured = Boolean(featuredEvent && featuredMeta?.bookingState !== 'ended' && onOpenFeatured)
 
   return (
     <section className="hero" id="top">
@@ -212,17 +226,27 @@ function Hero({ featuredEvent, onExplore, onOpenFeatured }) {
 
 function EventCard({ event, index, onOpen }) {
   const image = eventImages[index % eventImages.length]
-  const ended = event.isActive === false
+  const meta = getEventStateMeta(event)
+  const ended = meta.bookingState === 'ended'
   const timeZone = event.timeZone || getBrowserTimeZone()
+  const statusNote = meta.bookingState === 'upcoming' && event.bookingStartDate
+    ? `Opens ${formatEventTimestamp(event.bookingStartDate, timeZone)}`
+    : meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
+      ? 'Live now'
+      : ''
+
   return (
     <article className={`event-card${ended ? ' event-card-ended' : ''}`}>
       <button className="event-image-button" disabled={ended} onClick={() => onOpen(event)} aria-label={ended ? `${event.name}, event ended` : `View ${event.name}`}>
         <img src={imageUrl(image, 900)} alt={`${event.name} event`} loading="lazy" />
-        <span className="image-category">{ended ? 'ENDED' : 'EXPERIENCE'}</span>
+        <span className={`image-category badge-${meta.tone}`}>{meta.visitorCardBadge}</span>
         {!ended && <span className="image-arrow" aria-hidden="true">↗</span>}
       </button>
       <div className="event-card-content">
-        <div className="event-card-date">{dateLabel(event.startDate, { month: 'short', day: 'numeric' }, timeZone).toUpperCase()}</div>
+        <div className="event-card-date-row">
+          <span className="event-card-date">{dateLabel(event.startDate, { month: 'short', day: 'numeric' }, timeZone).toUpperCase()}</span>
+          {statusNote && <span className={`event-card-state-note tone-${meta.tone}`}>{statusNote}</span>}
+        </div>
         <h3>{event.name}</h3>
         <p className="event-card-description">{event.description || 'A good reason to get out, meet up, and make a day of it.'}</p>
         <div className="event-card-meta">
@@ -241,10 +265,21 @@ function EventDetails({ event, loading, onClose, onReserve }) {
   const passes = Array.isArray(event.passes) ? event.passes.filter((pass) => pass.isActive !== false) : []
   const image = eventImages[(Number(event.id) || 0) % eventImages.length]
   const timeZone = event.timeZone || getBrowserTimeZone()
+  const meta = getEventStateMeta(event)
+  const bookingWindowSummary = event.bookingStartDate && event.bookingEndDate
+    ? `${formatEventTimestamp(event.bookingStartDate, timeZone)} – ${formatEventTimestamp(event.bookingEndDate, timeZone)}`
+    : event.bookingStartDate
+      ? `Opens ${formatEventTimestamp(event.bookingStartDate, timeZone)}`
+      : event.bookingEndDate
+        ? `Open until ${formatEventTimestamp(event.bookingEndDate, timeZone)}`
+        : ''
 
   return (
     <article className="event-detail-page">
-      <div className="event-detail-toolbar"><button className="event-back-button" onClick={onClose}>← <span>All events</span></button></div>
+      <div className="event-detail-toolbar">
+        <button className="event-back-button" onClick={onClose}>← <span>All events</span></button>
+        <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
+      </div>
       <div className="event-detail-hero">
         <img src={imageUrl(image, 1600)} alt={`${event.name} event`} />
         <div className="event-detail-hero-shade" />
@@ -256,12 +291,24 @@ function EventDetails({ event, loading, onClose, onReserve }) {
             <div><span>DATES</span><strong>{dateLabel(event.startDate, undefined, timeZone)}{event.endDate && getDateTimeParts(event.endDate, timeZone).date !== getDateTimeParts(event.startDate, timeZone).date ? ` – ${dateLabel(event.endDate, undefined, timeZone)}` : ''}</strong></div>
             <div><span>START TIME · {timeZone}</span><strong>{timeLabel(event.startDate, timeZone) || 'See event schedule'}</strong></div>
             <div><span>LOCATION</span><strong>{event.location || 'To be announced'}</strong></div>
-            <div><span>STATUS</span><strong className={event.isActive === false ? 'detail-inactive' : 'detail-active'}>{event.isActive === false ? 'Registration closed' : 'Registration open'}</strong></div>
+            <div><span>BOOKING STATUS</span><strong className={`detail-state-${meta.tone}`}>{meta.label}</strong></div>
+            {bookingWindowSummary && (
+              <div className="event-booking-window-fact">
+                <span>BOOKING WINDOW</span>
+                <strong>{bookingWindowSummary}</strong>
+              </div>
+            )}
           </ScrollReveal>
           <ScrollReveal className="event-description-block"><p className="eyebrow">ABOUT THIS EVENT</p><h2>A day worth showing up for.</h2><p>{event.description || 'Event details will be added soon.'}</p></ScrollReveal>
         </section>
         <section className="event-passes-section">
           <ScrollReveal className="passes-section-heading"><div><p className="eyebrow">PICK YOUR EXPERIENCE</p><h2>Passes & inclusions</h2></div><span>{passes.length} {passes.length === 1 ? 'pass type' : 'pass types'}</span></ScrollReveal>
+          {!meta.canBook && (
+            <ScrollReveal className={`event-booking-banner tone-${meta.tone}`}>
+              <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
+              <p>{meta.bookingMessage}</p>
+            </ScrollReveal>
+          )}
           {passes.length ? <div className="event-pass-grid">{passes.map((pass) => {
             const remaining = event.timeSlotsEnabled
               ? Number(pass.totalSlots || 0)
@@ -270,6 +317,8 @@ function EventDetails({ event, loading, onClose, onReserve }) {
             const capacity = !event.timeSlotsEnabled && Number(pass.totalSlots || 0) > 0
               ? Math.min(100, Number(pass.soldSlots || 0) / Number(pass.totalSlots) * 100)
               : 0
+            const disabled = soldOut || !meta.canBook
+            const buttonLabel = soldOut ? 'Sold out' : meta.canBook ? 'Reserve this pass' : meta.ctaLabel
             return <ScrollReveal className="event-pass-reveal" key={pass.id}>
               <article className="event-pass-card">
                 <div className="event-pass-topline"><span>PASS {String(pass.id).padStart(2, '0')}</span><strong>{formatPrice(event.dynamicPricingEnabled && !event.timeSlotsEnabled ? pass.currentPrice : pass.price)}</strong></div>
@@ -278,7 +327,7 @@ function EventDetails({ event, loading, onClose, onReserve }) {
                 <p className="event-pass-inclusion-title">What’s included</p>
                 <p className="event-pass-description">{pass.description || 'Pass details have not been provided.'}</p>
                 <div className="event-pass-capacity"><div><span>{soldOut ? 'Sold out' : event.timeSlotsEnabled ? `${remaining} places per time slot` : `${remaining} spots remaining`}</span><span>{pass.totalSlots} total</span></div>{!event.timeSlotsEnabled && <div className="capacity-track"><span style={{ width: `${capacity}%` }} /></div>}</div>
-                <button className="primary-button event-pass-cta" disabled={soldOut || event.isActive === false} onClick={() => onReserve(pass)}>{soldOut ? 'Sold out' : 'Reserve this pass'} <span aria-hidden="true">→</span></button>
+                <button className="primary-button event-pass-cta" disabled={disabled} onClick={() => onReserve(pass)}>{buttonLabel} {!disabled && <span aria-hidden="true">→</span>}</button>
               </article>
             </ScrollReveal>
           })}</div> : <ScrollReveal className="event-no-passes"><h3>Passes coming soon</h3><p>Pass information has not been published for this event yet.</p></ScrollReveal>}
@@ -478,13 +527,18 @@ function BookingDialog({ visitor }) {
   const [quantity, setQuantity] = useState(1)
   const event = visitor.bookingEvent
   const timeZone = event?.timeZone || getBrowserTimeZone()
-  const initialDate = event ? getDateTimeParts(event.startDate, timeZone).date : ''
+  const startDate = event ? getDateTimeParts(event.startDate, timeZone).date : ''
+  const endDate = event ? getDateTimeParts(event.endDate, timeZone).date : ''
+  const todayDate = event ? getDateTimeParts(new Date(), timeZone).date : ''
+  const minBookableDate = startDate && todayDate && todayDate > startDate
+    ? todayDate
+    : startDate
+  const hasBookableDates = Boolean(minBookableDate && endDate && minBookableDate <= endDate)
+  const initialDate = hasBookableDates ? minBookableDate : ''
   const [selectedDate, setSelectedDate] = useState(initialDate)
   const [selectedTimeSlotId, setSelectedTimeSlotId] = useState('')
   const [slotResult, setSlotResult] = useState(null)
   const pass = visitor.selectedPass
-  const startDate = event ? getDateTimeParts(event.startDate, timeZone).date : ''
-  const endDate = event ? getDateTimeParts(event.endDate, timeZone).date : ''
   const eventId = event?.id
   const usesTimeSlots = event?.timeSlotsEnabled === true
   const isBookingOpen = visitor.bookingOpen
@@ -518,9 +572,10 @@ function BookingDialog({ visitor }) {
   if (!isBookingOpen || !event || !pass) return null
 
   const timeSlots = slotResult?.slotDate === selectedDate ? slotResult.slots : []
+  const availableTimeSlots = timeSlots.filter((slot) => Number(slot.remainingCapacity) > 0)
   const timeSlotsLoading = usesTimeSlots && Boolean(selectedDate) && slotResult?.slotDate !== selectedDate
   const timeSlotsError = slotResult?.slotDate === selectedDate ? slotResult.error : ''
-  const selectedTimeSlot = timeSlots.find((slot) => Number(slot.id) === Number(selectedTimeSlotId))
+  const selectedTimeSlot = availableTimeSlots.find((slot) => Number(slot.id) === Number(selectedTimeSlotId))
   const remainingPassSlots = usesTimeSlots
     ? Number(pass.totalSlots || 0)
     : Math.max(0, Number(pass.totalSlots || 0) - Number(pass.soldSlots || 0))
@@ -541,19 +596,37 @@ function BookingDialog({ visitor }) {
   async function handleSubmit(formEvent) {
     formEvent.preventDefault()
     setError('')
+    if (!hasBookableDates) {
+      setError('This event has no remaining bookable dates.')
+      return
+    }
     if (!selectedDate) {
       setError('Please select a visit date.')
+      return
+    }
+    const currentToday = getDateTimeParts(new Date(), timeZone).date
+    const effectiveMinDate = startDate && currentToday > startDate ? currentToday : startDate
+    if (selectedDate < currentToday) {
+      setError('Visit date cannot be in the past.')
+      return
+    }
+    if ((effectiveMinDate && selectedDate < effectiveMinDate) || (endDate && selectedDate > endDate)) {
+      setError('Visit date must be within the remaining event dates.')
+      return
+    }
+    if (usesTimeSlots && !selectedTimeSlot) {
+      setError('Please select an available visit time.')
       return
     }
     const form = new FormData(formEvent.currentTarget)
     try {
       await visitor.submitReservation({
         attendeeName: sanitizeName(form.get('attendeeName')),
-        email: form.get('email'),
-        phone: form.get('phone'),
+        email: String(form.get('email') || '').trim(),
+        phone: String(form.get('phone') || '').trim(),
         selectedDate,
         quantity: Number(form.get('quantity')),
-        ...(usesTimeSlots ? { timeSlotId: Number(form.get('timeSlotId')) } : {}),
+        ...(usesTimeSlots ? { timeSlotId: Number(selectedTimeSlot.id) } : {}),
       })
     } catch (err) {
       setError(err.message || 'We could not complete your reservation.')
@@ -570,24 +643,24 @@ function BookingDialog({ visitor }) {
         <form className="form-stack" onSubmit={handleSubmit}>
           <label>Attendee name<NameInput name="attendeeName" autoComplete="name" placeholder="Full name" required /></label>
           <div className="form-grid">
-            <label>Email<input name="email" type="email" autoComplete="email" defaultValue={visitor.email} placeholder="you@example.com" /></label>
+            <label>Email<input name="email" type="email" autoComplete="email" defaultValue={visitor.email} placeholder="you@example.com" required /></label>
             <label>Phone number<input name="phone" type="tel" autoComplete="tel" inputMode="numeric" pattern="[0-9]{10}" minLength="10" maxLength="10" placeholder="10-digit phone number" title="Enter exactly 10 digits" required /></label>
           </div>
           <div className="form-grid">
-            <label>Visit date<DateTimePicker type="date" name="selectedDate" label="Visit date" min={startDate} max={endDate} value={selectedDate} onChange={(nextDate) => { setSelectedDate(nextDate); setSelectedTimeSlotId('') }} placeholder="Select visit date" required /></label>
+            <label>Visit date<DateTimePicker type="date" name="selectedDate" label="Visit date" min={minBookableDate} max={endDate} today={todayDate} value={selectedDate} onChange={(nextDate) => { setSelectedDate(nextDate); setSelectedTimeSlotId(''); setError('') }} placeholder="Select visit date" disabled={!hasBookableDates} required /></label>
             {!usesTimeSlots && <label>People<select name="quantity" value={selectedQuantity} onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))}>{Array.from({ length: Math.min(10, remainingPassSlots) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>)}</select></label>}
           </div>
           {usesTimeSlots && <>
-            <label>Visit time<select name="timeSlotId" value={selectedTimeSlotId} onChange={(changeEvent) => setSelectedTimeSlotId(changeEvent.target.value)} required disabled={timeSlotsLoading || !timeSlots.length}>
-              <option value="">{timeSlotsLoading ? 'Loading available times…' : timeSlots.length ? 'Select a time' : 'No times available for this date'}</option>
-              {timeSlots.filter((slot) => Number(slot.remainingCapacity) > 0).map((slot) => <option key={slot.id} value={slot.id}>{String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)} · {slot.remainingCapacity} places left</option>)}
+            <label>Visit time<select name="timeSlotId" value={selectedTimeSlotId} onChange={(changeEvent) => { setSelectedTimeSlotId(changeEvent.target.value); setError('') }} required disabled={timeSlotsLoading || !availableTimeSlots.length}>
+              <option value="">{timeSlotsLoading ? 'Loading available times…' : availableTimeSlots.length ? 'Select a time' : timeSlots.length ? 'All time slots are full for this date' : 'No times available for this date'}</option>
+              {availableTimeSlots.map((slot) => <option key={slot.id} value={slot.id}>{String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)} · {slot.remainingCapacity} places left</option>)}
             </select></label>
             <label>People<select name="quantity" value={selectedQuantity} onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))} disabled={!selectedTimeSlot}>{Array.from({ length: Math.min(10, remaining) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>)}</select></label>
           </>}
           {timeSlotsError && <p className="form-error" role="alert">{timeSlotsError}</p>}
           {error && <p className="form-error" role="alert">{error}</p>}
           <div className="booking-total"><span>Amount due at event</span><strong>{formatPrice(unitPrice * selectedQuantity)}</strong></div>
-          <button className="primary-button full-button" disabled={visitor.submitting || !remaining}>{visitor.submitting ? 'Reserving…' : 'Confirm reservation'} <span aria-hidden="true">→</span></button>
+          <button className="primary-button full-button" disabled={visitor.submitting || !hasBookableDates || !remaining || (usesTimeSlots && !selectedTimeSlot)}>{visitor.submitting ? 'Reserving…' : 'Confirm reservation'} <span aria-hidden="true">→</span></button>
           <p className="booking-fineprint">{event.dynamicPricingEnabled ? 'Price is based on current remaining capacity and is confirmed when you reserve.' : 'Enter your details to confirm reservation.'} A 15-minute hold begins after the reservation is created.</p>
         </form>
       </section>
@@ -1193,7 +1266,7 @@ function ProfilePage({ visitor }) {
   )
 }
 
-function ScrollReveal({ children, className = '', delay = 0 }) {
+function ScrollReveal({ children, className = '', delay = 0, ...rest }) {
   const revealRef = useRef(null)
   const [isVisible, setIsVisible] = useState(false)
 
@@ -1217,6 +1290,7 @@ function ScrollReveal({ children, className = '', delay = 0 }) {
 
   return (
     <div
+      {...rest}
       ref={revealRef}
       className={`scroll-reveal${isVisible ? ' is-visible' : ''}${className ? ` ${className}` : ''}`}
       style={{ '--reveal-delay': `${delay}ms` }}
@@ -1227,7 +1301,12 @@ function ScrollReveal({ children, className = '', delay = 0 }) {
 }
 
 function VisitorPortal({ visitor }) {
-  const [eventPagination, setEventPagination] = useState({ page: 1, search: visitor.search, location: visitor.location })
+  const [eventPagination, setEventPagination] = useState({
+    page: 1,
+    search: visitor.search,
+    location: visitor.location,
+    statusFilter: visitor.statusFilter,
+  })
   const [headerScrolled, setHeaderScrolled] = useState(false)
   const [showBackToTop, setShowBackToTop] = useState(false)
   const eventsSectionRef = useRef(null)
@@ -1236,7 +1315,9 @@ function VisitorPortal({ visitor }) {
   const shouldScrollToEventsRef = useRef(false)
   const eventsPerPage = 9
   const eventPageCount = Math.ceil(visitor.filteredEvents.length / eventsPerPage)
-  const eventPage = eventPagination.search === visitor.search && eventPagination.location === visitor.location
+  const eventPage = eventPagination.search === visitor.search
+    && eventPagination.location === visitor.location
+    && eventPagination.statusFilter === visitor.statusFilter
     ? eventPagination.page
     : 1
   const currentEventPage = Math.min(eventPage, Math.max(eventPageCount, 1))
@@ -1246,7 +1327,12 @@ function VisitorPortal({ visitor }) {
   function changeEventPage(page) {
     if (page === currentEventPage) return
     shouldScrollToEventsRef.current = true
-    setEventPagination({ page, search: visitor.search, location: visitor.location })
+    setEventPagination({
+      page,
+      search: visitor.search,
+      location: visitor.location,
+      statusFilter: visitor.statusFilter,
+    })
   }
 
   useEffect(() => {
@@ -1358,6 +1444,28 @@ function VisitorPortal({ visitor }) {
                 </label>
                 <label className="location-filter"><span>LOCATION</span><select value={visitor.location} onChange={(event) => visitor.setLocation(event.target.value)} aria-label="Filter by location"><option value="all">Everywhere</option>{visitor.locations.map((place) => <option key={place} value={place}>{place}</option>)}</select></label>
               </ScrollReveal>
+              {!visitor.loading && !visitor.loadError && visitor.events.length > 0 && (
+                <ScrollReveal className="event-status-pills" role="tablist" aria-label="Filter events by booking status">
+                  {[
+                    ['all', 'All', visitor.statusCounts.all],
+                    ['active', 'Booking Open', visitor.statusCounts.active],
+                    ['upcoming', 'Upcoming', visitor.statusCounts.upcoming],
+                    ['closed', 'Closed & Ended', visitor.statusCounts.closed],
+                  ].map(([key, label, count]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={visitor.statusFilter === key}
+                      className={`event-status-pill${visitor.statusFilter === key ? ' is-active' : ''}`}
+                      onClick={() => visitor.setStatusFilter(key)}
+                    >
+                      <span>{label}</span>
+                      <b>{count}</b>
+                    </button>
+                  ))}
+                </ScrollReveal>
+              )}
               {visitor.loadError ? (
                 <ScrollReveal className="state-panel error-panel"><span className="state-symbol">!</span><h3>Events aren’t loading</h3><p>{visitor.loadError}. Check that the event service is available, then try again.</p><button className="secondary-button" onClick={visitor.refreshEvents}>Try again</button></ScrollReveal>
               ) : visitor.loading ? (
@@ -1374,7 +1482,7 @@ function VisitorPortal({ visitor }) {
                   </nav>}
                 </>
               ) : (
-                <ScrollReveal className="state-panel"><span className="state-symbol">✳</span><h3>{visitor.events.length ? 'Nothing matches just yet.' : 'The calendar is taking a breath.'}</h3><p>{visitor.events.length ? 'Try another search or location.' : 'There are no events to show right now. Check back soon for something good.'}</p>{visitor.events.length > 0 && <button className="secondary-button" onClick={() => { visitor.setSearch(''); visitor.setLocation('all') }}>Clear filters</button>}</ScrollReveal>
+                <ScrollReveal className="state-panel"><span className="state-symbol">✳</span><h3>{visitor.events.length ? 'Nothing matches just yet.' : 'The calendar is taking a breath.'}</h3><p>{visitor.events.length ? 'Try another search, location, or booking filter.' : 'There are no events to show right now. Check back soon for something good.'}</p>{visitor.events.length > 0 && <button className="secondary-button" onClick={() => { visitor.setSearch(''); visitor.setLocation('all'); visitor.setStatusFilter('all') }}>Clear filters</button>}</ScrollReveal>
               )}
             </section>
             <div className="gather-marquee" role="img" aria-label="Discover, show up, and make a memory">
@@ -1482,7 +1590,7 @@ function VisitorPortal({ visitor }) {
       </footer>
       {visitor.notice && <div className={`notice notice-${visitor.notice.type}`} role="status"><span>{visitor.notice.message}</span><button onClick={visitor.dismissNotice} aria-label="Dismiss notification">×</button></div>}
       {visitor.authOpen && <AuthDialog open onClose={() => visitor.setAuthOpen(false)} onSubmit={visitor.signIn} onRequestCode={visitor.requestSignupCode} onCompleteSignup={visitor.completeSignup} onRequestPasswordReset={visitor.requestPasswordReset} onResetPassword={visitor.resetPassword} submitting={visitor.submitting} intent={visitor.pendingPage} />}
-      <BookingDialog key={visitor.bookingOpen ? visitor.bookingEvent?.id : 'closed'} visitor={visitor} />
+      <BookingDialog key={visitor.bookingOpen ? `${visitor.bookingEvent?.id}-${visitor.selectedPass?.id}` : 'closed'} visitor={visitor} />
       <DemoPaymentDialog visitor={visitor} />
     </div>
     <button

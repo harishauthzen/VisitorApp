@@ -93,6 +93,7 @@ function makeRegistrationFixture({
     service,
     event,
     pass,
+    eventRepo,
     timeSlotRepo,
     passRepo,
     registrationRepo,
@@ -788,8 +789,8 @@ describe('EventService', () => {
     const fixture = makeRegistrationFixture({
       eventOverrides: {
         id: 8,
-        startDate: '2026-09-10T00:00:00.000Z',
-        endDate: '2026-09-15T23:59:59.000Z',
+        startDate: '2099-09-10T00:00:00.000Z',
+        endDate: '2099-09-15T23:59:59.000Z',
       },
       passOverrides: { eventId: 8, totalSlots: 50, soldSlots: 5 },
     });
@@ -802,9 +803,9 @@ describe('EventService', () => {
         email: 'valid@example.com',
         phone: '1234567890',
         quantity: 1,
-        selectedDate: '2026-09-12',
+        selectedDate: '2099-09-12',
       },1),
-    ).resolves.toMatchObject({ selectedDate: '2026-09-12' });
+    ).resolves.toMatchObject({ selectedDate: '2099-09-12' });
 
     await expect(
       fixture.service.createRegistration({
@@ -814,7 +815,7 @@ describe('EventService', () => {
         email: 'invalid@example.com',
         phone: '1234567890',
         quantity: 1,
-        selectedDate: '2026-09-16',
+        selectedDate: '2099-09-16',
       },1),
     ).rejects.toThrow(BadRequestException);
   });
@@ -1157,5 +1158,280 @@ describe('EventService', () => {
 
     await expect(service.permanentlyDeleteScanHistoryRecord(55)).resolves.toBeUndefined();
     expect(scanHistoryRepo.delete).toHaveBeenCalledWith(55);
+  });
+
+  it('enforces booking state rules for drafts, upcoming windows, and manually closed events', async () => {
+    const futureBookingFixture = makeRegistrationFixture({
+      eventOverrides: {
+        bookingMode: 'auto',
+        bookingStartDate: '2099-08-01T10:00:00.000Z',
+      },
+    });
+    await expect(
+      futureBookingFixture.service.createRegistration(
+        {
+          eventId: 7,
+          passId: 1,
+          attendeeName: 'Aarav',
+          phone: '9876543210',
+          selectedDate: '2099-09-10',
+          quantity: 1,
+        },
+        42,
+      ),
+    ).rejects.toThrow('Booking opens on');
+
+    const closedBookingFixture = makeRegistrationFixture({
+      eventOverrides: {
+        bookingMode: 'closed',
+      },
+    });
+    await expect(
+      closedBookingFixture.service.createRegistration(
+        {
+          eventId: 7,
+          passId: 1,
+          attendeeName: 'Aarav',
+          phone: '9876543210',
+          selectedDate: '2099-09-10',
+          quantity: 1,
+        },
+        42,
+      ),
+    ).rejects.toThrow('closed by the organizer');
+
+    const draftFixture = makeRegistrationFixture({
+      eventOverrides: {
+        isPublished: false,
+      },
+    });
+    draftFixture.eventRepo.find.mockResolvedValue([draftFixture.event]);
+    await expect(draftFixture.service.getEvents({ includeUnpublished: false })).resolves.toEqual([]);
+    await expect(draftFixture.service.getEvents({ includeUnpublished: true })).resolves.toMatchObject([
+      { id: 7, bookingState: 'draft', canBook: false },
+    ]);
+    await expect(draftFixture.service.getEventById(7, { includeUnpublished: false })).rejects.toThrow('Event not found');
+    await expect(draftFixture.service.getEventById(7, { includeUnpublished: true })).resolves.toMatchObject({
+      id: 7,
+      bookingState: 'draft',
+    });
+  });
+
+  it('validates booking window timestamps when creating and updating events', async () => {
+    const fixture = makeRegistrationFixture();
+    await expect(
+      fixture.service.createEvent({
+        name: 'Summit',
+        startDate: '2099-09-10T09:00:00.000Z',
+        endDate: '2099-09-12T18:00:00.000Z',
+        bookingStartDate: '2099-09-11T10:00:00.000Z',
+        bookingEndDate: '2099-09-11T08:00:00.000Z',
+      }),
+    ).rejects.toThrow('Booking close time must be after the booking open time');
+
+    await expect(
+      fixture.service.updateEvent(7, {
+        bookingEndDate: '2099-09-16T00:00:00.000Z',
+      }),
+    ).rejects.toThrow('Booking close time cannot be after the event end time');
+  });
+
+  it('rejects past dates and allows today or future dates on ongoing multi-day events', async () => {
+    const now = new Date();
+    const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const start = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
+    const end = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
+    const toUtcDateKey = (date: Date) => date.toISOString().slice(0, 10);
+
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
+        timeZone: 'UTC',
+        startDate: start.toISOString(),
+        endDate: end.toISOString(),
+      },
+    });
+
+    await expect(
+      fixture.service.createRegistration(
+        {
+          eventId: 7,
+          passId: 1,
+          attendeeName: 'Past Visitor',
+          email: 'past@example.com',
+          phone: '9876543210',
+          quantity: 1,
+          selectedDate: toUtcDateKey(yesterday),
+        },
+        11,
+      ),
+    ).rejects.toThrow('cannot be in the past');
+
+    await expect(
+      fixture.service.createRegistration(
+        {
+          eventId: 7,
+          passId: 1,
+          attendeeName: 'Invalid Calendar',
+          email: 'invalid@example.com',
+          phone: '9876543210',
+          quantity: 1,
+          selectedDate: '2099-02-31',
+        },
+        11,
+      ),
+    ).rejects.toThrow('Selected registration date must be valid');
+
+    await expect(
+      fixture.service.createRegistration(
+        {
+          eventId: 7,
+          passId: 1,
+          attendeeName: 'Today Visitor',
+          email: 'today@example.com',
+          phone: '9876543210',
+          quantity: 1,
+          selectedDate: toUtcDateKey(now),
+        },
+        11,
+      ),
+    ).resolves.toMatchObject({ selectedDate: toUtcDateKey(now) });
+
+    await expect(
+      fixture.service.createRegistration(
+        {
+          eventId: 7,
+          passId: 1,
+          attendeeName: 'Tomorrow Visitor',
+          email: 'tomorrow@example.com',
+          phone: '9876543210',
+          quantity: 1,
+          selectedDate: toUtcDateKey(tomorrow),
+        },
+        11,
+      ),
+    ).resolves.toMatchObject({ selectedDate: toUtcDateKey(tomorrow) });
+  });
+
+  it('excludes and rejects already-ended time slots on the current day', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-18T14:30:00.000Z'));
+      const endedSlot = {
+        id: 21,
+        eventId: 7,
+        slotDate: '2026-12-18',
+        startTime: '10:00:00',
+        endTime: '12:00:00',
+        bookedSlots: 0,
+        isActive: true,
+      };
+      const upcomingSlot = {
+        id: 22,
+        eventId: 7,
+        slotDate: '2026-12-18',
+        startTime: '16:00:00',
+        endTime: '18:00:00',
+        bookedSlots: 0,
+        isActive: true,
+      };
+      const fixture = makeRegistrationFixture({
+        eventOverrides: {
+          timeZone: 'UTC',
+          timeSlotsEnabled: true,
+          startDate: '2026-12-16T08:00:00.000Z',
+          endDate: '2026-12-20T20:00:00.000Z',
+        },
+        timeSlot: endedSlot,
+      });
+      fixture.timeSlotRepo.find.mockResolvedValue([endedSlot, upcomingSlot]);
+
+      const available = await fixture.service.getEventTimeSlots(7, '2026-12-18', 1);
+      expect(available).toHaveLength(1);
+      expect(available[0].id).toBe(22);
+
+      await expect(
+        fixture.service.createRegistration(
+          {
+            eventId: 7,
+            passId: 1,
+            timeSlotId: 21,
+            attendeeName: 'Late Visitor',
+            email: 'late@example.com',
+            phone: '9876543210',
+            quantity: 1,
+            selectedDate: '2026-12-18',
+          },
+          5,
+        ),
+      ).rejects.toThrow('selected time slot has already ended');
+
+      await expect(
+        fixture.service.createEventTimeSlot(7, {
+          slotDate: '2026-12-18',
+          startTime: '11:00',
+          endTime: '13:00',
+        }),
+      ).rejects.toThrow('end time cannot be in the past');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents reducing pass capacity below already sold slots on normal events', async () => {
+    const fixture = makeRegistrationFixture({
+      passOverrides: { totalSlots: 50, soldSlots: 20 },
+    });
+    fixture.pass.event = fixture.event;
+
+    await expect(
+      fixture.service.updatePass(7, 1, { totalSlots: 15 }),
+    ).rejects.toThrow('Total slots cannot be less than already sold slots (20)');
+  });
+
+  it('validates QR pass expiry using event timezone without false expiry on visit day', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-18T10:00:00.000Z'));
+      const todayRegistration = {
+        id: 61,
+        qrToken: 'today-token',
+        selectedDate: '2026-12-18',
+        status: 'confirmed',
+        isCheckedIn: false,
+        scanCount: 0,
+        attendeeName: 'Today Guest',
+        quantity: 1,
+        event: {
+          id: 7,
+          name: 'Multi-Day Expo',
+          timeZone: 'America/New_York',
+          endDate: new Date('2026-12-20T22:00:00.000Z'),
+        },
+      };
+      const pastRegistration = {
+        ...todayRegistration,
+        id: 62,
+        qrToken: 'past-token',
+        selectedDate: '2026-12-17',
+      };
+      const registrationRepo = {
+        findOne: vi.fn()
+          .mockResolvedValueOnce(todayRegistration)
+          .mockResolvedValueOnce(pastRegistration),
+        save: vi.fn().mockImplementation(async (value) => value),
+      };
+      const service = new EventService(
+        {} as any,
+        {} as any,
+        registrationRepo as any,
+        {} as any,
+      );
+
+      await expect(service.verifyQr('today-token', 1)).resolves.toMatchObject({ valid: true });
+      await expect(service.verifyQr('past-token', 1)).rejects.toThrow('Pass expired');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

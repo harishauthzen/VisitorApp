@@ -10,6 +10,7 @@ import {
 
 import type { EventPass } from './event-pass.entity.js';
 import type { EventTimeSlot } from './event-time-slot.entity.js';
+import type { BookingMode } from './event-state.js';
 
 @Entity('events')
 export class EventEntity {
@@ -30,6 +31,18 @@ export class EventEntity {
 
   @Column({ type: 'timestamp' })
   endDate: Date;
+
+  @Column({ name: 'booking_start_date', type: 'timestamptz', nullable: true })
+  bookingStartDate: Date | null;
+
+  @Column({ name: 'booking_end_date', type: 'timestamptz', nullable: true })
+  bookingEndDate: Date | null;
+
+  @Column({ name: 'booking_mode', type: 'varchar', length: 20, default: 'auto' })
+  bookingMode: BookingMode;
+
+  @Column({ name: 'is_published', type: 'boolean', default: true })
+  isPublished: boolean;
 
   @Column({ name: 'time_zone', type: 'varchar', length: 100, nullable: true })
   timeZone: string | null;

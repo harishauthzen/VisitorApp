@@ -20,6 +20,12 @@ import { QrScanHistory } from './qr-scan-history.entity.js';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { getFinalUnitPrice, getPriceIncreasePercent } from './pricing-policy.js';
+import {
+  normalizeBookingMode,
+  resolveEventState,
+  VALID_BOOKING_MODES,
+  type BookingMode,
+} from './event-state.js';
 
 @Injectable()
 export class EventService implements OnModuleInit, OnModuleDestroy {
@@ -56,7 +62,76 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (this.holdExpiryTimer) clearInterval(this.holdExpiryTimer);
   }
 
-  async createEvent(dto: CreateEventDto): Promise<EventEntity> {
+  private parseOptionalTimestamp(
+    value: string | Date | null | undefined,
+    fieldLabel: string,
+  ): Date | null | undefined {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    const parsed = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException(`${fieldLabel} must be a valid timestamp`);
+    }
+    return parsed;
+  }
+
+  private validateBookingControls(options: {
+    endDate: Date;
+    bookingStartDate: Date | null;
+    bookingEndDate: Date | null;
+    bookingMode?: BookingMode;
+  }): void {
+    const { endDate, bookingStartDate, bookingEndDate, bookingMode } = options;
+
+    if (bookingMode !== undefined && !VALID_BOOKING_MODES.includes(bookingMode)) {
+      throw new BadRequestException('Booking mode must be auto, open, or closed');
+    }
+
+    if (bookingStartDate && bookingStartDate >= endDate) {
+      throw new BadRequestException(
+        'Booking open time must be before the event end time',
+      );
+    }
+
+    if (bookingEndDate && bookingEndDate > endDate) {
+      throw new BadRequestException(
+        'Booking close time cannot be after the event end time',
+      );
+    }
+
+    if (bookingStartDate && bookingEndDate && bookingEndDate <= bookingStartDate) {
+      throw new BadRequestException(
+        'Booking close time must be after the booking open time',
+      );
+    }
+  }
+
+  private serializeEventSummary(event: EventEntity, now: Date = new Date()) {
+    const state = resolveEventState(event, now);
+    return {
+      id: event.id,
+      name: event.name,
+      description: event.description,
+      location: event.location,
+      startDate: event.startDate,
+      endDate: event.endDate,
+      bookingStartDate: state.bookingStartDate,
+      bookingEndDate: state.bookingEndDate,
+      bookingMode: state.bookingMode,
+      isPublished: state.isPublished,
+      timeZone: event.timeZone,
+      isActive: event.isActive,
+      eventPhase: state.eventPhase,
+      bookingState: state.bookingState,
+      canBook: state.canBook,
+      bookingMessage: state.bookingMessage,
+      isSoldOut: state.isSoldOut,
+      timeSlotsEnabled: event.timeSlotsEnabled,
+      dynamicPricingEnabled: event.dynamicPricingEnabled,
+    };
+  }
+
+  async createEvent(dto: CreateEventDto) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
@@ -76,35 +151,54 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('End time should be greater than start time');
     }
 
+    const bookingStartDate =
+      this.parseOptionalTimestamp(dto.bookingStartDate, 'Booking open time') ?? null;
+    const bookingEndDate =
+      this.parseOptionalTimestamp(dto.bookingEndDate, 'Booking close time') ?? null;
+    const bookingMode = dto.bookingMode ?? 'auto';
+    const isPublished = dto.isPublished ?? true;
+
+    this.validateBookingControls({
+      endDate: end,
+      bookingStartDate,
+      bookingEndDate,
+      bookingMode,
+    });
+
     const timeZone = this.validateTimeZone(dto.timeZone ?? 'UTC');
-    const event = this.eventRepository.create({ ...dto, timeZone });
+    const event = this.eventRepository.create({
+      ...dto,
+      bookingStartDate,
+      bookingEndDate,
+      bookingMode: normalizeBookingMode(bookingMode),
+      isPublished,
+      timeZone,
+    });
     event.isActive = end > new Date();
 
-    return this.eventRepository.save(event);
+    const saved = await this.eventRepository.save(event);
+    return {
+      ...saved,
+      ...resolveEventState(saved),
+    };
   }
 
-  async getEvents() {
+  async getEvents(options: { includeUnpublished?: boolean } = {}) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
 
     await this.deactivateExpiredEvents();
-    const allEvents = await this.eventRepository.find({ relations: { passes: true } as any });
+    const allEvents = await this.eventRepository.find({
+      relations: { passes: true, timeSlots: true } as any,
+    });
 
-    const events = allEvents.map((event) => ({
-      id: event.id,
-      name: event.name,
-      description: event.description,
-      location: event.location,
-      startDate: event.startDate,
-      endDate: event.endDate,
-      timeZone: event.timeZone,
-      isActive: event.isActive,
-      timeSlotsEnabled: event.timeSlotsEnabled,
-      dynamicPricingEnabled: event.dynamicPricingEnabled,
-    }));
+    const now = new Date();
+    const visibleEvents = options.includeUnpublished
+      ? allEvents
+      : allEvents.filter((event) => event.isPublished !== false);
 
-    return events;
+    return visibleEvents.map((event) => this.serializeEventSummary(event, now));
   }
 
   async getAllDeletedEvents() {
@@ -133,7 +227,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  async getEventById(id: number) {
+  async getEventById(id: number, options: { includeUnpublished?: boolean } = {}) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
@@ -145,12 +239,15 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       relations: { passes: true, timeSlots: true } as any,
     });
 
-    if (!event) {
+    if (!event || (!options.includeUnpublished && event.isPublished === false)) {
       throw new NotFoundException('Event not found');
     }
 
+    const state = resolveEventState(event);
+
     return {
       ...event,
+      ...state,
       timeSlots: (event.timeSlots ?? []).map((timeSlot) => ({
         ...timeSlot,
         capacity: (event.passes ?? [])
@@ -206,9 +303,10 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       order: { slotDate: 'ASC', startTime: 'ASC' },
     });
 
-    const today = this.getDateTimeParts(new Date(), this.getEventTimeZone(event)).date;
+    const now = new Date();
+    const timeZone = this.getEventTimeZone(event);
     return Promise.all(timeSlots
-      .filter((timeSlot) => timeSlot.slotDate >= today)
+      .filter((timeSlot) => !this.isTimeSlotEnded(timeSlot.slotDate, timeSlot.endTime, timeZone, now))
       .map(async (timeSlot) => {
         const bookedSlots = pass
           ? await this.getBookedSlotsForPassInTimeSlot(
@@ -250,6 +348,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       }
       this.validateSlotDate(event, dto.slotDate);
       this.validateSlotTimes(dto.startTime, dto.endTime);
+      this.validateSlotNotInPast(event, dto.slotDate, dto.endTime);
       this.validateSlotWithinEventTimes(
         event,
         dto.slotDate,
@@ -303,6 +402,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           );
         }
         if (dto.isActive) {
+          this.validateSlotDate(event, timeSlot.slotDate);
+          this.validateSlotNotInPast(event, timeSlot.slotDate, timeSlot.endTime);
           await this.assertNoSlotOverlap(
             timeSlotRepository,
             eventId,
@@ -326,6 +427,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       }
       this.validateSlotDate(event, next.slotDate);
       this.validateSlotTimes(next.startTime, next.endTime);
+      this.validateSlotNotInPast(event, next.slotDate, next.endTime);
       this.validateSlotWithinEventTimes(
         event,
         next.slotDate,
@@ -443,13 +545,33 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     const timeZone = dto.timeZone === undefined
       ? undefined
       : this.validateTimeZone(dto.timeZone);
-    Object.assign(event, dto);
+    const nextBookingStartDate = this.parseOptionalTimestamp(
+      dto.bookingStartDate,
+      'Booking open time',
+    );
+    const nextBookingEndDate = this.parseOptionalTimestamp(
+      dto.bookingEndDate,
+      'Booking close time',
+    );
+    const {
+      bookingStartDate: _rawBookingStartDate,
+      bookingEndDate: _rawBookingEndDate,
+      bookingMode: rawBookingMode,
+      isPublished: rawIsPublished,
+      ...restDto
+    } = dto;
+
+    Object.assign(event, restDto);
     if (timeZone !== undefined) event.timeZone = timeZone;
+    if (nextBookingStartDate !== undefined) event.bookingStartDate = nextBookingStartDate;
+    if (nextBookingEndDate !== undefined) event.bookingEndDate = nextBookingEndDate;
+    if (rawBookingMode !== undefined) event.bookingMode = rawBookingMode;
+    if (rawIsPublished !== undefined) event.isPublished = rawIsPublished;
+
+    const start = new Date(event.startDate);
+    const end = new Date(event.endDate);
 
     if (dto.startDate !== undefined || dto.endDate !== undefined) {
-      const start = new Date(event.startDate);
-      const end = new Date(event.endDate);
-
       if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
         throw new BadRequestException('Start and end dates must be valid timestamps');
       }
@@ -476,7 +598,26 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       event.isActive = end > new Date();
     }
 
-    return this.eventRepository.save(event);
+    if (
+      dto.startDate !== undefined ||
+      dto.endDate !== undefined ||
+      nextBookingStartDate !== undefined ||
+      nextBookingEndDate !== undefined ||
+      rawBookingMode !== undefined
+    ) {
+      this.validateBookingControls({
+        endDate: end,
+        bookingStartDate: event.bookingStartDate ? new Date(event.bookingStartDate) : null,
+        bookingEndDate: event.bookingEndDate ? new Date(event.bookingEndDate) : null,
+        bookingMode: rawBookingMode,
+      });
+    }
+
+    const saved = await this.eventRepository.save(event);
+    return {
+      ...saved,
+      ...resolveEventState(saved),
+    };
   }
 
   async getPasses(eventId: number): Promise<EventPass[]> {
@@ -533,6 +674,16 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
     if (!pass) {
       throw new NotFoundException('Pass not found for this event');
+    }
+
+    if (
+      dto.totalSlots !== undefined
+      && !pass.event?.timeSlotsEnabled
+      && Number(dto.totalSlots) < Number(pass.soldSlots || 0)
+    ) {
+      throw new BadRequestException(
+        `Total slots cannot be less than already sold slots (${pass.soldSlots})`,
+      );
     }
 
     Object.assign(pass, dto);
@@ -656,7 +807,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
     await this.deactivateExpiredEvents();
     const [events, passCount, soldSlots, registrationCount, revenue] = await Promise.all([
-      this.eventRepository.find({ relations: { passes: true } as any }),
+      this.eventRepository.find({ relations: { passes: true, timeSlots: true } as any }),
       this.passRepository.count(),
       this.passRepository
         .createQueryBuilder('pass')
@@ -672,6 +823,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
     const totalEventRevenue = Number(revenue?.totalRevenue ?? 0);
     const totalSoldSlots = Number(soldSlots?.totalSoldSlots ?? 0);
+    const now = new Date();
+    const resolvedStates = events.map((event) => resolveEventState(event, now));
 
     return {
       totalEvents: events.length,
@@ -679,8 +832,27 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       totalSoldSlots,
       totalRegistrations: registrationCount,
       totalRevenue: totalEventRevenue,
-      upcomingEvents: events.filter((event) => new Date(event.startDate) > new Date()).length,
-      activeEvents: events.filter((event) => event.isActive).length,
+      upcomingEvents: resolvedStates.filter(
+        (state) => state.bookingState === 'upcoming',
+      ).length,
+      scheduledUpcomingEvents: resolvedStates.filter(
+        (state) => state.eventPhase === 'upcoming' && state.isPublished,
+      ).length,
+      activeEvents: resolvedStates.filter(
+        (state) => state.bookingState === 'active',
+      ).length,
+      ongoingEvents: resolvedStates.filter(
+        (state) => state.eventPhase === 'ongoing' && state.isPublished,
+      ).length,
+      closedEvents: resolvedStates.filter(
+        (state) => state.bookingState === 'closed' || state.bookingState === 'sold_out',
+      ).length,
+      draftEvents: resolvedStates.filter(
+        (state) => state.bookingState === 'draft',
+      ).length,
+      endedEvents: resolvedStates.filter(
+        (state) => state.bookingState === 'ended',
+      ).length,
     };
   }
 
@@ -703,30 +875,36 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       const timeSlotRepository = manager.getRepository(EventTimeSlot);
       const registrationRepository = manager.getRepository(EventRegistration);
 
+      const now = new Date();
       const event = await eventRepository.findOne({
         where: { id: dto.eventId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!event) throw new NotFoundException('Event not found');
-      if (!event.isActive) {
-        throw new BadRequestException('Event is not active for registration');
+      const eventState = resolveEventState(event, now);
+      if (!eventState.canBook) {
+        throw new BadRequestException(eventState.bookingMessage);
       }
 
       if (typeof dto.selectedDate !== 'string') {
         throw new BadRequestException('Selected registration date must be valid');
       }
-      const selectedDate = new Date(dto.selectedDate);
-      if (Number.isNaN(selectedDate.getTime())) {
-        throw new BadRequestException('Selected registration date must be valid');
-      }
-
-      const selectedDatePart = dto.selectedDate.slice(0, 10);
+      const selectedDatePart = this.parseStrictDatePart(
+        dto.selectedDate,
+        'Selected registration date must be valid',
+      );
       const timeZone = this.getEventTimeZone(event);
       const eventStartPart = this.getDateTimeParts(event.startDate, timeZone).date;
       const eventEndPart = this.getDateTimeParts(event.endDate, timeZone).date;
+      const todayPart = this.getDateTimeParts(now, timeZone).date;
       if (selectedDatePart < eventStartPart || selectedDatePart > eventEndPart) {
         throw new BadRequestException(
           'Selected registration date must be between the event start and end date',
+        );
+      }
+      if (selectedDatePart < todayPart) {
+        throw new BadRequestException(
+          'Selected registration date cannot be in the past',
         );
       }
 
@@ -752,6 +930,9 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         });
         if (!timeSlot || timeSlot.slotDate !== selectedDatePart) {
           throw new BadRequestException('The selected time slot is not available for this date');
+        }
+        if (this.isTimeSlotEnded(timeSlot.slotDate, timeSlot.endTime, timeZone, now)) {
+          throw new BadRequestException('The selected time slot has already ended');
         }
         this.validateSlotWithinEventTimes(
           event,
@@ -813,9 +994,20 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         await timeSlotRepository.save(timeSlot);
       }
 
-      const holdExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+      const defaultHoldUntil = now.getTime() + 15 * 60 * 1000;
+      const eventEndMs = new Date(event.endDate).getTime();
+      const slotEndMs = timeSlot
+        ? this.localDateTimeToUtc(timeSlot.slotDate, timeSlot.endTime, timeZone).getTime()
+        : Number.POSITIVE_INFINITY;
+      const maxHoldUntil = Math.min(
+        defaultHoldUntil,
+        Number.isNaN(eventEndMs) ? defaultHoldUntil : eventEndMs,
+        Number.isNaN(slotEndMs) ? defaultHoldUntil : slotEndMs,
+      );
+      const holdExpiresAt = new Date(Math.max(now.getTime() + 1000, maxHoldUntil));
       const registration = registrationRepository.create({
         ...dto,
+        selectedDate: selectedDatePart,
         userId,
         amount: unitPrice * dto.quantity,
         status: 'pending',
@@ -1019,13 +1211,30 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Registration is not confirmed');
     }
 
-    const selectedDate = new Date(registration.selectedDate);
-    const today = new Date();
+    const now = new Date();
+    const timeZone = registration.event
+      ? this.getEventTimeZone(registration.event)
+      : 'UTC';
+    const nowParts = this.getDateTimeParts(now, timeZone);
+    const selectedDatePart = String(registration.selectedDate ?? '').trim().slice(0, 10);
 
-    today.setHours(0, 0, 0, 0);
-
-    if (selectedDate < today) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedDatePart) || selectedDatePart < nowParts.date) {
       throw new NotFoundException('Pass expired');
+    }
+
+    if (
+      registration.slotEndTimeSnapshot
+      && selectedDatePart === nowParts.date
+      && this.timeToSeconds(registration.slotEndTimeSnapshot) < this.timeToSeconds(nowParts.time)
+    ) {
+      throw new NotFoundException('Pass expired');
+    }
+
+    if (registration.event?.endDate) {
+      const eventEnd = new Date(registration.event.endDate);
+      if (!Number.isNaN(eventEnd.getTime()) && eventEnd < now) {
+        throw new NotFoundException('Pass expired');
+      }
     }
 
     const eventName =
@@ -1734,6 +1943,71 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       }
       await registrationRepository.delete(id);
     });
+  }
+
+  private parseStrictDatePart(value: string, errorMessage: string): string {
+    const trimmed = value.trim();
+    const datePart = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+      ? trimmed
+      : /^\d{4}-\d{2}-\d{2}T/.test(trimmed)
+        ? trimmed.slice(0, 10)
+        : '';
+    if (!datePart) {
+      throw new BadRequestException(errorMessage);
+    }
+    const parsedDate = new Date(`${datePart}T00:00:00.000Z`);
+    if (
+      Number.isNaN(parsedDate.getTime())
+      || parsedDate.toISOString().slice(0, 10) !== datePart
+    ) {
+      throw new BadRequestException(errorMessage);
+    }
+    return datePart;
+  }
+
+  private isTimeSlotEnded(
+    slotDate: string,
+    endTime: string,
+    timeZone: string,
+    now: Date = new Date(),
+  ): boolean {
+    const nowParts = this.getDateTimeParts(now, timeZone);
+    if (slotDate < nowParts.date) return true;
+    if (slotDate === nowParts.date && this.timeToSeconds(endTime) <= this.timeToSeconds(nowParts.time)) {
+      return true;
+    }
+    return false;
+  }
+
+  private validateSlotNotInPast(
+    event: EventEntity,
+    slotDate: string,
+    endTime: string,
+    now: Date = new Date(),
+  ): void {
+    const timeZone = this.getEventTimeZone(event);
+    if (this.isTimeSlotEnded(slotDate, endTime, timeZone, now)) {
+      throw new BadRequestException('Time slot end time cannot be in the past');
+    }
+  }
+
+  private localDateTimeToUtc(dateKey: string, timeStr: string, timeZone: string): Date {
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const [hour = 0, minute = 0, second = 0] = timeStr.split(':').map((part) => Number(part) || 0);
+    const target = Date.UTC(year, month - 1, day, hour, minute, second);
+    let timestamp = target;
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const parts = this.getDateTimeParts(new Date(timestamp), timeZone);
+      const [pYear, pMonth, pDay] = parts.date.split('-').map(Number);
+      const [pHour, pMinute, pSecond] = parts.time.split(':').map(Number);
+      const represented = Date.UTC(pYear, pMonth - 1, pDay, pHour, pMinute, pSecond);
+      const adjustment = target - represented;
+      if (adjustment === 0) return new Date(timestamp);
+      timestamp += adjustment;
+    }
+
+    return new Date(timestamp);
   }
 
   private validateSlotDate(

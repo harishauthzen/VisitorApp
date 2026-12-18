@@ -97,7 +97,8 @@ export class UsersService {
             where: {
                 userId: userId
             },
-            relations: { event: true, pass: true, timeSlot: true }
+            relations: { event: true, pass: true, timeSlot: true },
+            order: { createdAt: 'DESC', id: 'DESC' },
         });
 
         if (!registratedEvents || registratedEvents.length === 0) {
@@ -150,7 +151,7 @@ export class UsersService {
         });
 
         if (!registration || registration.userId !== userId) {
-            throw new Error('Registration not found or access denied');
+            throw new NotFoundException('Registration not found or access denied');
         }
 
         const registrationDetails = {

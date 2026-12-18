@@ -97,4 +97,42 @@ describe('PaymentService', () => {
     ).rejects.toThrow('reservation hold expired');
     expect(registrationRepository.save).not.toHaveBeenCalled();
   });
+
+  it('rejects payment when the event has already ended or visit date has passed', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    const endedEventRegistration = {
+      id: 6,
+      userId: 7,
+      eventId: 10,
+      status: 'pending',
+      selectedDate: '2026-01-01',
+      holdExpiresAt: new Date(Date.now() + 60_000),
+    };
+    const registrationRepository = {
+      findOne: vi.fn().mockResolvedValue(endedEventRegistration),
+      save: vi.fn(),
+    };
+    const eventRepository = {
+      findOne: vi.fn().mockResolvedValue({
+        id: 10,
+        timeZone: 'UTC',
+        endDate: new Date(Date.now() - 60_000),
+      }),
+    };
+    const manager = {
+      getRepository: vi.fn((entity) =>
+        entity?.name === 'EventEntity' ? eventRepository : registrationRepository,
+      ),
+    };
+    registrationRepository.manager = {
+      transaction: vi.fn((callback) => callback(manager)),
+    };
+    const eventService = { expirePendingRegistrations: vi.fn().mockResolvedValue(0) };
+    const service = new PaymentService(registrationRepository as any, eventService as any);
+
+    await expect(
+      service.createPayment({ id: 6, userId: 7 } as any, 7),
+    ).rejects.toThrow('already ended');
+    expect(registrationRepository.save).not.toHaveBeenCalled();
+  });
 });

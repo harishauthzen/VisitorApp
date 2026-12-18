@@ -5,6 +5,12 @@ import NameInput from './NameInput.jsx'
 import AdminQrScanner from './AdminQrScanner.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
 import { getBrowserTimeZone, getDateTimeParts, localDateTimeToIso } from '../utils/eventTime.js'
+import {
+  compareEventsByBookingState,
+  computeLiveEventState,
+  formatEventTimestamp,
+  getEventStateMeta,
+} from '../utils/eventState.js'
 import { sanitizeName } from '../utils/nameText.js'
 
 const PAGE_SIZE = 10
@@ -216,6 +222,18 @@ function formatMoney(value) {
 
 function formatDate(value, withTime = false) {
   if (!value) return 'Not set'
+  if (!withTime) {
+    const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim())
+    if (dateOnlyMatch) {
+      const [, year, month, day] = dateOnlyMatch.map(Number)
+      return new Date(Date.UTC(year, month - 1, day, 12)).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      })
+    }
+  }
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return 'Not set'
   return date.toLocaleString('en-IN', withTime
@@ -253,143 +271,822 @@ function Metric({ label, value, note, icon, accent }) {
   )
 }
 
-function EventDialog({ event, admin, onClose }) {
+function getQuickBookingAction(event) {
+  const meta = getEventStateMeta(event)
+  if (meta.bookingState === 'ended') return null
+  if (!meta.isPublished) {
+    return {
+      label: 'Publish',
+      patch: { isPublished: true },
+      message: `“${event.name}” published and visible to visitors.`,
+      tone: 'publish',
+    }
+  }
+  if (meta.bookingState === 'closed') {
+    const endWindowPassed = Boolean(event.bookingEndDate && new Date(event.bookingEndDate) <= new Date())
+    return {
+      label: 'Reopen',
+      patch: { bookingMode: endWindowPassed ? 'open' : 'auto' },
+      message: `Booking reopened for “${event.name}”.`,
+      tone: 'reopen',
+    }
+  }
+  return {
+    label: 'Close',
+    patch: { bookingMode: 'closed' },
+    message: `Booking closed for “${event.name}”.`,
+    tone: 'close',
+  }
+}
+
+function getEventSecondaryStateNote(event, meta) {
+  const timeZone = event.timeZone || getBrowserTimeZone()
+  if (meta.bookingState === 'draft') return 'Hidden from visitors'
+  if (meta.bookingState === 'upcoming' && event.bookingStartDate) {
+    return `Opens ${formatEventTimestamp(event.bookingStartDate, timeZone)}`
+  }
+  if (meta.bookingState === 'closed') {
+    if (meta.bookingMode === 'closed') return 'Closed by organizer'
+    if (event.bookingEndDate) return `Closed ${formatEventTimestamp(event.bookingEndDate, timeZone)}`
+    return 'Registration closed'
+  }
+  if (meta.bookingState === 'sold_out') return '0 seats left'
+  if (meta.bookingState === 'ended') return 'Past end time'
+  if (meta.eventPhase === 'ongoing') return 'Event live now'
+  if (meta.bookingMode === 'open') return 'Forced open'
+  if (event.bookingEndDate) return `Closes ${formatEventTimestamp(event.bookingEndDate, timeZone)}`
+  return 'Auto schedule'
+}
+
+function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrations, onCreated }) {
+  const isEditing = Boolean(event?.id)
   const eventTimeZone = event?.timeZone || getBrowserTimeZone()
   const [formError, setFormError] = useState('')
-  const [loadingDetail, setLoadingDetail] = useState(false)
-  const [detail, setDetail] = useState(event)
   const [passDialog, setPassDialog] = useState(null)
+  const [name, setName] = useState(() => sanitizeName(event?.name || ''))
+  const [location, setLocation] = useState(() => event?.location || '')
+  const [description, setDescription] = useState(() => event?.description || '')
   const [startDateValue, setStartDateValue] = useState(
     () => (event?.startDate ? getDateTimeParts(event.startDate, eventTimeZone).localDateTime : ''),
   )
   const [endDateValue, setEndDateValue] = useState(
     () => (event?.endDate ? getDateTimeParts(event.endDate, eventTimeZone).localDateTime : ''),
   )
+  const [bookingStartDateValue, setBookingStartDateValue] = useState(
+    () => (event?.bookingStartDate ? getDateTimeParts(event.bookingStartDate, eventTimeZone).localDateTime : ''),
+  )
+  const [bookingEndDateValue, setBookingEndDateValue] = useState(
+    () => (event?.bookingEndDate ? getDateTimeParts(event.bookingEndDate, eventTimeZone).localDateTime : ''),
+  )
+  const [bookingMode, setBookingMode] = useState(
+    () => (event?.bookingMode === 'open' || event?.bookingMode === 'closed' ? event.bookingMode : 'auto'),
+  )
+  const [isPublished, setIsPublished] = useState(() => event?.isPublished !== false)
+  const [timeSlotsEnabled, setTimeSlotsEnabled] = useState(() => event?.timeSlotsEnabled === true)
+  const [dynamicPricingEnabled, setDynamicPricingEnabled] = useState(() => event?.dynamicPricingEnabled === true)
 
-  async function reloadDetail() {
-    if (!detail?.id) return
-    setLoadingDetail(true)
+  const livePreview = useMemo(() => {
+    let previewStart = event?.startDate || null
+    let previewEnd = event?.endDate || null
+    let previewBookingStart = null
+    let previewBookingEnd = null
     try {
-      setDetail(await admin.getEvent(detail.id))
-    } catch (error) {
-      setFormError(error.message || 'Unable to load event passes.')
-    } finally {
-      setLoadingDetail(false)
+      if (startDateValue) previewStart = localDateTimeToIso(startDateValue, eventTimeZone)
+    } catch {
+      // keep previous valid value while user edits
     }
-  }
+    try {
+      if (endDateValue) previewEnd = localDateTimeToIso(endDateValue, eventTimeZone)
+    } catch {
+      // keep previous valid value while user edits
+    }
+    try {
+      if (bookingStartDateValue) previewBookingStart = localDateTimeToIso(bookingStartDateValue, eventTimeZone)
+    } catch {
+      // ignore incomplete value
+    }
+    try {
+      if (bookingEndDateValue) previewBookingEnd = localDateTimeToIso(bookingEndDateValue, eventTimeZone)
+    } catch {
+      // ignore incomplete value
+    }
+
+    const rawPreview = {
+      startDate: previewStart,
+      endDate: previewEnd,
+      bookingStartDate: previewBookingStart,
+      bookingEndDate: previewBookingEnd,
+      bookingMode,
+      isPublished,
+      timeZone: eventTimeZone,
+      isActive: event?.isActive,
+      isSoldOut: event?.isSoldOut,
+    }
+    const computed = computeLiveEventState(rawPreview)
+    return {
+      ...rawPreview,
+      meta: getEventStateMeta({ ...rawPreview, ...computed }),
+    }
+  }, [
+    event?.startDate,
+    event?.endDate,
+    event?.isActive,
+    event?.isSoldOut,
+    startDateValue,
+    endDateValue,
+    bookingStartDateValue,
+    bookingEndDateValue,
+    bookingMode,
+    isPublished,
+    eventTimeZone,
+  ])
 
   async function handleEventSubmit(formEvent) {
     formEvent.preventDefault()
     setFormError('')
-    const form = new FormData(formEvent.currentTarget)
-    const timeZone = eventTimeZone
-    if (!startDateValue || !endDateValue) {
-      setFormError('Select both start and end dates and times.')
+    const trimmedName = sanitizeName(name).trim()
+    if (!trimmedName) {
+      setFormError('Enter an event name.')
       return
     }
+    if (!startDateValue || !endDateValue) {
+      setFormError('Select both event start and end dates and times.')
+      return
+    }
+
     let startDate
     let endDate
+    let bookingStartDate = null
+    let bookingEndDate = null
     try {
-      startDate = localDateTimeToIso(startDateValue, timeZone)
-      endDate = localDateTimeToIso(endDateValue, timeZone)
+      startDate = localDateTimeToIso(startDateValue, eventTimeZone)
+      endDate = localDateTimeToIso(endDateValue, eventTimeZone)
+      if (bookingStartDateValue) {
+        bookingStartDate = localDateTimeToIso(bookingStartDateValue, eventTimeZone)
+      }
+      if (bookingEndDateValue) {
+        bookingEndDate = localDateTimeToIso(bookingEndDateValue, eventTimeZone)
+      }
     } catch (error) {
-      setFormError(error.message || 'Enter valid event dates and times.')
+      setFormError(error.message || 'Enter valid dates and times.')
       return
     }
+
+    const startMs = Date.parse(startDate)
+    const endMs = Date.parse(endDate)
+    if (endMs <= startMs) {
+      setFormError('Event end date must be later than the start date.')
+      return
+    }
+    if (bookingStartDate && Date.parse(bookingStartDate) >= endMs) {
+      setFormError('Booking open time must be before the event end time.')
+      return
+    }
+    if (bookingEndDate && Date.parse(bookingEndDate) > endMs) {
+      setFormError('Booking close time cannot be after the event end time.')
+      return
+    }
+    if (bookingStartDate && bookingEndDate && Date.parse(bookingEndDate) <= Date.parse(bookingStartDate)) {
+      setFormError('Booking close time must be after the booking open time.')
+      return
+    }
+
     const payload = {
-      name: sanitizeName(form.get('name')).trim(),
-      description: form.get('description').trim(),
-      location: form.get('location').trim(),
+      name: trimmedName,
+      description: description.trim(),
+      location: location.trim(),
       startDate,
       endDate,
-      timeZone,
-      timeSlotsEnabled: form.get('timeSlotsEnabled') === 'on',
-      dynamicPricingEnabled: form.get('dynamicPricingEnabled') === 'on',
+      bookingStartDate,
+      bookingEndDate,
+      bookingMode,
+      isPublished,
+      timeZone: eventTimeZone,
+      timeSlotsEnabled,
+      dynamicPricingEnabled,
     }
-    if (new Date(payload.endDate) <= new Date(payload.startDate)) {
-      setFormError('End date must be later than the start date.')
+
+    const saved = await admin.saveEvent(event?.id, payload)
+    if (!saved) {
+      setFormError(admin.getLastError() || admin.error || 'Unable to save event details.')
       return
     }
-    const saved = await admin.saveEvent(detail?.id, payload)
-    if (!saved || saved === true) {
-      if (saved === true && !detail?.id) onClose()
-      else setFormError(admin.getLastError() || admin.error || 'Unable to save event details.')
-      return
-    }
-    if (event?.id) {
-      await reloadDetail()
+
+    if (isEditing) {
+      await onReload()
+    } else if (saved?.id) {
+      onCreated(saved.id)
     } else {
-      onClose()
+      onBack()
+    }
+  }
+
+  async function handleQuickStateAction() {
+    if (!event?.id) return
+    const action = getQuickBookingAction(event)
+    if (!action) return
+    setFormError('')
+    const updated = await admin.quickUpdateEventBooking(event.id, action.patch, action.message)
+    if (updated) {
+      await onReload()
+    } else {
+      setFormError(admin.getLastError() || admin.error || 'Unable to update booking state.')
     }
   }
 
   async function handleDeleteEvent() {
-    if (!detail?.id || !window.confirm(`Move “${detail.name}” and its passes to trash? You can restore them later.`)) return
-    const removed = await admin.removeEvent(detail.id)
-    if (removed) onClose()
+    if (!event?.id || !window.confirm(`Move “${event.name}” and its passes to trash? You can restore them later.`)) return
+    const removed = await admin.removeEvent(event.id)
+    if (removed) onBack()
     else setFormError(admin.getLastError() || admin.error || 'Unable to delete event.')
   }
 
-  const passes = Array.isArray(detail?.passes) ? detail.passes : []
+  const passes = Array.isArray(event?.passes) ? event.passes : []
+  const timeSlots = Array.isArray(event?.timeSlots) ? event.timeSlots : []
+  const totalSold = passes.reduce((sum, pass) => sum + Number(pass.soldSlots || 0), 0)
+  const totalCapacity = passes.reduce((sum, pass) => sum + Number(pass.totalSlots || 0), 0)
+  const quickAction = isEditing ? getQuickBookingAction(event) : null
+  const nowEventParts = getDateTimeParts(new Date(), eventTimeZone)
+  const minNewEventStart = !isEditing ? nowEventParts.localDateTime : undefined
 
   return (
-    <div className="admin-modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="admin-dialog event-editor" role="dialog" aria-modal="true" aria-labelledby="event-editor-title">
-        <div className="admin-dialog-heading">
-          <div><span className="admin-kicker">EVENT MANAGEMENT</span><h2 id="event-editor-title">{event?.id ? 'Edit event' : 'Create an event'}</h2></div>
-          <button className="icon-button" onClick={onClose} aria-label="Close event editor"><Icon name="close" /></button>
+    <section className="event-editor-page">
+      <div className="event-editor-page-header">
+        <div className="event-editor-header-left">
+          <button type="button" className="admin-secondary-button compact-button event-editor-back" onClick={onBack}>
+            <Icon name="arrow" className="back-arrow" /> Back to events
+          </button>
+          <span className="admin-kicker">
+            {isEditing ? `EVENT #${event.id} · ${eventTimeZone}` : `NEW EVENT · ${eventTimeZone}`}
+          </span>
+          <div className="event-editor-title-row">
+            <h1>{isEditing ? (name || event.name) : 'Create new event'}</h1>
+            <span className={`admin-status is-${livePreview.meta.tone}`}>
+              <i />
+              {livePreview.meta.label}
+            </span>
+            <span className="admin-phase-pill">{livePreview.meta.eventPhaseLabel}</span>
+          </div>
+          <p className="event-editor-subtitle">
+            {isEditing
+              ? 'Update schedule, booking window, visibility, passes, and time slots.'
+              : 'Configure event details and booking controls. You can add passes and time slots immediately after creating.'}
+          </p>
         </div>
-        <form className="admin-form" onSubmit={handleEventSubmit}>
-          <div className="admin-form-grid">
-            <label className="wide-field">Event name<NameInput name="name" defaultValue={sanitizeName(event?.name || '')} required maxLength="100" placeholder="e.g. Summer makers market" /></label>
-            <label>Location<input name="location" defaultValue={event?.location || ''} placeholder="City or venue" /></label>
-            <label>Starts<DateTimePicker type="datetime" name="startDate" label="Event starts" value={startDateValue} onChange={setStartDateValue} placeholder="Select start date & time" required /></label>
-            <label>Ends<DateTimePicker type="datetime" name="endDate" label="Event ends" value={endDateValue} onChange={setEndDateValue} initialFocusValue={startDateValue || undefined} placeholder="Select end date & time" required /></label>
-            <label className="wide-field">Description<textarea name="description" defaultValue={event?.description || ''} rows="3" placeholder="What should guests know?" /></label>
-            <p className="admin-muted wide-field">Event dates and time slots use {eventTimeZone}.</p>
-            <label className="wide-field admin-feature-toggle">
-              <input name="timeSlotsEnabled" type="checkbox" defaultChecked={event?.timeSlotsEnabled === true} />
-              <span><strong>Enable time-slot booking</strong><small>Visitors choose a time only for this event.</small></span>
-            </label>
-            <label className="wide-field admin-feature-toggle">
-              <input name="dynamicPricingEnabled" type="checkbox" defaultChecked={event?.dynamicPricingEnabled === true} />
-              <span><strong>Enable capacity-based pricing</strong><small>Independent of time slots. Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Uses pass capacity for date-only events and selected-slot capacity for timed events.</small></span>
-            </label>
+        {isEditing && (
+          <div className="event-editor-header-actions">
+            {quickAction && (
+              <button
+                type="button"
+                className={`admin-secondary-button compact-button quick-state-button is-${quickAction.tone}`}
+                onClick={handleQuickStateAction}
+                disabled={admin.busy}
+              >
+                {quickAction.label === 'Close'
+                  ? 'Close booking'
+                  : quickAction.label === 'Reopen'
+                    ? 'Reopen booking'
+                    : 'Publish event'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="admin-secondary-button compact-button"
+              onClick={() => onViewRegistrations(event)}
+            >
+              <Icon name="eye" /> Registrations
+            </button>
+            <button
+              type="button"
+              className="admin-danger-text"
+              onClick={handleDeleteEvent}
+              disabled={admin.busy}
+            >
+              <Icon name="trash" /> Move to trash
+            </button>
           </div>
-          {formError && <p className="admin-form-error" role="alert">{formError}</p>}
-          <div className="admin-form-actions">
-            {event?.id && <button type="button" className="admin-danger-text" onClick={handleDeleteEvent}><Icon name="trash" /> Move event to trash</button>}
-            <button className="admin-primary-button" disabled={admin.busy}>{admin.busy ? 'Saving…' : event?.id ? 'Save event' : 'Create event'} <Icon name="arrow" /></button>
-          </div>
-        </form>
-        {detail?.id && (
-          <section className="pass-management">
-            <div className="pass-management-heading"><div><span className="admin-kicker">TICKETS & CAPACITY</span><h3>Passes</h3></div><button className="admin-secondary-button compact-button" onClick={() => setPassDialog({})}><Icon name="plus" /> Add pass</button></div>
-            {loadingDetail ? <p className="admin-muted">Loading passes…</p> : passes.length ? (
-              <div className="managed-pass-list">
-                {passes.map((pass) => <div className="managed-pass-row" key={pass.id}>
-                  <div><strong>{pass.name}</strong><span>{event?.timeSlotsEnabled ? `${Number(pass.soldSlots || 0)} sold across times · ${pass.totalSlots} places per time slot` : `${Number(pass.soldSlots || 0)} sold of ${pass.totalSlots}`} · {formatMoney(pass.price)}</span></div>
-                  <div className="managed-pass-actions"><button className="icon-button small-icon-button" onClick={() => setPassDialog(pass)} aria-label={`Edit ${pass.name}`}><Icon name="edit" /></button><button className="icon-button small-icon-button danger-icon" onClick={async () => { if (window.confirm(`Move pass “${pass.name}” to trash? You can restore it later.`)) { const removed = await admin.removePass(detail.id, pass.id); if (removed) await reloadDetail() } }} aria-label={`Move ${pass.name} to trash`}><Icon name="trash" /></button></div>
-                </div>)}
+        )}
+      </div>
+
+      <div className="event-editor-layout">
+        <div className="event-editor-main">
+          <form className="event-editor-form-stack" onSubmit={handleEventSubmit}>
+            <section className="event-editor-card">
+              <div className="event-editor-card-head">
+                <div>
+                  <span className="admin-kicker">EVENT DETAILS</span>
+                  <h2>Information & schedule</h2>
+                </div>
+                <span className="admin-tz-badge">{eventTimeZone}</span>
               </div>
-            ) : <p className="admin-muted">No passes yet. Add a pass to open reservations.</p>}
-          </section>
-        )}
-        {detail?.id && detail.timeSlotsEnabled && (
-          <TimeSlotManagement event={detail} admin={admin} onChange={reloadDetail} />
-        )}
-        {passDialog && <PassDialog eventId={detail.id} pass={passDialog.id ? passDialog : null} admin={admin} onClose={() => setPassDialog(null)} onSaved={async () => { setPassDialog(null); await reloadDetail() }} />}
-      </section>
-    </div>
+              <div className="admin-form">
+                <div className="admin-form-grid">
+                  <label className="wide-field">
+                    Event name
+                    <NameInput
+                      name="name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      required
+                      maxLength="100"
+                      placeholder="e.g. Summer makers market"
+                    />
+                  </label>
+                  <label className="wide-field">
+                    Location
+                    <input
+                      name="location"
+                      value={location}
+                      onChange={(e) => setLocation(e.target.value)}
+                      placeholder="City or venue"
+                    />
+                  </label>
+                  <label>
+                    Event starts
+                    <DateTimePicker
+                      type="datetime"
+                      name="startDate"
+                      label="Event starts"
+                      min={minNewEventStart}
+                      today={nowEventParts.date}
+                      value={startDateValue}
+                      onChange={setStartDateValue}
+                      placeholder="Select start date & time"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Event ends
+                    <DateTimePicker
+                      type="datetime"
+                      name="endDate"
+                      label="Event ends"
+                      min={startDateValue || minNewEventStart}
+                      today={nowEventParts.date}
+                      value={endDateValue}
+                      onChange={setEndDateValue}
+                      initialFocusValue={startDateValue || undefined}
+                      placeholder="Select end date & time"
+                      required
+                    />
+                  </label>
+                  <label className="wide-field">
+                    Description
+                    <textarea
+                      name="description"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      rows="4"
+                      placeholder="What should guests know before booking?"
+                    />
+                  </label>
+                </div>
+
+                <div className="event-editor-toggles">
+                  <label className="admin-feature-toggle">
+                    <input
+                      name="timeSlotsEnabled"
+                      type="checkbox"
+                      checked={timeSlotsEnabled}
+                      onChange={(e) => setTimeSlotsEnabled(e.target.checked)}
+                    />
+                    <span>
+                      <strong>Enable time-slot booking</strong>
+                      <small>Visitors pick a specific visit time slot for this event.</small>
+                    </span>
+                  </label>
+                  <label className="admin-feature-toggle">
+                    <input
+                      name="dynamicPricingEnabled"
+                      type="checkbox"
+                      checked={dynamicPricingEnabled}
+                      onChange={(e) => setDynamicPricingEnabled(e.target.checked)}
+                    />
+                    <span>
+                      <strong>Enable capacity-based dynamic pricing</strong>
+                      <small>Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Uses pass or slot capacity.</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <section className="event-editor-card">
+              <div className="event-editor-card-head">
+                <div>
+                  <span className="admin-kicker">BOOKING LIFECYCLE</span>
+                  <h2>Visibility, mode & booking window</h2>
+                </div>
+              </div>
+
+              <div className="admin-form">
+                <div className="booking-control-group">
+                  <span className="booking-control-label">Portal visibility</span>
+                  <div className="booking-segment-grid cols-2" role="radiogroup" aria-label="Portal visibility">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isPublished}
+                      className={`booking-segment-card${isPublished ? ' is-selected' : ''}`}
+                      onClick={() => setIsPublished(true)}
+                    >
+                      <strong>Published</strong>
+                      <small>Visible on the visitor portal according to booking state.</small>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!isPublished}
+                      className={`booking-segment-card${!isPublished ? ' is-selected' : ''}`}
+                      onClick={() => setIsPublished(false)}
+                    >
+                      <strong>Draft</strong>
+                      <small>Hidden from visitors while you prepare details and passes.</small>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="booking-control-group">
+                  <span className="booking-control-label">Booking mode</span>
+                  <div className="booking-segment-grid cols-3" role="radiogroup" aria-label="Booking mode">
+                    {[
+                      {
+                        value: 'auto',
+                        title: 'Automatic',
+                        hint: 'Follows booking open/close dates (or open until event ends).',
+                      },
+                      {
+                        value: 'open',
+                        title: 'Force open',
+                        hint: 'Accepts bookings immediately until the event ends.',
+                      },
+                      {
+                        value: 'closed',
+                        title: 'Close booking',
+                        hint: 'Pauses new registrations; existing QR passes stay valid.',
+                      },
+                    ].map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={bookingMode === option.value}
+                        className={`booking-segment-card${bookingMode === option.value ? ' is-selected' : ''}`}
+                        onClick={() => setBookingMode(option.value)}
+                      >
+                        <strong>{option.title}</strong>
+                        <small>{option.hint}</small>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="booking-window-fields">
+                  <div className="admin-form-grid">
+                    <div className="optional-datetime-field">
+                      <div className="optional-field-head">
+                        <span>Booking opens at (optional)</span>
+                        {bookingStartDateValue && (
+                          <button
+                            type="button"
+                            className="inline-clear-link"
+                            onClick={() => setBookingStartDateValue('')}
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <DateTimePicker
+                        type="datetime"
+                        name="bookingStartDate"
+                        label="Booking opens at"
+                        max={endDateValue || undefined}
+                        today={nowEventParts.date}
+                        value={bookingStartDateValue}
+                        onChange={setBookingStartDateValue}
+                        placeholder="Open immediately when published"
+                      />
+                    </div>
+                    <div className="optional-datetime-field">
+                      <div className="optional-field-head">
+                        <span>Booking closes at (optional)</span>
+                        {bookingEndDateValue && (
+                          <button
+                            type="button"
+                            className="inline-clear-link"
+                            onClick={() => setBookingEndDateValue('')}
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <DateTimePicker
+                        type="datetime"
+                        name="bookingEndDate"
+                        label="Booking closes at"
+                        min={bookingStartDateValue || undefined}
+                        max={endDateValue || undefined}
+                        today={nowEventParts.date}
+                        value={bookingEndDateValue}
+                        onChange={setBookingEndDateValue}
+                        initialFocusValue={bookingStartDateValue || startDateValue || undefined}
+                        placeholder="Close when event ends"
+                      />
+                    </div>
+                  </div>
+                  <p className="admin-muted">
+                    {bookingMode === 'auto'
+                      ? 'Leave blank to accept bookings immediately until the event ends. Set a future open time to display the event as Upcoming.'
+                      : bookingMode === 'open'
+                        ? 'Force open overrides the optional open/close timestamps until the event ends.'
+                        : 'Booking is manually closed. Switch back to Automatic or Force open whenever you are ready to accept registrations.'}
+                  </p>
+                </div>
+
+                {formError && <p className="admin-form-error" role="alert">{formError}</p>}
+
+                <div className="admin-form-actions event-editor-submit-bar">
+                  <button type="button" className="admin-secondary-button" onClick={onBack} disabled={admin.busy}>
+                    Cancel
+                  </button>
+                  <button className="admin-primary-button" disabled={admin.busy}>
+                    {admin.busy ? 'Saving…' : isEditing ? 'Save changes' : 'Create event & add passes'} <Icon name="arrow" />
+                  </button>
+                </div>
+              </div>
+            </section>
+          </form>
+
+          {isEditing && (
+            <section className="event-editor-card">
+              <div className="pass-management-heading">
+                <div>
+                  <span className="admin-kicker">TICKETS & CAPACITY</span>
+                  <h3>Passes</h3>
+                </div>
+                <button
+                  type="button"
+                  className="admin-secondary-button compact-button"
+                  onClick={() => setPassDialog({})}
+                >
+                  <Icon name="plus" /> Add pass
+                </button>
+              </div>
+              {passes.length ? (
+                <div className="managed-pass-list">
+                  {passes.map((pass) => (
+                    <div className="managed-pass-row" key={pass.id}>
+                      <div>
+                        <strong>{pass.name}</strong>
+                        <span>
+                          {event.timeSlotsEnabled
+                            ? `${Number(pass.soldSlots || 0)} sold across times · ${pass.totalSlots} places per time slot`
+                            : `${Number(pass.soldSlots || 0)} sold of ${pass.totalSlots}`}
+                          {' · '}
+                          {formatMoney(pass.price)}
+                        </span>
+                      </div>
+                      <div className="managed-pass-actions">
+                        <button
+                          type="button"
+                          className="icon-button small-icon-button"
+                          onClick={() => setPassDialog(pass)}
+                          aria-label={`Edit ${pass.name}`}
+                        >
+                          <Icon name="edit" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button small-icon-button danger-icon"
+                          onClick={async () => {
+                            if (window.confirm(`Move pass “${pass.name}” to trash? You can restore it later.`)) {
+                              const removed = await admin.removePass(event.id, pass.id)
+                              if (removed) await onReload()
+                            }
+                          }}
+                          aria-label={`Move ${pass.name} to trash`}
+                        >
+                          <Icon name="trash" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="admin-muted">No passes yet. Add a pass to open reservations.</p>
+              )}
+            </section>
+          )}
+
+          {isEditing && event.timeSlotsEnabled && (
+            <section className="event-editor-card event-editor-slots-card">
+              <TimeSlotManagement event={event} admin={admin} onChange={onReload} />
+            </section>
+          )}
+        </div>
+
+        <aside className="event-editor-sidebar">
+          <div className="event-editor-card event-state-preview-card">
+            <span className="admin-kicker">LIVE VISITOR PREVIEW</span>
+            <h3>How this event appears</h3>
+            <div className="event-preview-status-box">
+              <span className={`admin-status is-${livePreview.meta.tone}`}>
+                <i />
+                {livePreview.meta.label}
+              </span>
+              <p>{livePreview.meta.bookingMessage}</p>
+            </div>
+            <dl className="event-preview-dl">
+              <div>
+                <dt>Portal visibility</dt>
+                <dd>{isPublished ? 'Published' : 'Hidden (Draft)'}</dd>
+              </div>
+              <div>
+                <dt>New bookings</dt>
+                <dd>{livePreview.meta.canBook ? 'Open' : 'Blocked'}</dd>
+              </div>
+              <div>
+                <dt>Event schedule</dt>
+                <dd>{livePreview.meta.eventPhaseLabel}</dd>
+              </div>
+              <div>
+                <dt>QR check-in</dt>
+                <dd>{livePreview.meta.eventPhase === 'ended' ? 'Closed (Ended)' : 'Active for confirmed passes'}</dd>
+              </div>
+              <div>
+                <dt>Booking opens</dt>
+                <dd>
+                  {livePreview.bookingStartDate
+                    ? formatEventTimestamp(livePreview.bookingStartDate, eventTimeZone)
+                    : 'Immediately'}
+                </dd>
+              </div>
+              <div>
+                <dt>Booking closes</dt>
+                <dd>
+                  {livePreview.bookingEndDate
+                    ? formatEventTimestamp(livePreview.bookingEndDate, eventTimeZone)
+                    : 'At event end'}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          {isEditing && (
+            <div className="event-editor-card event-snapshot-card">
+              <span className="admin-kicker">EVENT SNAPSHOT</span>
+              <h3>Inventory overview</h3>
+              <dl className="event-preview-dl">
+                <div>
+                  <dt>Pass types</dt>
+                  <dd>{passes.length}</dd>
+                </div>
+                <div>
+                  <dt>Tickets sold</dt>
+                  <dd>{event.timeSlotsEnabled ? totalSold : `${totalSold} / ${totalCapacity}`}</dd>
+                </div>
+                {event.timeSlotsEnabled && (
+                  <div>
+                    <dt>Time slots</dt>
+                    <dd>{timeSlots.length}</dd>
+                  </div>
+                )}
+              </dl>
+              <button
+                type="button"
+                className="admin-secondary-button full-width-button"
+                onClick={() => onViewRegistrations(event)}
+              >
+                <Icon name="eye" /> View event registrations
+              </button>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {isEditing && passDialog && (
+        <PassDialog
+          eventId={event.id}
+          pass={passDialog.id ? passDialog : null}
+          admin={admin}
+          onClose={() => setPassDialog(null)}
+          onSaved={async () => {
+            setPassDialog(null)
+            await onReload()
+          }}
+        />
+      )}
+    </section>
   )
 }
 
-function validateSlotInput({ slotDate, startTime, endTime, eventStartDate, eventEndDate, eventStartTime, eventEndTime }) {
+function EventEditorPage({ mode, eventId, admin, onBack, onViewRegistrations, onCreated }) {
+  const isManage = mode === 'manage' && Boolean(eventId)
+  const [detail, setDetail] = useState(null)
+  const [loading, setLoading] = useState(isManage)
+  const [loadError, setLoadError] = useState('')
+  const [reloadCounter, setReloadCounter] = useState(0)
+
+  useEffect(() => {
+    if (!isManage) return undefined
+    let active = true
+    admin.getEvent(eventId)
+      .then((result) => {
+        if (!active) return
+        setDetail(result)
+        setLoadError('')
+      })
+      .catch((err) => {
+        if (!active) return
+        setLoadError(err.message || 'Unable to load event details.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => { active = false }
+  }, [isManage, eventId, admin, reloadCounter])
+
+  async function handleReload() {
+    if (!isManage) return
+    try {
+      const fresh = await admin.getEvent(eventId)
+      setDetail(fresh)
+      setLoadError('')
+    } catch (err) {
+      setLoadError(err.message || 'Unable to refresh event details.')
+    }
+  }
+
+  if (isManage && loading) {
+    return <AdminLoading />
+  }
+
+  if (isManage && (loadError || !detail)) {
+    return (
+      <section className="admin-panel-section">
+        <div className="admin-empty">
+          <span className="empty-calendar"><Icon name="events" /></span>
+          <h3>Event unavailable</h3>
+          <p>{loadError || 'We could not find this event.'}</p>
+          <div className="event-editor-error-actions">
+            <button type="button" className="admin-secondary-button" onClick={onBack}>
+              Back to events
+            </button>
+            <button
+              type="button"
+              className="admin-primary-button"
+              onClick={() => {
+                setLoading(true)
+                setLoadError('')
+                setReloadCounter((value) => value + 1)
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
+  return (
+    <EventEditorWorkspace
+      key={isManage ? `${detail.id}:${detail.updatedAt || ''}:${detail.bookingMode || ''}:${detail.isPublished}` : 'new'}
+      event={isManage ? detail : null}
+      admin={admin}
+      onBack={onBack}
+      onReload={handleReload}
+      onViewRegistrations={onViewRegistrations}
+      onCreated={onCreated}
+    />
+  )
+}
+
+function validateSlotInput({
+  slotDate,
+  startTime,
+  endTime,
+  eventStartDate,
+  eventEndDate,
+  eventStartTime,
+  eventEndTime,
+  todayDate,
+  nowTime,
+}) {
   if (!slotDate || !startTime || !endTime) {
     return 'Select a date, start time, and end time.'
   }
+  if (todayDate && slotDate < todayDate) {
+    return 'Time slot date cannot be in the past.'
+  }
+  if (slotDate < eventStartDate || slotDate > eventEndDate) {
+    return 'Time slot date must be within the event date range.'
+  }
   if (endTime <= startTime) {
     return 'End time must be later than start time.'
+  }
+  if (todayDate && nowTime && slotDate === todayDate && endTime <= nowTime) {
+    return 'Time slot end time cannot be in the past.'
   }
   if (slotDate === eventStartDate && startTime < eventStartTime) {
     return 'Time slot cannot start before the event start time on the event start date.'
@@ -410,13 +1107,19 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
   const timeZone = event.timeZone || getBrowserTimeZone()
   const eventStart = getDateTimeParts(event.startDate, timeZone)
   const eventEnd = getDateTimeParts(event.endDate, timeZone)
+  const nowParts = getDateTimeParts(new Date(), timeZone)
   const eventStartDate = eventStart.date
   const eventEndDate = eventEnd.date
   const eventStartTime = eventStart.time
   const eventEndTime = eventEnd.time
+  const minSlotDate = nowParts.date > eventStartDate ? nowParts.date : eventStartDate
+  const minEndTime = slotDate === nowParts.date
+    ? (slotDate === eventStartDate && eventStartTime > nowParts.time ? eventStartTime : nowParts.time)
+    : (slotDate === eventStartDate ? eventStartTime : undefined)
 
   async function handleSubmit(formEvent) {
     formEvent.preventDefault()
+    const currentNow = getDateTimeParts(new Date(), timeZone)
     const validationError = validateSlotInput({
       slotDate,
       startTime,
@@ -425,6 +1128,8 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
       eventEndDate,
       eventStartTime,
       eventEndTime,
+      todayDate: currentNow.date,
+      nowTime: currentNow.time,
     })
     if (validationError) {
       setError(validationError)
@@ -462,10 +1167,10 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
             <button type="button" className="icon-button" onClick={onClose} aria-label="Close time slot editor"><Icon name="close" /></button>
           </div>
           <form className="admin-form" onSubmit={handleSubmit}>
-            <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={eventStartDate} max={eventEndDate} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
+            <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={minSlotDate} max={eventEndDate} today={nowParts.date} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
             <div className="admin-form-grid">
               <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={setStartTime} placeholder="Select start time" required /></label>
-              <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
+              <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={minEndTime} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
             </div>
             {error && <p className="admin-form-error" role="alert">{error}</p>}
             <div className="admin-form-actions">
@@ -491,13 +1196,19 @@ function TimeSlotManagement({ event, admin, onChange }) {
   const timeZone = event.timeZone || getBrowserTimeZone()
   const eventStart = getDateTimeParts(event.startDate, timeZone)
   const eventEnd = getDateTimeParts(event.endDate, timeZone)
+  const nowParts = getDateTimeParts(new Date(), timeZone)
   const eventStartDate = eventStart.date
   const eventEndDate = eventEnd.date
   const eventStartTime = eventStart.time
   const eventEndTime = eventEnd.time
+  const minSlotDate = nowParts.date > eventStartDate ? nowParts.date : eventStartDate
+  const minEndTime = slotDate === nowParts.date
+    ? (slotDate === eventStartDate && eventStartTime > nowParts.time ? eventStartTime : nowParts.time)
+    : (slotDate === eventStartDate ? eventStartTime : undefined)
 
   async function handleSubmit(formEvent) {
     formEvent.preventDefault()
+    const currentNow = getDateTimeParts(new Date(), timeZone)
     const validationError = validateSlotInput({
       slotDate,
       startTime,
@@ -506,6 +1217,8 @@ function TimeSlotManagement({ event, admin, onChange }) {
       eventEndDate,
       eventStartTime,
       eventEndTime,
+      todayDate: currentNow.date,
+      nowTime: currentNow.time,
     })
     if (validationError) {
       setError(validationError)
@@ -589,9 +1302,9 @@ function TimeSlotManagement({ event, admin, onChange }) {
       </div> : <p className="admin-muted">No time slots configured yet.</p>}
       <form className="admin-form" onSubmit={handleSubmit}>
         <div className="admin-form-grid">
-          <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={eventStartDate} max={eventEndDate} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
+          <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={minSlotDate} max={eventEndDate} today={nowParts.date} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
           <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={setStartTime} placeholder="Select start time" required /></label>
-          <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
+          <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={minEndTime} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
         </div>
         <p className="admin-muted">Each time slot uses the capacity configured on each pass. Availability is tracked separately for every pass, date, and time.</p>
         {error && <p className="admin-form-error" role="alert">{error}</p>}
@@ -655,8 +1368,8 @@ function PassDialog({ eventId, pass, admin, onClose, onSaved }) {
 
 function AdminPanel({ visitor }) {
   const admin = useAdminController(visitor.token)
-  const [eventDialog, setEventDialog] = useState(null)
   const [eventSearch, setEventSearch] = useState('')
+  const [eventStatusFilter, setEventStatusFilter] = useState('all')
   const browserTimeZone = getBrowserTimeZone()
   const todayDateKey = getDateTimeParts(new Date(), browserTimeZone).date
   const [registrationSearch, setRegistrationSearch] = useState('')
@@ -667,15 +1380,30 @@ function AdminPanel({ visitor }) {
   const [eventPage, setEventPage] = useState(1)
   const [registrationPage, setRegistrationPage] = useState(1)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const sortedEvents = useMemo(() => [...admin.events].sort((left, right) => {
-    const leftEnded = left.isActive === false
-    const rightEnded = right.isActive === false
-    const leftDate = Date.parse(left.startDate) || 0
-    const rightDate = Date.parse(right.startDate) || 0
-    if (leftEnded !== rightEnded) return leftEnded ? 1 : -1
-    return leftEnded ? rightDate - leftDate : leftDate - rightDate
-  }), [admin.events])
-  const filteredEvents = useMemo(() => sortedEvents.filter((event) => `${event.name} ${event.location || ''}`.toLowerCase().includes(eventSearch.trim().toLowerCase())), [sortedEvents, eventSearch])
+  const sortedEvents = useMemo(
+    () => [...admin.events].sort(compareEventsByBookingState),
+    [admin.events],
+  )
+  const filteredEvents = useMemo(() => {
+    const query = eventSearch.trim().toLowerCase()
+    return sortedEvents.filter((event) => {
+      if (eventStatusFilter !== 'all') {
+        const meta = getEventStateMeta(event)
+        if (meta.bookingState !== eventStatusFilter) return false
+      }
+      if (query) {
+        const haystack = `${event.name} ${event.location || ''} ${event.description || ''}`.toLowerCase()
+        if (!haystack.includes(query)) return false
+      }
+      return true
+    })
+  }, [sortedEvents, eventSearch, eventStatusFilter])
+  const hasEventFilters = Boolean(eventSearch.trim() || eventStatusFilter !== 'all')
+  function clearEventFilters() {
+    setEventSearch('')
+    setEventStatusFilter('all')
+    setEventPage(1)
+  }
   const sortedRegistrations = useMemo(() => [...admin.registrations].sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0)), [admin.registrations])
   const registrationEventOptions = useMemo(() => {
     const names = new Set()
@@ -767,13 +1495,21 @@ function AdminPanel({ visitor }) {
     await admin.viewEventRegistrations(event)
   }
 
-  async function editEvent(event) {
-    try {
-      setEventDialog(await admin.getEvent(event.id))
-    } catch (error) {
-      setEventDialog(null)
-      window.alert(error.message || 'Unable to load the event.')
-    }
+  function editEvent(event) {
+    if (!event?.id) return
+    setMobileNavOpen(false)
+    admin.openManageEvent(event)
+  }
+
+  function createNewEvent() {
+    setMobileNavOpen(false)
+    admin.openNewEvent()
+  }
+
+  async function handleQuickBookingToggle(event) {
+    const action = getQuickBookingAction(event)
+    if (!action) return
+    await admin.quickUpdateEventBooking(event.id, action.patch, action.message)
   }
 
   function backToRegistrations() {
@@ -832,15 +1568,15 @@ function AdminPanel({ visitor }) {
           >
             ☰
           </button>
-        )}        <div><span className="admin-breadcrumb">Workspace</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration #${admin.registrationId}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
+        )}        <div><span className="admin-breadcrumb">Workspace</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration #${admin.registrationId}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage event #${admin.managedEventId}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
         <div className="admin-content">
           {admin.error && <div className="admin-alert" role="alert"><span>{admin.error}</span><button onClick={() => admin.refresh()}>Retry</button></div>}
           {admin.section === 'overview' && <>
-            <div className="admin-page-title"><div><span className="admin-kicker">EVENT OPERATIONS</span><h1>Overview</h1><p>A clear view of your events and attendance.</p></div><button className="admin-primary-button" onClick={() => setEventDialog({})}><Icon name="plus" /> New event</button></div>
+            <div className="admin-page-title"><div><span className="admin-kicker">EVENT OPERATIONS</span><h1>Overview</h1><p>A clear view of your events and attendance.</p></div><button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button></div>
             <div className="admin-metrics">
               <Metric label="Total revenue" value={formatMoney(summary.totalRevenue)} note="Across all registrations" icon="overview" accent="green" />
               <Metric label="Registrations" value={summary.totalRegistrations ?? '—'} note={`${summary.totalSoldSlots ?? 0} tickets reserved`} icon="registrations" accent="coral" />
-              <Metric label="Active events" value={summary.activeEvents ?? '—'} note={`${summary.upcomingEvents ?? 0} upcoming`} icon="events" accent="gold" />
+              <Metric label="Booking open" value={summary.activeEvents ?? '—'} note={`${summary.upcomingEvents ?? 0} upcoming · ${(summary.closedEvents ?? 0) + (summary.draftEvents ?? 0)} closed/draft`} icon="events" accent="gold" />
               <Metric label="Pass types" value={summary.totalPasses ?? '—'} note="Across all events" icon="overview" accent="blue" />
             </div>
             <section className="admin-panel-section">
@@ -850,6 +1586,7 @@ function AdminPanel({ visitor }) {
                 allEvents={sortedEvents.slice(0, 5)}
                 onEdit={editEvent}
                 onView={viewEventRegistrations}
+                onQuickToggle={handleQuickBookingToggle}
                 onBulkDelete={admin.removeEvents}
                 busy={admin.busy}
               />
@@ -866,17 +1603,56 @@ function AdminPanel({ visitor }) {
               />
             </section>
           </>}
-          {admin.section === 'events' && <>
-            <div className="admin-page-title"><div><span className="admin-kicker">EVENT CATALOG</span><h1>Events</h1><p>Create, update, and manage passes for your events.</p></div><button className="admin-primary-button" onClick={() => setEventDialog({})}><Icon name="plus" /> New event</button></div>
-            <div className="admin-toolbar"><label className="admin-search"><span>⌕</span><input value={eventSearch} onChange={(event) => { setEventSearch(event.target.value); setEventPage(1) }} placeholder="Search events or locations" /></label><span className="admin-results-count">{filteredEvents.length} events</span></div>
+          {admin.section === 'events' && admin.eventEditorMode ? (
+            <EventEditorPage
+              key={`${admin.eventEditorMode}:${admin.managedEventId}:${admin.detailRefreshKey}`}
+              mode={admin.eventEditorMode}
+              eventId={admin.managedEventId}
+              admin={admin}
+              onBack={admin.backToEvents}
+              onViewRegistrations={viewEventRegistrations}
+              onCreated={(newEventId) => admin.openManageEvent(newEventId)}
+            />
+          ) : admin.section === 'events' && <>
+            <div className="admin-page-title"><div><span className="admin-kicker">EVENT CATALOG</span><h1>Events</h1><p>Create events, control booking windows, and manage passes.</p></div><button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button></div>
+            <div className="admin-toolbar scan-filters-bar">
+              <label className="admin-search"><span>⌕</span><input value={eventSearch} onChange={(event) => { setEventSearch(event.target.value); setEventPage(1) }} placeholder="Search events or locations" /></label>
+              <div className="scan-filter-controls">
+                <select
+                  className="admin-filter-select"
+                  aria-label="Filter events by booking state"
+                  value={eventStatusFilter}
+                  onChange={(event) => {
+                    setEventStatusFilter(event.target.value)
+                    setEventPage(1)
+                  }}
+                >
+                  <option value="all">All booking states</option>
+                  <option value="active">Booking Open</option>
+                  <option value="upcoming">Upcoming</option>
+                  <option value="closed">Booking Closed</option>
+                  <option value="sold_out">Sold Out</option>
+                  <option value="draft">Draft</option>
+                  <option value="ended">Ended</option>
+                </select>
+                {hasEventFilters && (
+                  <button type="button" className="admin-secondary-button compact-button" onClick={clearEventFilters}>
+                    Clear filters
+                  </button>
+                )}
+              </div>
+              <span className="admin-results-count">{filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}</span>
+            </div>
             {admin.loading ? <AdminLoading /> : (
               <EventTable
                 events={pagedEvents.items}
                 allEvents={filteredEvents}
                 onEdit={editEvent}
                 onView={viewEventRegistrations}
+                onQuickToggle={handleQuickBookingToggle}
                 onBulkDelete={admin.removeEvents}
                 busy={admin.busy}
+                filteredEmpty={hasEventFilters}
               />
             )}
             {!admin.loading && <Pagination total={filteredEvents.length} page={pagedEvents.currentPage} onPageChange={setEventPage} />}
@@ -1038,12 +1814,11 @@ function AdminPanel({ visitor }) {
         </div>
       </main>
       {admin.notice && <div className="admin-toast" role="status"><span>{admin.notice.message}</span><button onClick={admin.dismissNotice} aria-label="Dismiss notification"><Icon name="close" /></button></div>}
-      {eventDialog && <EventDialog key={eventDialog.id || 'new'} event={eventDialog} admin={admin} onClose={() => setEventDialog(null)} />}
     </div>
   )
 }
 
-function EventTable({ events, allEvents = events, onEdit, onView, onBulkDelete, busy }) {
+function EventTable({ events, allEvents = events, onEdit, onView, onQuickToggle, onBulkDelete, busy, filteredEmpty = false }) {
   const selection = useTableSelection(allEvents, events)
 
   async function handleBulkDelete() {
@@ -1055,7 +1830,16 @@ function EventTable({ events, allEvents = events, onEdit, onView, onBulkDelete, 
     if (deletedIds.length > 0) selection.removeIds(deletedIds)
   }
 
-  if (!events.length) return <div className="admin-empty"><span className="empty-calendar"><Icon name="events" /></span><h3>No events yet</h3><p>Create an event to begin managing your calendar.</p></div>
+  if (!events.length) {
+    return (
+      <div className="admin-empty">
+        <span className="empty-calendar"><Icon name="events" /></span>
+        <h3>{filteredEmpty ? 'No matching events' : 'No events yet'}</h3>
+        <p>{filteredEmpty ? 'Try adjusting your search or booking state filter.' : 'Create an event to begin managing your calendar.'}</p>
+      </div>
+    )
+  }
+
   return (
     <>
       <BulkActionBar
@@ -1078,9 +1862,12 @@ function EventTable({ events, allEvents = events, onEdit, onView, onBulkDelete, 
             ariaLabel="Select all events on this page"
           />
         </th>
-        <th>EVENT</th><th>LOCATION</th><th>DATE</th><th>STATUS</th><th />
+        <th>EVENT</th><th>LOCATION</th><th>DATE</th><th>BOOKING STATE</th><th className="table-actions-col">ACTIONS</th>
       </tr></thead><tbody>{events.map((event) => {
         const isSelected = event.id != null && selection.selectedSet.has(event.id)
+        const meta = getEventStateMeta(event)
+        const secondaryNote = getEventSecondaryStateNote(event, meta)
+        const quickAction = onQuickToggle ? getQuickBookingAction(event) : null
         return <tr key={event.id} className={isSelected ? 'is-selected' : ''}>
           <td className="table-select-col">
             <input
@@ -1095,10 +1882,25 @@ function EventTable({ events, allEvents = events, onEdit, onView, onBulkDelete, 
           <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.description || 'No description added'}</span></td>
           <td><span className="table-location"><Icon name="pin" />{event.location || 'Not set'}</span></td>
           <td><span className="table-date">{formatDate(event.startDate)}</span><span className="table-secondary">Ends {formatDate(event.endDate)}</span></td>
-          <td><span className={`admin-status ${event.isActive === false ? 'is-inactive' : 'is-active'}`}><i />{event.isActive === false ? 'Ended' : 'Active'}</span></td>
           <td>
-            <button className="admin-secondary-button row-edit-button" onClick={() => onEdit(event)}><Icon name="edit" /> Manage</button>
-            <button className="admin-secondary-button row-view-button" onClick={() => onView(event)}><Icon name="eye" /> Registrations</button>
+            <span className={`admin-status is-${meta.tone}`}><i />{meta.label}</span>
+            <span className="table-secondary">{secondaryNote}</span>
+          </td>
+          <td className="event-table-actions">
+            <div className="table-action-group">
+              <button type="button" className="admin-secondary-button row-edit-button" onClick={() => onEdit(event)}><Icon name="edit" /> Manage</button>
+              {quickAction && (
+                <button
+                  type="button"
+                  className={`admin-secondary-button row-edit-button quick-state-button is-${quickAction.tone}`}
+                  onClick={() => onQuickToggle(event)}
+                  disabled={busy}
+                >
+                  {quickAction.label}
+                </button>
+              )}
+              <button type="button" className="admin-secondary-button row-view-button" onClick={() => onView(event)}><Icon name="eye" /> Registrations</button>
+            </div>
           </td>
         </tr>
       })}</tbody></table></div>
@@ -1156,7 +1958,7 @@ function RegistrationTable({ registrations, allRegistrations = registrations, on
             ariaLabel="Select all registrations on this page"
           />
         </th>
-        <th>ATTENDEE</th><th>EVENT & PASS</th><th>REGISTERED</th><th>VISIT DATE</th><th>PEOPLE</th><th>AMOUNT</th><th>STATUS</th><th>ACTIONS</th>
+        <th>ATTENDEE</th><th>EVENT & PASS</th><th>REGISTERED</th><th>VISIT DATE</th><th>PEOPLE</th><th>AMOUNT</th><th>STATUS</th><th className="table-actions-col">ACTIONS</th>
       </tr></thead><tbody>{registrations.map((registration, index) => {
         const isSelected = registration.id != null && selection.selectedSet.has(registration.id)
         return <tr key={registration.id || `${registration.email}-${index}`} className={isSelected ? 'is-selected' : ''}>
@@ -1177,7 +1979,12 @@ function RegistrationTable({ registrations, allRegistrations = registrations, on
           <td><span className="people-count">{registration.quantity ?? 1}</span></td>
           <td><strong className="amount-cell">{formatMoney(registration.amount)}</strong></td>
           <td><span className={`payment-status ${registration.status}`}><i />{registration.status}</span></td>
-          <td className="registration-actions"><button className="admin-secondary-button row-edit-button registration-view-button" onClick={() => onView(registration.id)} aria-label={`View registration ${registration.id}`}><Icon name="eye" /> View</button><button className="admin-secondary-button row-edit-button registration-delete-button" onClick={() => handleDelete(registration)} disabled={busy} aria-label={`Move registration ${registration.id} to trash`}><Icon name="trash" /> Delete</button></td>
+          <td className="registration-actions">
+            <div className="table-action-group">
+              <button type="button" className="admin-secondary-button row-edit-button registration-view-button" onClick={() => onView(registration.id)} aria-label={`View registration ${registration.id}`}><Icon name="eye" /> View</button>
+              <button type="button" className="admin-secondary-button row-edit-button registration-delete-button" onClick={() => handleDelete(registration)} disabled={busy} aria-label={`Move registration ${registration.id} to trash`}><Icon name="trash" /> Delete</button>
+            </div>
+          </td>
         </tr>
       })}</tbody></table></div>
     </>
@@ -1545,7 +2352,12 @@ function TrashSection({ admin }) {
   }
 
   const actionButton = (label, onClick, disabled = false) => (
-    <button className="admin-secondary-button row-edit-button" onClick={onClick} disabled={disabled || admin.busy}>
+    <button
+      type="button"
+      className={`admin-secondary-button row-edit-button${label === 'Restore' ? ' trash-restore-button' : ' registration-delete-button'}`}
+      onClick={onClick}
+      disabled={disabled || admin.busy}
+    >
       <Icon name={label === 'Restore' ? 'restore' : 'trash'} /> {label}
     </button>
   )
@@ -1656,7 +2468,7 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted events on this page"
                     />
                   </th>
-                  <th>EVENT</th><th>LOCATION</th><th>DELETED</th><th>ACTIONS</th>
+                  <th>EVENT</th><th>LOCATION</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedEvents.items.map((event) => {
                   const isSelected = eventSelection.selectedSet.has(event.id)
                   return <tr key={event.id} className={isSelected ? 'is-selected' : ''}>
@@ -1672,7 +2484,7 @@ function TrashSection({ admin }) {
                     </td>
                     <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.description || 'No description added'}</span></td>
                     <td>{event.location || 'Not set'}</td><td>{formatDate(event.deletedAt, true)}</td>
-                    <td className="trash-actions">{actionButton('Restore', () => restoreEvent(event))}{actionButton('Delete forever', () => permanentlyDeleteEvent(event))}</td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreEvent(event))}{actionButton('Delete forever', () => permanentlyDeleteEvent(event))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedEvents.length} page={pagedEvents.currentPage} onPageChange={setEventPage} />
@@ -1709,7 +2521,7 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted passes on this page"
                     />
                   </th>
-                  <th>PASS</th><th>EVENT</th><th>DELETED</th><th>ACTIONS</th>
+                  <th>PASS</th><th>EVENT</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedPasses.items.map((pass) => {
                   const isSelected = passSelection.selectedSet.has(pass.id)
                   return <tr key={pass.id} className={isSelected ? 'is-selected' : ''}>
@@ -1725,7 +2537,7 @@ function TrashSection({ admin }) {
                     </td>
                     <td><strong className="table-primary">{pass.name}</strong><span className="table-secondary">{formatMoney(pass.price)} · {pass.totalSlots} slots</span></td>
                     <td>{pass.eventName}{pass.deletedWithEvent && <span className="table-secondary">Deleted with event</span>}</td><td>{formatDate(pass.deletedAt, true)}</td>
-                    <td className="trash-actions">{actionButton('Restore', () => restorePass(pass), pass.deletedWithEvent)}{actionButton('Delete forever', () => permanentlyDeletePass(pass))}</td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restorePass(pass), pass.deletedWithEvent)}{actionButton('Delete forever', () => permanentlyDeletePass(pass))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedPasses.length} page={pagedPasses.currentPage} onPageChange={setPassPage} />
@@ -1759,7 +2571,7 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted registrations on this page"
                     />
                   </th>
-                  <th>ATTENDEE</th><th>EVENT & PASS</th><th>DELETED</th><th>ACTIONS</th>
+                  <th>ATTENDEE</th><th>EVENT & PASS</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedRegistrations.items.map((registration) => {
                   const isSelected = registrationSelection.selectedSet.has(registration.id)
                   return <tr key={registration.id} className={isSelected ? 'is-selected' : ''}>
@@ -1776,7 +2588,7 @@ function TrashSection({ admin }) {
                     <td><strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong><span className="table-secondary">Registration #{registration.id}</span></td>
                     <td><strong className="table-primary">{registration.eventName || registration.eventNameSnapshot || 'Deleted event'}</strong><span className="table-secondary">{registration.passName || registration.passNameSnapshot || 'Deleted pass'}{registration.passPrice != null && ` · ${formatMoney(registration.passPrice)} per person`} · {registration.quantity} {Number(registration.quantity) === 1 ? 'person' : 'people'} · {formatMoney(registration.amount)} total</span></td>
                     <td>{formatDate(registration.deletedAt, true)}</td>
-                    <td className="trash-actions">{actionButton('Restore', () => restoreRegistration(registration))}{actionButton('Delete forever', () => permanentlyDeleteRegistration(registration))}</td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreRegistration(registration))}{actionButton('Delete forever', () => permanentlyDeleteRegistration(registration))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedRegistrations.length} page={pagedRegistrations.currentPage} onPageChange={setRegistrationPage} />
@@ -1810,7 +2622,7 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted scan records on this page"
                     />
                   </th>
-                  <th>ATTENDEE</th><th>EVENT & PASS</th><th>SCANNED AT</th><th>DELETED</th><th>ACTIONS</th>
+                  <th>ATTENDEE</th><th>EVENT & PASS</th><th>SCANNED AT</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedScans.items.map((scan) => {
                   const isSelected = scanSelection.selectedSet.has(scan.id)
                   const contact = [scan.phone, scan.email].filter(Boolean).join(' · ') || `Scan #${scan.id}`
@@ -1829,7 +2641,7 @@ function TrashSection({ admin }) {
                     <td><strong className="table-primary">{scan.eventName || 'Deleted event'}</strong><span className="table-secondary">{scan.passName || 'Deleted pass'} · Scan #{scan.scanNumber ?? 1} · {scan.scanResult === 'repeated' ? 'Repeated' : 'Allowed'}</span></td>
                     <td>{formatDate(scan.scannedAt, true)}</td>
                     <td>{formatDate(scan.deletedAt, true)}</td>
-                    <td className="trash-actions">{actionButton('Restore', () => restoreScanRecord(scan))}{actionButton('Delete forever', () => permanentlyDeleteScanRecord(scan))}</td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreScanRecord(scan))}{actionButton('Delete forever', () => permanentlyDeleteScanRecord(scan))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedScans.length} page={pagedScans.currentPage} onPageChange={setScanPage} />
@@ -2062,7 +2874,7 @@ function ScanHistorySection({ admin }) {
                   <th>PEOPLE</th>
                   <th>SCAN #</th>
                   <th>RESULT</th>
-                  <th>ACTIONS</th>
+                  <th className="table-actions-col">ACTIONS</th>
                 </tr>
               </thead>
               <tbody>
@@ -2104,25 +2916,27 @@ function ScanHistorySection({ admin }) {
                         </span>
                       </td>
                       <td className="registration-actions">
-                        <button
-                          type="button"
-                          className="admin-secondary-button row-edit-button registration-view-button"
-                          onClick={() => admin.viewRegistration(scan.registrationId)}
-                          disabled={!scan.registrationActive || !scan.registrationId}
-                          title={!scan.registrationActive || !scan.registrationId ? 'Registration was moved to trash or deleted' : `View registration #${scan.registrationId}`}
-                          aria-label={`View registration ${scan.registrationId || scan.id}`}
-                        >
-                          <Icon name="eye" /> View
-                        </button>
-                        <button
-                          type="button"
-                          className="admin-secondary-button row-edit-button registration-delete-button"
-                          onClick={() => handleDeleteOne(scan)}
-                          disabled={admin.busy}
-                          aria-label={`Delete scan record ${scan.id}`}
-                        >
-                          <Icon name="trash" /> Delete
-                        </button>
+                        <div className="table-action-group">
+                          <button
+                            type="button"
+                            className="admin-secondary-button row-edit-button registration-view-button"
+                            onClick={() => admin.viewRegistration(scan.registrationId)}
+                            disabled={!scan.registrationActive || !scan.registrationId}
+                            title={!scan.registrationActive || !scan.registrationId ? 'Registration was moved to trash or deleted' : `View registration #${scan.registrationId}`}
+                            aria-label={`View registration ${scan.registrationId || scan.id}`}
+                          >
+                            <Icon name="eye" /> View
+                          </button>
+                          <button
+                            type="button"
+                            className="admin-secondary-button row-edit-button registration-delete-button"
+                            onClick={() => handleDeleteOne(scan)}
+                            disabled={admin.busy}
+                            aria-label={`Delete scan record ${scan.id}`}
+                          >
+                            <Icon name="trash" /> Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
