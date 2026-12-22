@@ -1,4 +1,5 @@
 import {
+  BeforeInsert,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -14,11 +15,15 @@ import type { EventEntity } from './event.entity.js';
 import type { EventRegistration } from './event-registration.entity.js';
 
 import { NoEmoji } from '../common/emojiValidator.decorator.js';
+import { generatePublicId, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
 @Entity('event_passes')
 export class EventPass {
   @PrimaryGeneratedColumn()
   id: number;
+
+  @Column({ name: 'public_id', type: 'varchar', length: 32, unique: true, nullable: true })
+  publicId: string | null;
 
   @Column()
   @NoEmoji()
@@ -70,5 +75,12 @@ export class EventPass {
 
   get availableSlots(): number {
     return this.totalSlots - this.soldSlots;
+  }
+
+  @BeforeInsert()
+  ensurePublicId() {
+    if (!this.publicId) {
+      this.publicId = generatePublicId(PUBLIC_ID_PREFIXES.pass);
+    }
   }
 }

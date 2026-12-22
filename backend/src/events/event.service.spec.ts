@@ -1034,8 +1034,9 @@ describe('EventService', () => {
     const scanHistoryRepo = {
       count: vi.fn()
         .mockResolvedValueOnce(12)
-        .mockResolvedValueOnce(9)
-        .mockResolvedValueOnce(3),
+        .mockResolvedValueOnce(8)
+        .mockResolvedValueOnce(3)
+        .mockResolvedValueOnce(1),
       createQueryBuilder: vi.fn().mockReturnValue(todayQueryBuilder),
     };
     const service = new EventService(
@@ -1050,8 +1051,9 @@ describe('EventService', () => {
     await expect(service.scanCount('Asia/Kolkata')).resolves.toEqual({
       totalScanCount: 12,
       todayScanCount: 3,
-      allowedScanCount: 9,
+      allowedScanCount: 8,
       repeatedScanCount: 3,
+      rejectedScanCount: 1,
     });
     expect(registrationRepo.find).not.toHaveBeenCalled();
   });
@@ -1087,6 +1089,7 @@ describe('EventService', () => {
     };
     const countQueryBuilder = {
       where: vi.fn().mockReturnThis(),
+      andWhere: vi.fn().mockReturnThis(),
       getCount: vi.fn().mockResolvedValue(1),
     };
     const deletedAt = new Date('2099-12-31T06:00:00.000Z');
@@ -1094,6 +1097,7 @@ describe('EventService', () => {
       count: vi.fn()
         .mockResolvedValueOnce(1)
         .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(0)
         .mockResolvedValueOnce(0),
       createQueryBuilder: vi.fn()
         .mockReturnValueOnce(countQueryBuilder)
@@ -1433,5 +1437,664 @@ describe('EventService', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('isolates organizer event access, edits, and QR verification to owned events', async () => {
+    const organizerA = {
+      id: 10,
+      email: 'orga@example.com',
+      role: 'organizer' as const,
+      permissions: {
+        canCreateEvents: true,
+        canPublishEvents: true,
+        canUseTimeSlots: true,
+        canUseDynamicPricing: true,
+        canScanQr: true,
+        canViewScanHistory: true,
+        canDeleteRecords: true,
+        canPermanentlyDelete: false,
+        maxActiveEvents: null,
+      },
+    };
+    const superAdmin = { id: 1, email: 'root@example.com', role: 'super_admin' as const };
+    const foreignEvent = {
+      id: 7,
+      name: 'Foreign Event',
+      organizerId: 20,
+      isActive: true,
+      isPublished: true,
+      startDate: '2099-09-10T00:00:00.000Z',
+      endDate: '2099-09-15T23:59:59.000Z',
+    };
+    const fixture = makeRegistrationFixture({ eventOverrides: foreignEvent });
+
+    await expect(
+      fixture.service.getEventById(7, { includeUnpublished: true, actor: organizerA }),
+    ).rejects.toThrow('You do not have access to this event');
+
+    await expect(
+      fixture.service.updateEvent(7, { name: 'Hijacked' }, organizerA),
+    ).rejects.toThrow('You do not have access to this event');
+
+    // Super Admin can access and update any event
+    await expect(
+      fixture.service.getEventById(7, { includeUnpublished: true, actor: superAdmin }),
+    ).resolves.toMatchObject({ id: 7, organizerId: 20 });
+
+    // Organizer A cannot verify QR for Organizer B's event
+    const foreignRegistration = {
+      id: 88,
+      qrToken: 'foreign-token',
+      selectedDate: '2099-09-12',
+      status: 'confirmed',
+      isCheckedIn: false,
+      scanCount: 0,
+      attendeeName: 'Guest',
+      quantity: 1,
+      event: {
+        id: 7,
+        name: 'Foreign Event',
+        organizerId: 20,
+        endDate: new Date('2099-09-15T23:59:59.000Z'),
+      },
+    };
+    const qrRegRepo = {
+      findOne: vi.fn().mockResolvedValue(foreignRegistration),
+      save: vi.fn().mockImplementation(async (value) => value),
+    };
+    const qrService = new EventService({} as any, {} as any, qrRegRepo as any, {} as any);
+    await expect(
+      qrService.verifyQr('foreign-token', organizerA.id, organizerA),
+    ).rejects.toThrow('You do not have access to this event');
+  });
+
+  it('enforces organizer feature permissions and maxActiveEvents quota on event creation', async () => {
+    const restrictedOrganizer = {
+      id: 11,
+      email: 'restricted@example.com',
+      role: 'organizer' as const,
+      permissions: {
+        canCreateEvents: true,
+        canPublishEvents: false,
+        canUseTimeSlots: false,
+        canUseDynamicPricing: false,
+        canScanQr: true,
+        canViewScanHistory: true,
+        canDeleteRecords: false,
+        canPermanentlyDelete: false,
+        maxActiveEvents: 1,
+      },
+    };
+    const eventRepo = {
+      count: vi.fn().mockResolvedValue(1),
+      find: vi.fn().mockResolvedValue([
+        {
+          id: 99,
+          organizerId: 11,
+          isActive: true,
+          endDate: '2099-09-20T00:00:00.000Z',
+        },
+      ]),
+      create: vi.fn((data) => ({ id: 101, ...data })),
+      save: vi.fn().mockImplementation(async (v) => v),
+    };
+    const service = new EventService({} as any, {} as any, {} as any, eventRepo as any);
+
+    await expect(
+      service.createEvent(
+        {
+          name: 'Published Attempt',
+          startDate: '2099-09-10T10:00:00.000Z',
+          endDate: '2099-09-12T10:00:00.000Z',
+          isPublished: true,
+        },
+        restrictedOrganizer,
+      ),
+    ).rejects.toThrow('not permitted to publish events');
+
+    await expect(
+      service.createEvent(
+        {
+          name: 'TimeSlot Attempt',
+          startDate: '2099-09-10T10:00:00.000Z',
+          endDate: '2099-09-12T10:00:00.000Z',
+          isPublished: false,
+          timeSlotsEnabled: true,
+        },
+        restrictedOrganizer,
+      ),
+    ).rejects.toThrow('time-slot');
+
+    await expect(
+      service.createEvent(
+        {
+          name: 'Quota Exceeded Attempt',
+          startDate: '2099-09-10T10:00:00.000Z',
+          endDate: '2099-09-12T10:00:00.000Z',
+          isPublished: false,
+        },
+        restrictedOrganizer,
+      ),
+    ).rejects.toThrow('active event limit');
+  });
+
+  it('allows super_admin to reassign an event to another active organizer', async () => {
+    const eventRepo = {
+      findOne: vi.fn().mockResolvedValue({
+        id: 50,
+        name: 'Summit',
+        organizerId: 1,
+        isActive: true,
+        isPublished: true,
+        startDate: '2099-09-10T10:00:00.000Z',
+        endDate: '2099-09-12T10:00:00.000Z',
+      }),
+      save: vi.fn().mockImplementation(async (v) => v),
+    };
+    const userRepo = {
+      findOne: vi.fn().mockResolvedValue({
+        id: 25,
+        email: 'neworg@example.com',
+        firstName: 'New',
+        lastName: 'Organizer',
+        role: 'organizer',
+        isActive: true,
+      }),
+    };
+    const service = new EventService(
+      {} as any,
+      {} as any,
+      {} as any,
+      eventRepo as any,
+      undefined,
+      undefined,
+      userRepo as any,
+    );
+
+    const result = await service.reassignEventOrganizer(50, 25);
+    expect(result).toMatchObject({
+      id: 50,
+      organizerId: 25,
+      organizer: { id: 25, email: 'neworg@example.com', name: 'New Organizer' },
+    });
+  });
+
+  it('serializes public organizer contact/company details and event image URLs without private fields', async () => {
+    const event = {
+      id: 77,
+      name: 'Design Summit',
+      description: 'Annual design showcase',
+      location: 'Bengaluru',
+      isActive: true,
+      isPublished: true,
+      startDate: '2099-09-10T09:00:00.000Z',
+      endDate: '2099-09-12T18:00:00.000Z',
+      cardImageUrl: '/uploads/events/event-77-card-demo.jpg',
+      bannerImageUrl: '/uploads/events/event-77-banner-demo.jpg',
+      organizerId: 12,
+      organizer: {
+        id: 12,
+        firstName: 'Asha',
+        lastName: 'Patel',
+        company: 'Sunrise Events',
+        email: 'asha@sunrise.in',
+        phone: '+919876543210',
+        city: 'Bengaluru',
+        password: 'hashed-secret-password',
+        permissions: { canDeleteRecords: true },
+      },
+      passes: [],
+      timeSlots: [],
+    };
+    const eventRepo = {
+      update: vi.fn().mockResolvedValue({ affected: 0 }),
+      find: vi.fn().mockResolvedValue([event]),
+      findOne: vi.fn().mockResolvedValue(event),
+    };
+    const service = new EventService({} as any, {} as any, {} as any, eventRepo as any);
+
+    const list = await service.getEvents({ includeUnpublished: false });
+    expect(list[0]).toMatchObject({
+      id: 77,
+      cardImageUrl: '/uploads/events/event-77-card-demo.jpg',
+      bannerImageUrl: '/uploads/events/event-77-banner-demo.jpg',
+      organizer: {
+        id: 12,
+        name: 'Asha Patel',
+        company: 'Sunrise Events',
+        email: 'asha@sunrise.in',
+        phone: '+919876543210',
+        city: 'Bengaluru',
+      },
+    });
+    expect((list[0].organizer as any).password).toBeUndefined();
+    expect((list[0].organizer as any).permissions).toBeUndefined();
+  });
+
+  it('allows event creator and super_admin to upload/remove card and banner images on Cloudinary while blocking other organizers', async () => {
+    const prevEnv = {
+      CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME,
+      CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY,
+      CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET,
+      CLOUDINARY_FOLDER: process.env.CLOUDINARY_FOLDER,
+    };
+    process.env.CLOUDINARY_CLOUD_NAME = 'demo-cloud';
+    process.env.CLOUDINARY_API_KEY = '123456';
+    process.env.CLOUDINARY_API_SECRET = 'test-secret';
+    process.env.CLOUDINARY_FOLDER = 'visitorapp/events';
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/image/upload')) {
+        const isCardCall = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/image/upload')).length === 1;
+        return new Response(
+          JSON.stringify({
+            secure_url: isCardCall
+              ? 'https://res.cloudinary.com/demo-cloud/image/upload/v1700000001/visitorapp/events/event-80-card.jpg'
+              : 'https://res.cloudinary.com/demo-cloud/image/upload/v1700000002/visitorapp/events/event-80-banner.webp',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/image/destroy')) {
+        return new Response(JSON.stringify({ result: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    try {
+      const eventRecord = {
+        id: 80,
+        name: 'Media Expo',
+        organizerId: 10,
+        isActive: true,
+        isPublished: true,
+        startDate: '2099-09-10T09:00:00.000Z',
+        endDate: '2099-09-12T18:00:00.000Z',
+        cardImageUrl: null as string | null,
+        bannerImageUrl: null as string | null,
+        passes: [],
+        timeSlots: [],
+      };
+      const eventRepo = {
+        findOne: vi.fn().mockResolvedValue(eventRecord),
+        save: vi.fn().mockImplementation(async (val) => val),
+      };
+      const service = new EventService({} as any, {} as any, {} as any, eventRepo as any);
+
+      const owner = { id: 10, email: 'owner@example.com', role: 'organizer' as const };
+      const otherOrganizer = { id: 20, email: 'other@example.com', role: 'organizer' as const };
+      const superAdmin = { id: 1, email: 'root@example.com', role: 'super_admin' as const };
+      const sampleFile = {
+        buffer: Buffer.from('fake-image-bytes'),
+        mimetype: 'image/jpeg',
+        originalname: 'cover.jpg',
+      };
+
+      // Other organizer blocked BEFORE any Cloudinary upload call happens
+      await expect(
+        service.uploadEventImages(80, { cardImage: [sampleFile] }, otherOrganizer),
+      ).rejects.toThrow('You do not have access to this event');
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Owner uploads card image to Cloudinary
+      const afterCard = await service.uploadEventImages(
+        80,
+        { cardImage: [sampleFile] },
+        owner,
+      );
+      expect(afterCard.cardImageUrl).toBe(
+        'https://res.cloudinary.com/demo-cloud/image/upload/v1700000001/visitorapp/events/event-80-card.jpg',
+      );
+      expect(afterCard.bannerImageUrl).toBeNull();
+
+      // Super Admin uploads banner image on organizer's event
+      const afterBanner = await service.uploadEventImages(
+        80,
+        { bannerImage: [{ ...sampleFile, mimetype: 'image/webp', originalname: 'hero.webp' }] },
+        superAdmin,
+      );
+      expect(afterBanner.cardImageUrl).toBe(
+        'https://res.cloudinary.com/demo-cloud/image/upload/v1700000001/visitorapp/events/event-80-card.jpg',
+      );
+      expect(afterBanner.bannerImageUrl).toBe(
+        'https://res.cloudinary.com/demo-cloud/image/upload/v1700000002/visitorapp/events/event-80-banner.webp',
+      );
+
+      // Remove card image triggers Cloudinary destroy
+      const afterRemove = await service.removeEventImage(80, 'card', owner);
+      expect(afterRemove.cardImageUrl).toBeNull();
+      expect(afterRemove.bannerImageUrl).toBe(
+        'https://res.cloudinary.com/demo-cloud/image/upload/v1700000002/visitorapp/events/event-80-banner.webp',
+      );
+      expect(
+        fetchMock.mock.calls.some((call) => String(call[0]).endsWith('/image/destroy')),
+      ).toBe(true);
+
+      await expect(
+        service.removeEventImage(80, 'invalid', superAdmin),
+      ).rejects.toThrow('Image slot must be "card" or "banner"');
+    } finally {
+      fetchMock.mockRestore();
+      for (const [key, value] of Object.entries(prevEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('resolves events and registrations by publicId as well as numeric id', async () => {
+    const sampleEvent = {
+      id: 42,
+      publicId: 'EVT-7K9M2X',
+      name: 'Design Summit',
+      description: 'Annual conference',
+      location: 'Bengaluru',
+      startDate: '2099-09-10T10:00:00.000Z',
+      endDate: '2099-09-12T18:00:00.000Z',
+      isActive: true,
+      isPublished: true,
+      organizerId: 5,
+      organizer: {
+        id: 5,
+        publicId: 'USR-5N8R3Q',
+        email: 'host@example.com',
+        firstName: 'Asha',
+        lastName: 'Rao',
+      },
+      passes: [
+        {
+          id: 9,
+          publicId: 'PAS-3C9T7B',
+          name: 'General',
+          price: 500,
+          totalSlots: 50,
+          soldSlots: 5,
+          isActive: true,
+        },
+      ],
+      timeSlots: [],
+    };
+    const sampleRegistration = {
+      id: 101,
+      publicId: 'REG-4P8W2N',
+      eventId: 42,
+      passId: 9,
+      userId: 12,
+      attendeeName: 'Kiran',
+      email: 'kiran@example.com',
+      phone: '9999999999',
+      quantity: 2,
+      amount: 1000,
+      status: 'confirmed',
+      selectedDate: '2099-09-10',
+      event: sampleEvent,
+      pass: sampleEvent.passes[0],
+      user: { id: 12, publicId: 'USR-9M4K2H' },
+    };
+
+    const eventRepo = {
+      findOne: vi.fn().mockImplementation(async ({ where }: any) => {
+        if (where?.id === 42 || where?.publicId === 'EVT-7K9M2X') return sampleEvent;
+        return null;
+      }),
+      update: vi.fn().mockResolvedValue({ affected: 0 }),
+    };
+    const passRepo = {
+      find: vi.fn().mockResolvedValue([]),
+    };
+    const registrationRepo = {
+      find: vi.fn().mockResolvedValue([sampleRegistration]),
+      findOne: vi.fn().mockImplementation(async ({ where }: any) => {
+        if (where?.id === 101 || where?.publicId === 'REG-4P8W2N') {
+          return sampleRegistration;
+        }
+        return null;
+      }),
+    };
+    const dataSource = {
+      transaction: vi.fn().mockImplementation(async (callback: any) =>
+        callback({
+          getRepository: () => ({
+            find: vi.fn().mockResolvedValue([]),
+          }),
+        }),
+      ),
+    };
+
+    const service = new EventService(
+      dataSource as any,
+      passRepo as any,
+      registrationRepo as any,
+      eventRepo as any,
+      {} as any,
+    );
+
+    const eventByPublicId = await service.getEventById('evt-7k9m2x');
+    expect(eventByPublicId.id).toBe(42);
+    expect(eventByPublicId.publicId).toBe('EVT-7K9M2X');
+    expect(eventByPublicId.organizer?.publicId).toBe('USR-5N8R3Q');
+    expect(eventByPublicId.passes[0].publicId).toBe('PAS-3C9T7B');
+
+    const regByPublicId = await service.getRegistrationById('reg-4p8w2n');
+    expect(regByPublicId.id).toBe(101);
+    expect(regByPublicId.publicId).toBe('REG-4P8W2N');
+    expect(regByPublicId.userPublicId).toBe('USR-9M4K2H');
+    expect(regByPublicId.event.publicId).toBe('EVT-7K9M2X');
+    expect(regByPublicId.pass.publicId).toBe('PAS-3C9T7B');
+
+    const eventRegs = await service.findRegistrationsByEvent('EVT-7K9M2X');
+    expect(eventRegs).toHaveLength(1);
+    expect(eventRegs[0].publicId).toBe('REG-4P8W2N');
+  });
+
+  it('enforces Event-Locked Gate Mode, strict date/slot checks, Booking ID lookup, and gate_staff scoping', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-18T08:00:00.000Z'));
+
+      const registration = {
+        id: 200,
+        publicId: 'REG-8M4N2P',
+        eventId: 10,
+        passId: 4,
+        qrToken: 'gate-token-1',
+        attendeeName: 'Meera Nair',
+        email: 'meera@example.com',
+        phone: '9876543210',
+        quantity: 2,
+        status: 'confirmed',
+        isCheckedIn: false,
+        scanCount: 0,
+        selectedDate: '2026-12-19',
+        slotStartTimeSnapshot: '11:00:00',
+        slotEndTimeSnapshot: '12:00:00',
+        event: {
+          id: 10,
+          publicId: 'EVT-9K3P5W',
+          name: 'Music Fest',
+          organizerId: 5,
+          timeZone: 'UTC',
+          endDate: new Date('2026-12-20T22:00:00.000Z'),
+        },
+        pass: { id: 4, publicId: 'PAS-2B6V8C', name: 'VIP' },
+      };
+
+      const eventRepo = {
+        findOne: vi.fn().mockImplementation(async ({ where }: any) => {
+          if (where?.id === 99) return { id: 99, name: 'Other Summit' };
+          if (where?.id === 10) return registration.event;
+          return null;
+        }),
+      };
+      const registrationRepo = {
+        findOne: vi.fn().mockResolvedValue(registration),
+        save: vi.fn().mockImplementation(async (val) => val),
+        find: vi.fn().mockResolvedValue([
+          { ...registration, isCheckedIn: true },
+          { ...registration, id: 201, isCheckedIn: false, quantity: 3 },
+        ]),
+      };
+      const scanHistoryRepo = {
+        create: vi.fn((val) => val),
+        save: vi.fn().mockImplementation(async (val) => ({
+          id: 501,
+          publicId: 'SCN-4Q7W2N',
+          scannedAt: new Date(),
+          ...val,
+        })),
+      };
+
+      const service = new EventService(
+        {} as any,
+        {} as any,
+        registrationRepo as any,
+        eventRepo as any,
+        {} as any,
+        scanHistoryRepo as any,
+      );
+
+      // 1. Gate staff NOT assigned to event 10 is blocked
+      const unassignedStaff = {
+        id: 30,
+        email: 'gate@example.com',
+        role: 'gate_staff' as const,
+        permissions: {
+          canScanQr: true,
+          canViewScanHistory: true,
+          assignedEventIds: [99],
+        } as any,
+      };
+      await expect(
+        service.verifyQr('REG-8M4N2P', unassignedStaff.id, unassignedStaff),
+      ).rejects.toThrow('not assigned to this event');
+
+      // 2. Event-locked mode rejects wrong event cleanly and logs rejected attempt
+      const assignedStaff = {
+        ...unassignedStaff,
+        permissions: { ...unassignedStaff.permissions, assignedEventIds: [10, 99] },
+      };
+      const wrongEventResult = await service.verifyQr('REG-8M4N2P', assignedStaff.id, assignedStaff, {
+        expectedEventId: 99,
+        verificationMethod: 'booking_code',
+      });
+      expect(wrongEventResult).toMatchObject({
+        valid: false,
+        rejected: true,
+        failureReason: 'wrong_event',
+      });
+
+      // 3. Strict schedule check rejects future visit date
+      const futureDateResult = await service.verifyQr('REG-8M4N2P', assignedStaff.id, assignedStaff, {
+        expectedEventId: 10,
+        strictScheduleCheck: true,
+      });
+      expect(futureDateResult).toMatchObject({
+        valid: false,
+        rejected: true,
+        failureReason: 'future_date',
+      });
+
+      // 4. Strict schedule check rejects early arrival (>30 min before slot start)
+      registration.selectedDate = '2026-12-18';
+      const tooEarlyResult = await service.verifyQr('REG-8M4N2P', assignedStaff.id, assignedStaff, {
+        expectedEventId: 10,
+        strictScheduleCheck: true,
+        earlyGraceMinutes: 30,
+      });
+      expect(tooEarlyResult).toMatchObject({
+        valid: false,
+        rejected: true,
+        failureReason: 'too_early',
+      });
+
+      // 5. Within 30 min grace window succeeds via Booking ID
+      vi.setSystemTime(new Date('2026-12-18T10:40:00.000Z'));
+      const allowedResult = await service.verifyQr('REG-8M4N2P', assignedStaff.id, assignedStaff, {
+        expectedEventId: 10,
+        strictScheduleCheck: true,
+        earlyGraceMinutes: 30,
+        verificationMethod: 'booking_code',
+      });
+      expect(allowedResult).toMatchObject({
+        valid: true,
+        registrationPublicId: 'REG-8M4N2P',
+      });
+
+      // 6. Check-in progress calculates attendee ratio
+      const progress = await service.getCheckInProgress({ eventId: 10 }, assignedStaff);
+      expect(progress).toMatchObject({
+        totalConfirmedRegistrations: 2,
+        checkedInRegistrations: 1,
+        totalExpectedAttendees: 5,
+        checkedInAttendees: 2,
+        checkInPercent: 40,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('writes scan history on the transaction manager connection to avoid FOR UPDATE FK deadlocks', async () => {
+    const registration = {
+      id: 301,
+      publicId: 'REG-3A5B7C',
+      eventId: 12,
+      passId: 6,
+      qrToken: 'tx-lock-token',
+      attendeeName: 'Priya',
+      quantity: 1,
+      status: 'confirmed',
+      isCheckedIn: false,
+      scanCount: 0,
+      selectedDate: '2099-12-31',
+      event: { id: 12, name: 'Tech Conf', timeZone: 'UTC', endDate: new Date('2099-12-31T23:59:00Z') },
+      pass: { id: 6, name: 'General' },
+    };
+
+    const txRegRepo = {
+      findOne: vi.fn().mockResolvedValue(registration),
+      save: vi.fn().mockImplementation(async (val) => val),
+    };
+    const txScanRepo = {
+      create: vi.fn((val) => val),
+      save: vi.fn().mockImplementation(async (val) => ({ id: 900, publicId: 'SCN-9X8Y7Z', scannedAt: new Date(), ...val })),
+    };
+    const outerScanRepo = {
+      create: vi.fn((val) => val),
+      save: vi.fn().mockImplementation(async (val) => ({ id: 901, ...val })),
+    };
+    const dataSource = {
+      transaction: vi.fn().mockImplementation(async (cb: any) =>
+        cb({
+          getRepository: (entity: any) =>
+            entity?.name === 'QrScanHistory' ? txScanRepo : txRegRepo,
+        }),
+      ),
+    };
+
+    const service = new EventService(
+      dataSource as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      outerScanRepo as any,
+    );
+
+    const allowed = await service.verifyQr('tx-lock-token', 1);
+    expect(allowed).toMatchObject({ valid: true, scanPublicId: 'SCN-9X8Y7Z' });
+    expect(txScanRepo.save).toHaveBeenCalledTimes(1);
+    expect(outerScanRepo.save).not.toHaveBeenCalled();
+
+    // Thrown rejection writes audit on outer repo only AFTER transaction exits
+    txRegRepo.findOne.mockResolvedValueOnce(null);
+    await expect(service.verifyQr('bad-token', 1)).rejects.toThrow('Invalid QR code');
+    expect(outerScanRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ scanResult: 'rejected', failureReason: 'invalid_token' }),
+    );
   });
 });

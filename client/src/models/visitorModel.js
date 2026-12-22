@@ -1,10 +1,22 @@
-const API_BASE_URL = (import.meta.env.VITE_API_URL);
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
+export function resolveMediaUrl(url) {
+  if (!url) return ''
+  const trimmed = String(url).trim()
+  if (!trimmed) return ''
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed
+  if (trimmed.startsWith('/')) {
+    return `${API_BASE_URL}${trimmed}`
+  }
+  return `${API_BASE_URL}/${trimmed}`
+}
 
 export async function request(path, { token, ...options } = {}) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     },
@@ -63,6 +75,10 @@ export const visitorModel = {
     }
 
     return result
+  },
+
+  getMe(token) {
+    return request('/auth/me', { token, cache: 'no-store' })
   },
 
   requestPasswordReset(email) {

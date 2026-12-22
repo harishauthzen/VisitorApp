@@ -9,9 +9,16 @@ import {
   Post,
   Query,
   Req,
+  UploadedFiles,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { AuthGuard } from '@nestjs/passport';
+import {
+  createEventImageMulterOptions,
+  type UploadedEventImageFile,
+} from './event-media.util.js';
 import { CreateEventDto } from './dto/create-event.dto.js';
 import { CreateEventPassDto } from './dto/create-event-pass.dto.js';
 import { CreateRegistrationDto } from './dto/create-registration.dto.js';
@@ -19,15 +26,20 @@ import { CreateEventTimeSlotDto } from './dto/create-event-time-slot.dto.js';
 import { UpdateEventTimeSlotDto } from './dto/update-event-time-slot.dto.js';
 import { EventService } from './event.service.js';
 import { AdminAuthGuard } from '../auth/guards/admin-guards.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { PermissionsGuard } from '../auth/guards/permissions.guard.js';
+import { RequirePermission, Roles } from '../auth/decorators/roles.decorator.js';
 
 @Controller('events')
 export class EventController {
   constructor(private readonly eventService: EventService) { }
 
   @Post()
-  @UseGuards(AdminAuthGuard)
-  createEvent(@Body() dto: CreateEventDto) {
-    return this.eventService.createEvent(dto);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canCreateEvents')
+  createEvent(@Body() dto: CreateEventDto, @Req() req: any) {
+    return this.eventService.createEvent(dto, req.user);
   }
 
   @Get()
@@ -36,288 +48,454 @@ export class EventController {
   }
 
   @Get('admin/all')
-  @UseGuards(AdminAuthGuard)
-  getAdminEvents() {
-    return this.eventService.getEvents({ includeUnpublished: true });
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('gate_staff', 'organizer', 'super_admin')
+  getAdminEvents(@Req() req: any) {
+    return this.eventService.getEvents({ includeUnpublished: true, actor: req.user });
   }
 
   @Get('admin/:id')
-  @UseGuards(AdminAuthGuard)
-  getAdminEventById(@Param('id', ParseIntPipe) id: number) {
-    return this.eventService.getEventById(id, { includeUnpublished: true });
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getAdminEventById(@Param('id') id: string, @Req() req: any) {
+    return this.eventService.getEventById(id, { includeUnpublished: true, actor: req.user });
   }
 
   @Get('dashboard/summary')
-  @UseGuards(AdminAuthGuard)
-  getDashboardSummary() {
-    return this.eventService.getAdminDashboardSummary();
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getDashboardSummary(@Req() req: any) {
+    return this.eventService.getAdminDashboardSummary(req.user);
   }
 
-  @Get("registrations")
-  @UseGuards(AdminAuthGuard)
-  getAllRegistrations() {
-    return this.eventService.getAllRegistrations();
+  @Get('registrations')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getAllRegistrations(@Req() req: any) {
+    return this.eventService.getAllRegistrations(req.user);
   }
 
-  @Get("registrations/deleted")
-  @UseGuards(AdminAuthGuard)
-  getAllDeletedRegistrations() {
-    return this.eventService.getAllDeletedRegistrations();
+  @Get('registrations/deleted')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getAllDeletedRegistrations(@Req() req: any) {
+    return this.eventService.getAllDeletedRegistrations(req.user);
   }
 
   @Post('registrations/verify-qr')
-  @UseGuards(AdminAuthGuard)
-  async verifyQr(@Body('qrToken') qrToken: string, @Req() req: any,) {
-    return this.eventService.verifyQr(qrToken, req.user.id,);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('gate_staff', 'organizer', 'super_admin')
+  @RequirePermission('canScanQr')
+  async verifyQr(
+    @Body()
+    body: {
+      qrToken?: string;
+      code?: string;
+      expectedEventId?: string | number;
+      verificationMethod?: 'camera' | 'manual_token' | 'booking_code';
+      strictScheduleCheck?: boolean;
+      earlyGraceMinutes?: number;
+    },
+    @Req() req: any,
+  ) {
+    const token = body?.qrToken ?? body?.code ?? '';
+    return this.eventService.verifyQr(token, req.user.id, req.user, {
+      expectedEventId: body?.expectedEventId,
+      verificationMethod: body?.verificationMethod,
+      strictScheduleCheck: body?.strictScheduleCheck,
+      earlyGraceMinutes: body?.earlyGraceMinutes,
+    });
   }
 
   @Get('registrations/scan-count')
-  @UseGuards(AdminAuthGuard)
-  async scanCount(@Query('timeZone') timeZone?: string) {
-    return this.eventService.scanCount(timeZone);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('gate_staff', 'organizer', 'super_admin')
+  @RequirePermission('canViewScanHistory')
+  async scanCount(
+    @Query('timeZone') timeZone: string | undefined,
+    @Query('eventId') eventId: string | undefined,
+    @Req() req: any,
+  ) {
+    return this.eventService.scanCount(timeZone, req.user, eventId || undefined);
+  }
+
+  @Get('registrations/check-in-progress')
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('gate_staff', 'organizer', 'super_admin')
+  @RequirePermission('canViewScanHistory')
+  async getCheckInProgress(
+    @Req() req: any,
+    @Query('eventId') eventId?: string,
+    @Query('date') date?: string,
+  ) {
+    return this.eventService.getCheckInProgress(
+      { eventId: eventId || undefined, date: date || undefined },
+      req.user,
+    );
   }
 
   @Get('registrations/scan-history/deleted')
-  @UseGuards(AdminAuthGuard)
-  async getDeletedScanHistory() {
-    return this.eventService.getDeletedScanHistory();
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canViewScanHistory')
+  async getDeletedScanHistory(@Req() req: any) {
+    return this.eventService.getDeletedScanHistory(req.user);
   }
 
   @Get('registrations/scan-history')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('gate_staff', 'organizer', 'super_admin')
+  @RequirePermission('canViewScanHistory')
   async getScanHistory(
+    @Req() req: any,
     @Query('search') search?: string,
     @Query('eventId') eventId?: string,
+    @Query('organizerId') organizerId?: string,
+    @Query('scannedByAdminId') scannedByAdminId?: string,
     @Query('result') result?: string,
+    @Query('method') method?: string,
     @Query('date') date?: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
     @Query('timeZone') timeZone?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortDir') sortDir?: string,
   ) {
-    return this.eventService.getScanHistory({
-      search,
-      eventId: eventId ? Number(eventId) : undefined,
-      result,
-      date,
-      fromDate,
-      toDate,
-      timeZone,
-    });
+    return this.eventService.getScanHistory(
+      {
+        search,
+        eventId: eventId || undefined,
+        organizerId: organizerId || undefined,
+        scannedByAdminId: scannedByAdminId || undefined,
+        result,
+        method,
+        date,
+        fromDate,
+        toDate,
+        timeZone,
+        page: page ? Number(page) : undefined,
+        limit: limit ? Number(limit) : undefined,
+        sortBy,
+        sortDir,
+      },
+      req.user,
+    );
   }
 
   @Delete('registrations/scan-history/:scanId')
-  @UseGuards(AdminAuthGuard)
-  async softDeleteScanHistoryRecord(@Param('scanId', ParseIntPipe) scanId: number) {
-    return this.eventService.softDeleteScanHistoryRecord(scanId);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canDeleteScanHistory')
+  async softDeleteScanHistoryRecord(
+    @Param('scanId') scanId: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.softDeleteScanHistoryRecord(scanId, req.user);
   }
 
   @Patch('registrations/scan-history/:scanId/restore')
-  @UseGuards(AdminAuthGuard)
-  async restoreScanHistoryRecord(@Param('scanId', ParseIntPipe) scanId: number) {
-    return this.eventService.restoreScanHistoryRecord(scanId);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canDeleteScanHistory')
+  async restoreScanHistoryRecord(
+    @Param('scanId') scanId: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.restoreScanHistoryRecord(scanId, req.user);
   }
 
   @Delete('registrations/scan-history/:scanId/permanent')
-  @UseGuards(AdminAuthGuard)
-  async permanentlyDeleteScanHistoryRecord(@Param('scanId', ParseIntPipe) scanId: number) {
-    return this.eventService.permanentlyDeleteScanHistoryRecord(scanId);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canPermanentlyDelete')
+  async permanentlyDeleteScanHistoryRecord(
+    @Param('scanId') scanId: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.permanentlyDeleteScanHistoryRecord(scanId, req.user);
   }
 
   @Get('registrations/:id')
-  @UseGuards(AdminAuthGuard)
-  getRegistrationById(@Param('id', ParseIntPipe) id: number) {
-    return this.eventService.getRegistrationById(id);
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getRegistrationById(@Param('id') id: string, @Req() req: any) {
+    return this.eventService.getRegistrationById(id, req.user);
   }
 
   @Delete('registrations/:id')
-  @UseGuards(AdminAuthGuard)
-  softDeleteRegistration(@Param('id', ParseIntPipe) registrationID: number) {
-    return this.eventService.softDeleteRegistration(registrationID);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canDeleteRecords')
+  softDeleteRegistration(
+    @Param('id') registrationID: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.softDeleteRegistration(registrationID, req.user);
   }
 
   @Patch('registrations/:id/cancel')
   @UseGuards(AuthGuard(['user-jwt', 'admin-jwt']))
   cancelPendingRegistration(
     @Req() req: any,
-    @Param('id', ParseIntPipe) registrationId: number,
+    @Param('id') registrationId: string,
   ) {
     return this.eventService.cancelPendingRegistration(registrationId, req.user.id);
   }
 
   @Patch('registrations/:id/restore')
-  @UseGuards(AdminAuthGuard)
-  restoreRegistration(@Param('id', ParseIntPipe) registrationID: number) {
-    return this.eventService.restoreRegistration(registrationID);
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  restoreRegistration(
+    @Param('id') registrationID: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.restoreRegistration(registrationID, req.user);
   }
 
   @Delete('registrations/:id/permanent')
-  @UseGuards(AdminAuthGuard)
-  permanentlyDeleteRegistration(@Param('id', ParseIntPipe) registrationID: number) {
-    return this.eventService.permanentlyDeleteRegistration(registrationID);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canPermanentlyDelete')
+  permanentlyDeleteRegistration(
+    @Param('id') registrationID: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.permanentlyDeleteRegistration(registrationID, req.user);
   }
 
   @Get('deleted')
-  @UseGuards(AdminAuthGuard)
-  getAllDeletedEvents() {
-    return this.eventService.getAllDeletedEvents();
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getAllDeletedEvents(@Req() req: any) {
+    return this.eventService.getAllDeletedEvents(req.user);
   }
 
   @Get('passes/deleted')
-  @UseGuards(AdminAuthGuard)
-  getDeletedPasses() {
-    return this.eventService.getDeletedPasses();
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getDeletedPasses(@Req() req: any) {
+    return this.eventService.getDeletedPasses(req.user);
   }
 
   @Get(':id')
-  getEventById(@Param('id', ParseIntPipe) id: number) {
+  getEventById(@Param('id') id: string) {
     return this.eventService.getEventById(id, { includeUnpublished: false });
   }
 
   @Get(':id/slots')
   getEventTimeSlots(
-    @Param('id', ParseIntPipe) eventId: number,
+    @Param('id') eventId: string,
     @Query('date') slotDate?: string,
     @Query('passId') passId?: string,
   ) {
     return this.eventService.getEventTimeSlots(
       eventId,
       slotDate,
-      passId === undefined ? undefined : Number(passId),
+      passId === undefined || passId === '' ? undefined : passId,
     );
   }
 
-  @Patch(':id')
-  @UseGuards(AdminAuthGuard)
-  updateEvent(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: Partial<CreateEventDto>,
+  @Patch(':id/reassign')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('super_admin')
+  reassignEventOrganizer(
+    @Param('id') id: string,
+    @Body('organizerId', ParseIntPipe) organizerId: number,
   ) {
-    return this.eventService.updateEvent(id, dto);
+    return this.eventService.reassignEventOrganizer(id, organizerId);
   }
 
-  // @Delete(':id')
-  // @UseGuards(AdminAuthGuard)
-  // deleteEvent(@Param('id', ParseIntPipe) id: number) {
-  //   return this.eventService.deleteEvent(id);
-  // }
+  @Post(':id/images')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  @UseInterceptors(
+    FileFieldsInterceptor(
+      [
+        { name: 'cardImage', maxCount: 1 },
+        { name: 'bannerImage', maxCount: 1 },
+      ],
+      createEventImageMulterOptions(),
+    ),
+  )
+  uploadEventImages(
+    @Param('id') id: string,
+    @UploadedFiles()
+    files: {
+      cardImage?: UploadedEventImageFile[];
+      bannerImage?: UploadedEventImageFile[];
+    },
+    @Req() req: any,
+  ) {
+    return this.eventService.uploadEventImages(id, files, req.user);
+  }
+
+  @Delete(':id/images/:slot')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  removeEventImage(
+    @Param('id') id: string,
+    @Param('slot') slot: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.removeEventImage(id, slot, req.user);
+  }
+
+  @Patch(':id')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  updateEvent(
+    @Param('id') id: string,
+    @Body() dto: Partial<CreateEventDto>,
+    @Req() req: any,
+  ) {
+    return this.eventService.updateEvent(id, dto, req.user);
+  }
+
   @Delete(':id')
-  @UseGuards(AdminAuthGuard)
-  softDeleteEvent(@Param('id', ParseIntPipe) id: number) {
-    return this.eventService.softDeleteEvent(id);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canDeleteRecords')
+  softDeleteEvent(@Param('id') id: string, @Req() req: any) {
+    return this.eventService.softDeleteEvent(id, req.user);
   }
 
   @Delete(':id/permanent')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canPermanentlyDelete')
   permanentlyDeleteEvent(
-    @Param('id', ParseIntPipe) id: number,
+    @Param('id') id: string,
+    @Req() req: any,
   ) {
-    return this.eventService.permanentlyDeleteEvent(id);
+    return this.eventService.permanentlyDeleteEvent(id, req.user);
   }
 
   @Patch(':id/restore')
-  @UseGuards(AdminAuthGuard)
-  restoreEvent(@Param('id', ParseIntPipe) id: number) {
-    return this.eventService.restoreEvent(id);
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  restoreEvent(@Param('id') id: string, @Req() req: any) {
+    return this.eventService.restoreEvent(id, req.user);
   }
 
   @Post(':id/passes')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
   createPass(
-    @Param('id', ParseIntPipe) eventId: number,
+    @Param('id') eventId: string,
     @Body() dto: CreateEventPassDto,
+    @Req() req: any,
   ) {
-    return this.eventService.createPass(eventId, dto);
+    return this.eventService.createPass(eventId, dto, req.user);
   }
 
   @Post(':id/slots')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canUseTimeSlots')
   createEventTimeSlot(
-    @Param('id', ParseIntPipe) eventId: number,
+    @Param('id') eventId: string,
     @Body() dto: CreateEventTimeSlotDto,
+    @Req() req: any,
   ) {
-    return this.eventService.createEventTimeSlot(eventId, dto);
+    return this.eventService.createEventTimeSlot(eventId, dto, req.user);
   }
 
   @Patch(':id/slots/:slotId')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canUseTimeSlots')
   updateEventTimeSlot(
-    @Param('id', ParseIntPipe) eventId: number,
+    @Param('id') eventId: string,
     @Param('slotId', ParseIntPipe) slotId: number,
     @Body() dto: UpdateEventTimeSlotDto,
+    @Req() req: any,
   ) {
-    return this.eventService.updateEventTimeSlot(eventId, slotId, dto);
+    return this.eventService.updateEventTimeSlot(eventId, slotId, dto, req.user);
   }
 
   @Delete(':id/slots/:slotId')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canUseTimeSlots')
   deleteEventTimeSlot(
-    @Param('id', ParseIntPipe) eventId: number,
+    @Param('id') eventId: string,
     @Param('slotId', ParseIntPipe) slotId: number,
+    @Req() req: any,
   ) {
-    return this.eventService.deleteEventTimeSlot(eventId, slotId);
+    return this.eventService.deleteEventTimeSlot(eventId, slotId, req.user);
   }
 
   @Get(':id/passes')
-  getPasses(@Param('id', ParseIntPipe) eventId: number) {
+  getPasses(@Param('id') eventId: string) {
     return this.eventService.getPasses(eventId);
   }
 
   @Patch(':id/passes/:passId')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
   updatePass(
-    @Param('id', ParseIntPipe) eventId: number,
-    @Param('passId', ParseIntPipe) passId: number,
+    @Param('id') eventId: string,
+    @Param('passId') passId: string,
     @Body() dto: Partial<CreateEventPassDto>,
+    @Req() req: any,
   ) {
-    return this.eventService.updatePass(eventId, passId, dto);
+    return this.eventService.updatePass(eventId, passId, dto, req.user);
   }
 
-  // @Delete(':id/passes/:passId')
-  // @UseGuards(AdminAuthGuard)
-  // deletePass(
-  //   @Param('id', ParseIntPipe) eventId: number,
-  //   @Param('passId', ParseIntPipe) passId: number,
-  // ) {
-  //   return this.eventService.deletePass(eventId, passId);
-  // }
   @Delete(':id/passes/:passId')
-  @UseGuards(AdminAuthGuard)
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canDeleteRecords')
   softDeletePass(
-    @Param('passId', ParseIntPipe) passId: number,
+    @Param('passId') passId: string,
+    @Req() req: any,
   ) {
-    return this.eventService.softDeletePass(passId);
+    return this.eventService.softDeletePass(passId, req.user);
   }
 
   @Patch(':id/passes/:passId/restore')
-  @UseGuards(AdminAuthGuard)
-  restorePass(@Param('passId', ParseIntPipe) passId: number) {
-    return this.eventService.restorePass(passId);
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  restorePass(@Param('passId') passId: string, @Req() req: any) {
+    return this.eventService.restorePass(passId, req.user);
   }
 
   @Delete(':id/passes/:passId/permanent')
-  @UseGuards(AdminAuthGuard)
-  permanentlyDeletePass(@Param('passId', ParseIntPipe) passId: number) {
-    return this.eventService.permanentlyDeletePass(passId);
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canPermanentlyDelete')
+  permanentlyDeletePass(
+    @Param('passId') passId: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.permanentlyDeletePass(passId, req.user);
   }
 
   @Post(':id/register')
   @UseGuards(AuthGuard(['user-jwt', 'admin-jwt']))
   createRegistration(
     @Req() req: any,
-    @Param('id', ParseIntPipe) eventId: number,
+    @Param('id') eventId: string,
     @Body() dto: CreateRegistrationDto,
   ) {
-    return this.eventService.createRegistration({
-      ...dto,
-      eventId,
-    }, req.user.id);
+    return this.eventService.createRegistration(
+      {
+        ...dto,
+        eventId,
+      },
+      req.user.id,
+    );
   }
 
   @Get(':id/registrations')
-  @UseGuards(AdminAuthGuard)
-  getRegistrations(@Param('id', ParseIntPipe) eventId: number) {
-    return this.eventService.findRegistrationsByEvent(eventId);
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer', 'super_admin')
+  getRegistrations(
+    @Param('id') eventId: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.findRegistrationsByEvent(eventId, req.user);
   }
-
-  
 }

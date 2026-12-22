@@ -1,16 +1,73 @@
+import { useLayoutEffect, useRef } from 'react'
 import VisitorPortal from './views/VisitorPortal.jsx'
 import AdminPanel from './views/AdminPanel.jsx'
 import { useVisitorController } from './controllers/useVisitorController.js'
+import { isStaffRole } from './utils/rbac.js'
+import {
+  EVENT_ID_PATTERN,
+  EVENT_ID_REGEX,
+  REGISTRATION_ID_PATTERN,
+  REGISTRATION_ID_REGEX,
+} from './utils/publicId.js'
 import { Navigate, useLocation } from 'react-router-dom'
 import './App.css'
 import './views/VisitorPortal.css'
 import './views/AdminPanel.css'
 import './views/AdminQrScanner.css'
 
+function scrollWindowToTopInstant() {
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+  document.documentElement.scrollTop = 0
+  document.body.scrollTop = 0
+}
+
 function App() {
   const visitor = useVisitorController()
   const location = useLocation()
   const params = new URLSearchParams(location.search)
+  const previousRouteRef = useRef({ pathname: location.pathname, hash: location.hash })
+
+  useLayoutEffect(() => {
+    const prev = previousRouteRef.current
+    const pathnameChanged = prev.pathname !== location.pathname
+    const hashChanged = prev.hash !== location.hash
+    previousRouteRef.current = { pathname: location.pathname, hash: location.hash }
+
+    if (location.state?.preserveScroll) return undefined
+    if (!pathnameChanged && !hashChanged) return undefined
+
+    if (location.hash) {
+      const targetId = decodeURIComponent(location.hash.slice(1))
+      const immediateTarget = targetId ? document.getElementById(targetId) : null
+      if (immediateTarget) {
+        immediateTarget.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        return undefined
+      }
+
+      let rafId = 0
+      let attempts = 0
+      const scrollWhenReady = () => {
+        const target = targetId ? document.getElementById(targetId) : null
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          return
+        }
+        attempts += 1
+        if (attempts < 10) {
+          rafId = window.requestAnimationFrame(scrollWhenReady)
+        } else {
+          scrollWindowToTopInstant()
+        }
+      }
+      rafId = window.requestAnimationFrame(scrollWhenReady)
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId)
+      }
+    }
+
+    scrollWindowToTopInstant()
+    return undefined
+  }, [location.pathname, location.hash, location.state])
 
   if (location.pathname === '/' && params.has('page')) {
     const page = params.get('page')
@@ -19,18 +76,18 @@ function App() {
     const registrationId = params.get('registrationId')
     const visitorMode = params.get('mode') === 'admin' ? '?mode=admin' : ''
 
-    if (page === 'event' && /^\d+$/.test(eventId || '')) {
+    if (page === 'event' && EVENT_ID_REGEX.test(eventId || '')) {
       return <Navigate replace to={`/events/${eventId}${visitorMode}`} />
     }
-    if (page === 'registration-details' && /^\d+$/.test(registrationId || '')) {
+    if (page === 'registration-details' && REGISTRATION_ID_REGEX.test(registrationId || '')) {
       return <Navigate replace to={`/registrations/${registrationId}${visitorMode}`} />
     }
     if (page === 'admin') {
-      const validSection = ['events', 'registrations', 'trash', 'scanner', 'scan-history'].includes(section)
+      const validSection = ['events', 'registrations', 'trash', 'scanner', 'scan-history', 'gate-staff', 'platform', 'organizers', 'users'].includes(section)
       const destination = registrationId
-        && /^\d+$/.test(registrationId)
+        && REGISTRATION_ID_REGEX.test(registrationId)
         ? `/admin/registrations/${registrationId}`
-        : eventId && /^\d+$/.test(eventId) && section === 'registrations'
+        : eventId && EVENT_ID_REGEX.test(eventId) && section === 'registrations'
           ? `/admin/events/${eventId}/registrations`
           : validSection
             ? `/admin/${section}`
@@ -42,16 +99,21 @@ function App() {
     }
   }
 
+  const eventRouteRegex = new RegExp(`^/events/${EVENT_ID_PATTERN}$`, 'i')
+  const registrationRouteRegex = new RegExp(`^/registrations/${REGISTRATION_ID_PATTERN}$`, 'i')
+  const adminRegistrationRouteRegex = new RegExp(`^/admin/registrations/${REGISTRATION_ID_PATTERN}$`, 'i')
+  const adminEventSubRouteRegex = new RegExp(`^/admin/events/${EVENT_ID_PATTERN}/(registrations|manage)$`, 'i')
+
   if (!['/', '/my-events', '/profile'].includes(location.pathname) &&
-      !/^\/events\/\d+$/.test(location.pathname) &&
-      !/^\/registrations\/\d+$/.test(location.pathname) &&
-      !['/admin', '/admin/events', '/admin/events/new', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history'].includes(location.pathname) &&
-      !/^\/admin\/registrations\/\d+$/.test(location.pathname) &&
-      !/^\/admin\/events\/\d+\/(registrations|manage)$/.test(location.pathname)) {
+      !eventRouteRegex.test(location.pathname) &&
+      !registrationRouteRegex.test(location.pathname) &&
+      !['/admin', '/admin/events', '/admin/events/new', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history', '/admin/gate-staff', '/admin/platform', '/admin/organizers', '/admin/users'].includes(location.pathname) &&
+      !adminRegistrationRouteRegex.test(location.pathname) &&
+      !adminEventSubRouteRegex.test(location.pathname)) {
     return <Navigate replace to="/" />
   }
 
-  if (location.pathname.startsWith('/admin') && visitor.role === 'admin' && visitor.token) {
+  if (location.pathname.startsWith('/admin') && isStaffRole(visitor.role) && visitor.token) {
     return <AdminPanel visitor={visitor} />
   }
   return <VisitorPortal visitor={visitor} />

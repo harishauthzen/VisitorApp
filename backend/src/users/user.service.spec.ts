@@ -5,6 +5,7 @@ describe('UsersService', () => {
   it('updates profile details without returning the password hash', async () => {
     const user = {
       id: 4,
+      publicId: 'USR-4K8M2P',
       email: 'user@example.com',
       phone: '+1234567890',
       password: 'stored-hash',
@@ -30,6 +31,7 @@ describe('UsersService', () => {
 
     expect(result).toEqual({
       id: 4,
+      publicId: 'USR-4K8M2P',
       email: 'user@example.com',
       phone: '+1234567890',
       firstName: 'Ada',
@@ -92,6 +94,42 @@ describe('UsersService', () => {
       id: 12,
       status: 'pending',
       qrToken: undefined,
+    });
+  });
+
+  it('resolves visitor registration details by REG publicId', async () => {
+    const registrationRepository = {
+      findOne: vi.fn().mockImplementation(async ({ where }: any) => {
+        if (where?.publicId === 'REG-8W3Q5K') {
+          return {
+            id: 15,
+            publicId: 'REG-8W3Q5K',
+            eventId: 3,
+            passId: 7,
+            userId: 4,
+            attendeeName: 'Ada Lovelace',
+            email: 'user@example.com',
+            phone: '9876543210',
+            amount: 500,
+            selectedDate: '2099-09-12',
+            status: 'confirmed',
+            quantity: 1,
+            qrToken: 'signed-qr-token',
+            createdAt: new Date('2099-09-01T10:00:00.000Z'),
+            event: { id: 3, publicId: 'EVT-9T2N6B', name: 'Makers Market', location: 'Bengaluru' },
+            pass: { id: 7, publicId: 'PAS-6H3P9M', name: 'VIP', price: 500 },
+          };
+        }
+        return null;
+      }),
+    };
+    const service = new UsersService({} as any, registrationRepository as any);
+
+    await expect(service.getRegisteredEventDetails(4, 'reg-8w3q5k')).resolves.toMatchObject({
+      id: 15,
+      publicId: 'REG-8W3Q5K',
+      event: { id: 3, publicId: 'EVT-9T2N6B', name: 'Makers Market' },
+      pass: { id: 7, publicId: 'PAS-6H3P9M', name: 'VIP' },
     });
   });
 });

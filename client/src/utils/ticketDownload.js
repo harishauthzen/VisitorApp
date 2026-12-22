@@ -186,6 +186,8 @@ export async function downloadEventTicket({ registration, qrSvgElement }) {
   const passName = registration.pass?.name || registration.passNameSnapshot || 'Event Pass'
   const attendeeName = registration.attendeeName || 'Visitor'
   const phone = registration.phone || 'Not provided'
+  const bookingRef = registration.publicId || `Reg #${registration.id}`
+  const manualToken = String(registration.qrToken || '').trim()
   const visitDate = formatDateOnly(registration.selectedDate)
   const visitTime = registration.slotStartTime
     ? `${String(registration.slotStartTime).slice(0, 5)}–${String(registration.slotEndTime || '').slice(0, 5)}`
@@ -248,7 +250,14 @@ export async function downloadEventTicket({ registration, qrSvgElement }) {
   const gridTotalH = measuredRows.reduce((sum, row) => sum + row.height, 0) + rowGap * Math.max(0, measuredRows.length - 1)
   const detailsSectionH = 22 + gridTotalH + 22
   const dividerH = 34
-  const qrSectionH = 94 + qrBoxSize
+
+  const tokenBoxW = contentW
+  const tokenBoxPadX = 20
+  mctx.font = '700 17px "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace'
+  const tokenLines = wrapLines(mctx, manualToken, tokenBoxW - tokenBoxPadX * 2, 2)
+  const tokenLineH = 24
+  const tokenBoxH = 16 + 18 + tokenLines.length * tokenLineH + 24
+  const qrSectionH = 34 + 20 + qrBoxSize + 28 + 20 + tokenBoxH + 28
 
   const cardH = headerH + eventSectionH + detailsSectionH + dividerH + qrSectionH
   const totalHeight = cardH + outerPad * 2
@@ -331,7 +340,7 @@ export async function downloadEventTicket({ registration, qrSvgElement }) {
   ctx.textBaseline = 'alphabetic'
   ctx.font = '600 13px "DM Sans", sans-serif'
   ctx.fillStyle = '#c5d7ce'
-  ctx.fillText(`Reg #${registration.id}`, cardX + cardW - innerPad, cardY + 76)
+  ctx.fillText(bookingRef, cardX + cardW - innerPad, cardY + 76)
 
   // Event + Pass band
   let cursorY = cardY + headerH + eventTopPad
@@ -464,14 +473,46 @@ export async function downloadEventTicket({ registration, qrSvgElement }) {
   qrCursorY += qrBoxSize + 28
   ctx.font = '700 15px "Manrope", "DM Sans", sans-serif'
   ctx.fillStyle = '#476157'
-  ctx.fillText(`Registration #${registration.id}`, width / 2, qrCursorY)
+  ctx.fillText(`Booking ID: ${bookingRef}`, width / 2, qrCursorY)
+
+  // Manual verification token box
+  qrCursorY += 20
+  const tokenBoxX = cardX + innerPad
+  drawRoundedRect(ctx, tokenBoxX, qrCursorY, tokenBoxW, tokenBoxH, 12)
+  ctx.fillStyle = '#f3f7f4'
+  ctx.fill()
+  ctx.strokeStyle = '#d3e0d8'
+  ctx.lineWidth = 1.5
+  ctx.stroke()
+
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'alphabetic'
+  ctx.font = '700 11px "DM Sans", sans-serif'
+  ctx.fillStyle = '#5c7268'
+  ctx.fillText('MANUAL VERIFICATION CODE', width / 2, qrCursorY + 24)
+
+  ctx.font = '700 17px "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace'
+  ctx.fillStyle = '#173c36'
+  let tokenTextY = qrCursorY + 48
+  for (const line of tokenLines) {
+    ctx.fillText(line, width / 2, tokenTextY)
+    tokenTextY += tokenLineH
+  }
+
+  ctx.font = '500 12px "DM Sans", sans-serif'
+  ctx.fillStyle = '#6c7e76'
+  ctx.fillText(
+    'Provide this code at check-in if the QR cannot be scanned',
+    width / 2,
+    qrCursorY + tokenBoxH - 12,
+  )
 
   // Trigger download
   const pngBlob = await canvasToBlob(canvas)
   const downloadUrl = URL.createObjectURL(pngBlob)
   const link = document.createElement('a')
   link.href = downloadUrl
-  link.download = `gather-ticket-${slugifyFilePart(eventName)}-${registration.id}.png`
+  link.download = `gather-ticket-${slugifyFilePart(eventName)}-${registration.publicId || registration.id}.png`
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)

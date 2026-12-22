@@ -5,6 +5,8 @@ import {
 
 import { JwtService } from '@nestjs/jwt';
 
+import { normalizeUserRole } from '../auth/rbac.js';
+
 @Injectable()
 export class AdminJwtService {
 
@@ -13,12 +15,13 @@ export class AdminJwtService {
     ) {}
 
     async generateToken(admin: any) {
+        const resolvedRole = normalizeUserRole(admin?.role) ?? 'organizer';
 
         const payload = {
             id: admin.id,
             email: admin.email,
             type: 'ADMIN',
-            role: admin.role || 'admin',
+            role: resolvedRole,
         };
 
         return await this.jwtService.signAsync(

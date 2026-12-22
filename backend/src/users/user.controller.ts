@@ -26,7 +26,7 @@ export class UsersController {
   }
 
   @Get("registered-events/:id")
-  getRegistrationById(@Req() req: any, @Param('id') id: number) {
+  getRegistrationById(@Req() req: any, @Param('id') id: string) {
     return this.usersService.getRegisteredEventDetails(req.user.id, id);
   }
 

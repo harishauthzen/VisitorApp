@@ -1,10 +1,12 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, IsNull, LessThanOrEqual, Not, Repository } from 'typeorm';
@@ -16,16 +18,41 @@ import { EventEntity } from './event.entity.js';
 import { EventPass } from './event-pass.entity.js';
 import { EventRegistration } from './event-registration.entity.js';
 import { EventTimeSlot } from './event-time-slot.entity.js';
-import { QrScanHistory } from './qr-scan-history.entity.js';
+import {
+  QrScanHistory,
+  type QrScanResult,
+  type QrVerificationMethod,
+} from './qr-scan-history.entity.js';
+import { User } from '../users/user.entity.js';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { getFinalUnitPrice, getPriceIncreasePercent } from './pricing-policy.js';
+import {
+  deleteStoredEventImage,
+  uploadEventImageToCloudinary,
+  type UploadedEventImageFile,
+} from './event-media.util.js';
 import {
   normalizeBookingMode,
   resolveEventState,
   VALID_BOOKING_MODES,
   type BookingMode,
 } from './event-state.js';
+import {
+  isGateStaffRole,
+  isStaffRole,
+  normalizeAssignedEventIds,
+  normalizeOrganizerPermissions,
+  normalizeUserRole,
+  type ActorContext,
+} from '../auth/rbac.js';
+import {
+  generatePublicId,
+  isPublicId,
+  parseEntityIdentifier,
+  PUBLIC_ID_PREFIXES,
+  type PublicIdPrefix,
+} from '../common/public-id.util.js';
 
 @Injectable()
 export class EventService implements OnModuleInit, OnModuleDestroy {
@@ -42,8 +69,12 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     private readonly eventRepository: Repository<EventEntity>,
     @InjectRepository(EventTimeSlot)
     private readonly timeSlotRepository: Repository<EventTimeSlot>,
+    @Optional()
     @InjectRepository(QrScanHistory)
     private readonly qrScanHistoryRepository?: Repository<QrScanHistory>,
+    @Optional()
+    @InjectRepository(User)
+    private readonly userRepository?: Repository<User>,
   ) { }
 
   onModuleInit(): void {
@@ -53,9 +84,154 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       });
     }, 30_000);
     this.holdExpiryTimer.unref();
+    void this.backfillMissingPublicIds().catch((error: unknown) => {
+      this.logger.error('Unable to backfill missing public IDs', error);
+    });
     void this.expirePendingRegistrations().catch((error: unknown) => {
       this.logger.error('Unable to expire pending registrations', error);
     });
+  }
+
+  private async backfillMissingPublicIds(): Promise<void> {
+    if (!this.dataSource || typeof this.dataSource.query !== 'function') {
+      return;
+    }
+
+    const targets: Array<{ table: string; prefix: PublicIdPrefix }> = [
+      { table: 'user', prefix: PUBLIC_ID_PREFIXES.user },
+      { table: 'events', prefix: PUBLIC_ID_PREFIXES.event },
+      { table: 'event_passes', prefix: PUBLIC_ID_PREFIXES.pass },
+      { table: 'event_registrations', prefix: PUBLIC_ID_PREFIXES.registration },
+      { table: 'qr_scan_history', prefix: PUBLIC_ID_PREFIXES.scan },
+    ];
+
+    for (const target of targets) {
+      const existsRows = await this.dataSource.query(
+        `SELECT to_regclass($1) AS regclass`,
+        [`public."${target.table}"`],
+      );
+      if (!Array.isArray(existsRows) || !existsRows[0]?.regclass) {
+        continue;
+      }
+
+      const missingRows = await this.dataSource.query(
+        `SELECT id FROM "${target.table}" WHERE public_id IS NULL ORDER BY id ASC`,
+      );
+      if (!Array.isArray(missingRows) || missingRows.length === 0) {
+        continue;
+      }
+
+      const existingRows = await this.dataSource.query(
+        `SELECT public_id FROM "${target.table}" WHERE public_id IS NOT NULL`,
+      );
+      const used = new Set<string>(
+        Array.isArray(existingRows)
+          ? existingRows.map((row: { public_id: string }) => row.public_id)
+          : [],
+      );
+
+      for (const row of missingRows as Array<{ id: number }>) {
+        let candidate = generatePublicId(target.prefix);
+        while (used.has(candidate)) {
+          candidate = generatePublicId(target.prefix);
+        }
+        used.add(candidate);
+        await this.dataSource.query(
+          `UPDATE "${target.table}" SET public_id = $1 WHERE id = $2 AND public_id IS NULL`,
+          [candidate, row.id],
+        );
+      }
+    }
+
+    const scanTableExists = await this.dataSource.query(
+      `SELECT to_regclass('public."qr_scan_history"') AS regclass`,
+    );
+    if (Array.isArray(scanTableExists) && scanTableExists[0]?.regclass) {
+      await this.dataSource.query(
+        `UPDATE "qr_scan_history" s
+         SET registration_public_id_snapshot = r.public_id
+         FROM "event_registrations" r
+         WHERE s.registration_id = r.id
+           AND s.registration_public_id_snapshot IS NULL
+           AND r.public_id IS NOT NULL`,
+      );
+    }
+  }
+
+  private buildEventWhere(
+    idOrPublicId: number | string,
+  ): { id: number } | { publicId: string } {
+    const parsed = parseEntityIdentifier(idOrPublicId, PUBLIC_ID_PREFIXES.event);
+    return parsed.id !== undefined ? { id: parsed.id } : { publicId: parsed.publicId! };
+  }
+
+  private buildRegistrationWhere(
+    idOrPublicId: number | string,
+  ): { id: number } | { publicId: string } {
+    const parsed = parseEntityIdentifier(idOrPublicId, PUBLIC_ID_PREFIXES.registration);
+    return parsed.id !== undefined ? { id: parsed.id } : { publicId: parsed.publicId! };
+  }
+
+  private async resolveEventId(
+    idOrPublicId: number | string,
+    withDeleted = false,
+  ): Promise<number> {
+    const parsed = parseEntityIdentifier(idOrPublicId, PUBLIC_ID_PREFIXES.event);
+    if (parsed.id !== undefined) return parsed.id;
+    if (!this.eventRepository) {
+      throw new Error('Event repository is not configured');
+    }
+    const event = await this.eventRepository.findOne({
+      where: { publicId: parsed.publicId! },
+      ...(withDeleted ? { withDeleted: true } : {}),
+    });
+    if (!event) throw new NotFoundException('Event not found');
+    return event.id;
+  }
+
+  private async resolvePassId(
+    idOrPublicId: number | string,
+    withDeleted = false,
+  ): Promise<number> {
+    const parsed = parseEntityIdentifier(idOrPublicId, PUBLIC_ID_PREFIXES.pass);
+    if (parsed.id !== undefined) return parsed.id;
+    const pass = await this.passRepository.findOne({
+      where: { publicId: parsed.publicId! },
+      ...(withDeleted ? { withDeleted: true } : {}),
+    });
+    if (!pass) throw new NotFoundException('Pass not found');
+    return pass.id;
+  }
+
+  private async resolveRegistrationId(
+    idOrPublicId: number | string,
+    withDeleted = false,
+  ): Promise<number> {
+    const parsed = parseEntityIdentifier(idOrPublicId, PUBLIC_ID_PREFIXES.registration);
+    if (parsed.id !== undefined) return parsed.id;
+    const registration = await this.registrationRepository.findOne({
+      where: { publicId: parsed.publicId! },
+      ...(withDeleted ? { withDeleted: true } : {}),
+    });
+    if (!registration) throw new NotFoundException('Registration not found');
+    return registration.id;
+  }
+
+  private async resolveScanId(
+    idOrPublicId: number | string,
+    withDeleted = false,
+  ): Promise<number> {
+    const parsed = parseEntityIdentifier(idOrPublicId, PUBLIC_ID_PREFIXES.scan);
+    if (parsed.id !== undefined) return parsed.id;
+    if (!this.qrScanHistoryRepository) {
+      throw new Error('QR scan history repository is not configured');
+    }
+    const record = await this.qrScanHistoryRepository.findOne({
+      where: { publicId: parsed.publicId! },
+      ...(withDeleted ? { withDeleted: true } : {}),
+    });
+    if (!record) throw new NotFoundException('Scan history record not found');
+    return record.id;
   }
 
   onModuleDestroy(): void {
@@ -106,10 +282,180 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private isOrganizerScope(actor?: ActorContext): boolean {
+    return Boolean(actor && normalizeUserRole(actor.role) === 'organizer');
+  }
+
+  private isGateStaffScope(actor?: ActorContext): boolean {
+    return Boolean(actor && isGateStaffRole(actor.role));
+  }
+
+  private async getScopedEventIds(actor?: ActorContext): Promise<number[] | null> {
+    if (!actor) return null;
+    const role = normalizeUserRole(actor.role);
+    if (role === 'organizer') {
+      return this.getOwnedEventIds(actor);
+    }
+    if (role === 'gate_staff') {
+      const assignedIds = normalizeAssignedEventIds(actor.permissions?.assignedEventIds);
+      if (assignedIds && assignedIds.length > 0) {
+        return assignedIds;
+      }
+      if (actor.managedByAdminId && this.eventRepository) {
+        if (this.userRepository) {
+          const manager = await this.userRepository.findOne({
+            where: { id: actor.managedByAdminId },
+          });
+          if (manager && normalizeUserRole(manager.role) === 'super_admin') {
+            return null;
+          }
+        }
+        const owned = await this.eventRepository.find({
+          withDeleted: true,
+          where: { organizerId: actor.managedByAdminId },
+        });
+        return owned.map((event) => event.id);
+      }
+      return [];
+    }
+    return null;
+  }
+
+  private maskInputToken(raw: string): string {
+    const cleaned = String(raw || '').trim();
+    if (!cleaned) return '';
+    if (cleaned.length <= 12) return cleaned;
+    return `${cleaned.slice(0, 8)}…${cleaned.slice(-4)}`;
+  }
+
+  private formatStaffDisplayName(user?: User | null): string | null {
+    if (!user) return null;
+    const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ').trim();
+    return fullName || user.email || null;
+  }
+
+  private assertEventOwnership(
+    event: { organizerId?: number | null } | null | undefined,
+    actor?: ActorContext,
+  ): void {
+    if (!this.isOrganizerScope(actor)) return;
+    if (!event || Number(event.organizerId) !== Number(actor!.id)) {
+      throw new ForbiddenException('You do not have access to this event');
+    }
+  }
+
+  private assertOrganizerEventFeatures(
+    options: {
+      isPublished?: boolean;
+      timeSlotsEnabled?: boolean;
+      dynamicPricingEnabled?: boolean;
+    },
+    actor?: ActorContext,
+  ): void {
+    if (!this.isOrganizerScope(actor)) return;
+    const permissions = normalizeOrganizerPermissions(actor!.permissions);
+    if (options.isPublished === true && !permissions.canPublishEvents) {
+      throw new ForbiddenException(
+        'Your organizer account is not permitted to publish events. Save as a draft or contact the platform administrator.',
+      );
+    }
+    if (options.timeSlotsEnabled === true && !permissions.canUseTimeSlots) {
+      throw new ForbiddenException(
+        'Your organizer account is not permitted to use time-slot booking.',
+      );
+    }
+    if (options.dynamicPricingEnabled === true && !permissions.canUseDynamicPricing) {
+      throw new ForbiddenException(
+        'Your organizer account is not permitted to use dynamic pricing.',
+      );
+    }
+  }
+
+  private async assertMaxActiveEventsQuota(
+    actor?: ActorContext,
+    excludeEventId?: number,
+  ): Promise<void> {
+    if (!this.isOrganizerScope(actor) || !this.eventRepository) return;
+    const permissions = normalizeOrganizerPermissions(actor!.permissions);
+    if (permissions.maxActiveEvents === null) return;
+
+    const now = new Date();
+    const ownedEvents = await this.eventRepository.find({
+      where: { organizerId: actor!.id },
+    });
+    const activeCount = ownedEvents.filter((item) => {
+      if (excludeEventId !== undefined && item.id === excludeEventId) return false;
+      const end = new Date(item.endDate);
+      return !Number.isNaN(end.getTime()) && end > now;
+    }).length;
+
+    if (activeCount >= permissions.maxActiveEvents) {
+      throw new ForbiddenException(
+        `You have reached your active event limit (${permissions.maxActiveEvents}). Contact the platform administrator to increase your quota.`,
+      );
+    }
+  }
+
+  private async getOwnedEventIds(actor: ActorContext): Promise<number[]> {
+    if (!this.eventRepository) return [];
+    const owned = await this.eventRepository.find({
+      withDeleted: true,
+      where: { organizerId: actor.id },
+    });
+    return owned.map((event) => event.id);
+  }
+
+  private async resolveAssignableOrganizerId(
+    requestedOrganizerId: number | undefined,
+    actor?: ActorContext,
+  ): Promise<number | null> {
+    if (this.isOrganizerScope(actor)) {
+      return actor!.id;
+    }
+    if (requestedOrganizerId !== undefined && requestedOrganizerId !== null) {
+      if (!this.userRepository) {
+        return requestedOrganizerId;
+      }
+      const target = await this.userRepository.findOne({
+        where: { id: requestedOrganizerId },
+      });
+      if (!target) {
+        throw new NotFoundException('Assigned organizer account not found');
+      }
+      if (target.isActive === false) {
+        throw new BadRequestException('Cannot assign an event to a suspended account');
+      }
+      if (!isStaffRole(target.role)) {
+        throw new BadRequestException(
+          'Events can only be assigned to an organizer or super admin account',
+        );
+      }
+      return target.id;
+    }
+    return actor?.id ?? null;
+  }
+
+  private serializeOrganizerSummary(organizer?: User | null) {
+    if (!organizer) return null;
+    const fullName = [organizer.firstName, organizer.lastName].filter(Boolean).join(' ').trim();
+    return {
+      id: organizer.id,
+      publicId: organizer.publicId ?? null,
+      email: organizer.email ?? null,
+      phone: organizer.phone ?? null,
+      firstName: organizer.firstName ?? null,
+      lastName: organizer.lastName ?? null,
+      name: fullName || organizer.email,
+      company: organizer.company ?? null,
+      city: organizer.city ?? null,
+    };
+  }
+
   private serializeEventSummary(event: EventEntity, now: Date = new Date()) {
     const state = resolveEventState(event, now);
     return {
       id: event.id,
+      publicId: event.publicId ?? null,
       name: event.name,
       description: event.description,
       location: event.location,
@@ -128,10 +474,14 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       isSoldOut: state.isSoldOut,
       timeSlotsEnabled: event.timeSlotsEnabled,
       dynamicPricingEnabled: event.dynamicPricingEnabled,
+      cardImageUrl: event.cardImageUrl ?? null,
+      bannerImageUrl: event.bannerImageUrl ?? null,
+      organizerId: event.organizerId ?? null,
+      organizer: this.serializeOrganizerSummary(event.organizer),
     };
   }
 
-  async createEvent(dto: CreateEventDto) {
+  async createEvent(dto: CreateEventDto, actor?: ActorContext) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
@@ -156,7 +506,21 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     const bookingEndDate =
       this.parseOptionalTimestamp(dto.bookingEndDate, 'Booking close time') ?? null;
     const bookingMode = dto.bookingMode ?? 'auto';
-    const isPublished = dto.isPublished ?? true;
+    const organizerPermissions = this.isOrganizerScope(actor)
+      ? normalizeOrganizerPermissions(actor!.permissions)
+      : null;
+    const isPublished =
+      dto.isPublished ?? (organizerPermissions ? organizerPermissions.canPublishEvents : true);
+
+    this.assertOrganizerEventFeatures(
+      {
+        isPublished,
+        timeSlotsEnabled: dto.timeSlotsEnabled,
+        dynamicPricingEnabled: dto.dynamicPricingEnabled,
+      },
+      actor,
+    );
+    await this.assertMaxActiveEventsQuota(actor);
 
     this.validateBookingControls({
       endDate: end,
@@ -165,9 +529,11 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       bookingMode,
     });
 
+    const organizerId = await this.resolveAssignableOrganizerId(dto.organizerId, actor);
     const timeZone = this.validateTimeZone(dto.timeZone ?? 'UTC');
     const event = this.eventRepository.create({
       ...dto,
+      organizerId,
       bookingStartDate,
       bookingEndDate,
       bookingMode: normalizeBookingMode(bookingMode),
@@ -183,30 +549,54 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async getEvents(options: { includeUnpublished?: boolean } = {}) {
+  async getEvents(
+    options: { includeUnpublished?: boolean; actor?: ActorContext } = {},
+  ) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
 
     await this.deactivateExpiredEvents();
+    const relations = { passes: true, timeSlots: true, organizer: true } as any;
+    const scopedIds = options.includeUnpublished
+      ? await this.getScopedEventIds(options.actor)
+      : null;
+    if (scopedIds && scopedIds.length === 0) {
+      return [];
+    }
+    const where =
+      options.includeUnpublished && this.isOrganizerScope(options.actor)
+        ? { organizerId: options.actor!.id }
+        : options.includeUnpublished && scopedIds
+          ? { id: In(scopedIds) }
+          : undefined;
     const allEvents = await this.eventRepository.find({
-      relations: { passes: true, timeSlots: true } as any,
+      ...(where ? { where } : {}),
+      relations,
     });
 
     const now = new Date();
+    const scopedIdSet = scopedIds ? new Set(scopedIds) : null;
     const visibleEvents = options.includeUnpublished
-      ? allEvents
+      ? allEvents.filter(
+        (event) =>
+          (!this.isOrganizerScope(options.actor)
+            || Number(event.organizerId) === Number(options.actor!.id))
+          && (!scopedIdSet || scopedIdSet.has(event.id)),
+      )
       : allEvents.filter((event) => event.isPublished !== false);
 
     return visibleEvents.map((event) => this.serializeEventSummary(event, now));
   }
 
-  async getAllDeletedEvents() {
+  async getAllDeletedEvents(actor?: ActorContext) {
+    const where: any = {
+      deletedAt: Not(IsNull()),
+      ...(this.isOrganizerScope(actor) ? { organizerId: actor!.id } : {}),
+    };
     const allDeletedEvents = await this.eventRepository.find({
       withDeleted: true,
-      where: {
-        deletedAt: Not(IsNull()),
-      },
+      where,
       relations: {
         passes: true,
       },
@@ -215,32 +605,49 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    return allDeletedEvents.map((event) => ({
-      id: event.id,
-      name: event.name,
-      description: event.description,
-      location: event.location,
-      startDate: event.startDate,
-      endDate: event.endDate,
-      isActive: event.isActive,
-      deletedAt: event.deletedAt,
-    }));
+    return allDeletedEvents
+      .filter(
+        (event) =>
+          !this.isOrganizerScope(actor)
+          || Number(event.organizerId) === Number(actor!.id),
+      )
+      .map((event) => ({
+        id: event.id,
+        publicId: event.publicId ?? null,
+        name: event.name,
+        description: event.description,
+        location: event.location,
+        startDate: event.startDate,
+        endDate: event.endDate,
+        isActive: event.isActive,
+        organizerId: event.organizerId ?? null,
+        deletedAt: event.deletedAt,
+      }));
   }
 
-  async getEventById(id: number, options: { includeUnpublished?: boolean } = {}) {
+  async getEventById(
+    idOrPublicId: number | string,
+    options: { includeUnpublished?: boolean; actor?: ActorContext } = {},
+  ) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
 
+    const where = this.buildEventWhere(idOrPublicId);
     await this.expirePendingRegistrations();
     await this.deactivateExpiredEvents();
+    const relations = { passes: true, timeSlots: true, organizer: true } as any;
     const event = await this.eventRepository.findOne({
-      where: { id },
-      relations: { passes: true, timeSlots: true } as any,
+      where,
+      relations,
     });
 
     if (!event || (!options.includeUnpublished && event.isPublished === false)) {
       throw new NotFoundException('Event not found');
+    }
+
+    if (options.includeUnpublished) {
+      this.assertEventOwnership(event, options.actor);
     }
 
     const state = resolveEventState(event);
@@ -248,6 +655,11 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return {
       ...event,
       ...state,
+      publicId: event.publicId ?? null,
+      cardImageUrl: event.cardImageUrl ?? null,
+      bannerImageUrl: event.bannerImageUrl ?? null,
+      organizerId: event.organizerId ?? null,
+      organizer: this.serializeOrganizerSummary(event.organizer),
       timeSlots: (event.timeSlots ?? []).map((timeSlot) => ({
         ...timeSlot,
         capacity: (event.passes ?? [])
@@ -260,6 +672,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           : 0;
         return {
           ...pass,
+          publicId: pass.publicId ?? null,
           priceIncreasePercent,
           currentPrice: getFinalUnitPrice(Number(pass.price), priceIncreasePercent),
         };
@@ -267,22 +680,37 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async getEventTimeSlots(eventId: number, slotDate?: string, passId?: number) {
+  async getEventTimeSlots(
+    eventIdOrPublicId: number | string,
+    slotDate?: string,
+    passIdOrPublicId?: number | string,
+  ) {
+    const where = this.buildEventWhere(eventIdOrPublicId);
     await this.expirePendingRegistrations();
     const event = await this.eventRepository.findOne({
-      where: { id: eventId },
+      where,
       relations: { passes: true } as any,
     });
     if (!event) throw new NotFoundException('Event not found');
     if (!event.timeSlotsEnabled) return [];
+    const resolvedEventId = event.id;
 
     let pass: EventPass | undefined;
-    if (passId !== undefined) {
-      if (!Number.isInteger(passId) || passId < 1) {
-        throw new BadRequestException('Pass ID must be a positive whole number');
+    if (passIdOrPublicId !== undefined) {
+      let passWhere: { id: number; eventId: number } | { publicId: string; eventId: number };
+      if (typeof passIdOrPublicId === 'number') {
+        if (!Number.isInteger(passIdOrPublicId) || passIdOrPublicId < 1) {
+          throw new BadRequestException('Pass ID must be a positive whole number');
+        }
+        passWhere = { id: passIdOrPublicId, eventId: resolvedEventId };
+      } else {
+        const parsedPass = parseEntityIdentifier(passIdOrPublicId, PUBLIC_ID_PREFIXES.pass);
+        passWhere = parsedPass.id !== undefined
+          ? { id: parsedPass.id, eventId: resolvedEventId }
+          : { publicId: parsedPass.publicId!, eventId: resolvedEventId };
       }
       const selectedPass = await this.passRepository.findOne({
-        where: { id: passId, eventId },
+        where: passWhere,
       });
       if (!selectedPass) throw new NotFoundException('Pass not found for this event');
       if (!selectedPass.isActive) return [];
@@ -296,7 +724,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         .reduce((total, eventPass) => total + eventPass.totalSlots, 0);
     const timeSlots = await this.timeSlotRepository.find({
       where: {
-        eventId,
+        eventId: resolvedEventId,
         isActive: true,
         ...(slotDate ? { slotDate } : {}),
       },
@@ -327,16 +755,23 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       }));
   }
 
-  async createEventTimeSlot(eventId: number, dto: CreateEventTimeSlotDto) {
+  async createEventTimeSlot(
+    eventIdOrPublicId: number | string,
+    dto: CreateEventTimeSlotDto,
+    actor?: ActorContext,
+  ) {
+    const eventWhere = this.buildEventWhere(eventIdOrPublicId);
     return this.dataSource.transaction(async (manager) => {
       const eventRepository = manager.getRepository(EventEntity);
       const timeSlotRepository = manager.getRepository(EventTimeSlot);
       const event = await eventRepository.findOne({
-        where: { id: eventId },
+        where: eventWhere,
         lock: { mode: 'pessimistic_write' },
       });
 
       if (!event) throw new NotFoundException('Event not found');
+      const eventId = event.id;
+      this.assertEventOwnership(event, actor);
       if (!event.timeSlotsEnabled) {
         throw new BadRequestException('Enable time-slot booking before adding slots');
       }
@@ -369,18 +804,22 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateEventTimeSlot(
-    eventId: number,
+    eventIdOrPublicId: number | string,
     timeSlotId: number,
     dto: Partial<CreateEventTimeSlotDto> & { isActive?: boolean },
+    actor?: ActorContext,
   ) {
+    const eventWhere = this.buildEventWhere(eventIdOrPublicId);
     return this.dataSource.transaction(async (manager) => {
       const eventRepository = manager.getRepository(EventEntity);
       const timeSlotRepository = manager.getRepository(EventTimeSlot);
       const event = await eventRepository.findOne({
-        where: { id: eventId },
+        where: eventWhere,
         lock: { mode: 'pessimistic_write' },
       });
       if (!event) throw new NotFoundException('Event not found');
+      const eventId = event.id;
+      this.assertEventOwnership(event, actor);
       if (!event.timeSlotsEnabled) {
         throw new BadRequestException('Enable time-slot booking before managing slots');
       }
@@ -445,16 +884,23 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async deleteEventTimeSlot(eventId: number, timeSlotId: number) {
+  async deleteEventTimeSlot(
+    eventIdOrPublicId: number | string,
+    timeSlotId: number,
+    actor?: ActorContext,
+  ) {
+    const eventWhere = this.buildEventWhere(eventIdOrPublicId);
     return this.dataSource.transaction(async (manager) => {
       const eventRepository = manager.getRepository(EventEntity);
       const timeSlotRepository = manager.getRepository(EventTimeSlot);
       const registrationRepository = manager.getRepository(EventRegistration);
       const event = await eventRepository.findOne({
-        where: { id: eventId },
+        where: eventWhere,
         lock: { mode: 'pessimistic_write' },
       });
       if (!event) throw new NotFoundException('Event not found');
+      const eventId = event.id;
+      this.assertEventOwnership(event, actor);
 
       const timeSlot = await timeSlotRepository.findOne({
         where: { id: timeSlotId, eventId },
@@ -479,24 +925,155 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async createPass(eventId: number, dto: CreateEventPassDto): Promise<EventPass> {
+  async createPass(
+    eventIdOrPublicId: number | string,
+    dto: CreateEventPassDto,
+    actor?: ActorContext,
+  ): Promise<EventPass> {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
 
-    const event = await this.eventRepository.findOne({ where: { id: eventId } });
+    const event = await this.eventRepository.findOne({
+      where: this.buildEventWhere(eventIdOrPublicId),
+    });
+
+    if (!event) {
+      throw new NotFoundException('Event not found');
+    }
+    this.assertEventOwnership(event, actor);
+
+    const pass = this.passRepository.create({
+      ...dto,
+      event,
+      eventId: event.id,
+    });
+
+    return this.passRepository.save(pass);
+  }
+
+  async reassignEventOrganizer(eventIdOrPublicId: number | string, organizerId: number) {
+    if (!this.eventRepository) {
+      throw new Error('Event repository is not configured');
+    }
+    const event = await this.eventRepository.findOne({
+      where: this.buildEventWhere(eventIdOrPublicId),
+      relations: { passes: true, timeSlots: true } as any,
+    });
+    if (!event) {
+      throw new NotFoundException('Event not found');
+    }
+    const resolvedOrganizerId = await this.resolveAssignableOrganizerId(organizerId);
+    event.organizerId = resolvedOrganizerId;
+    const saved = await this.eventRepository.save(event);
+    const organizer =
+      resolvedOrganizerId && this.userRepository
+        ? await this.userRepository.findOne({ where: { id: resolvedOrganizerId } })
+        : null;
+    saved.organizer = organizer;
+    return this.serializeEventSummary(saved);
+  }
+
+  async uploadEventImages(
+    eventIdOrPublicId: number | string,
+    files: {
+      cardImage?: UploadedEventImageFile[];
+      bannerImage?: UploadedEventImageFile[];
+    },
+    actor?: ActorContext,
+  ) {
+    if (!this.eventRepository) {
+      throw new Error('Event repository is not configured');
+    }
+
+    const cardFile = files?.cardImage?.[0];
+    const bannerFile = files?.bannerImage?.[0];
+
+    if (!cardFile && !bannerFile) {
+      throw new BadRequestException('Select a card image or banner image to upload');
+    }
+
+    const event = await this.eventRepository.findOne({
+      where: this.buildEventWhere(eventIdOrPublicId),
+      relations: { passes: true, timeSlots: true, organizer: true } as any,
+    });
 
     if (!event) {
       throw new NotFoundException('Event not found');
     }
 
-    const pass = this.passRepository.create({
-      ...dto,
-      event,
-      eventId,
+    this.assertEventOwnership(event, actor);
+
+    const previousCardUrl = event.cardImageUrl;
+    const previousBannerUrl = event.bannerImageUrl;
+
+    const [uploadedCardUrl, uploadedBannerUrl] = await Promise.all([
+      cardFile ? uploadEventImageToCloudinary(event.id, 'card', cardFile) : Promise.resolve(null),
+      bannerFile ? uploadEventImageToCloudinary(event.id, 'banner', bannerFile) : Promise.resolve(null),
+    ]);
+
+    if (uploadedCardUrl) {
+      event.cardImageUrl = uploadedCardUrl;
+    }
+    if (uploadedBannerUrl) {
+      event.bannerImageUrl = uploadedBannerUrl;
+    }
+
+    let saved: EventEntity;
+    try {
+      saved = await this.eventRepository.save(event);
+    } catch (error) {
+      await Promise.all([
+        uploadedCardUrl ? deleteStoredEventImage(uploadedCardUrl) : Promise.resolve(),
+        uploadedBannerUrl ? deleteStoredEventImage(uploadedBannerUrl) : Promise.resolve(),
+      ]);
+      throw error;
+    }
+
+    await Promise.all([
+      uploadedCardUrl && previousCardUrl && previousCardUrl !== saved.cardImageUrl
+        ? deleteStoredEventImage(previousCardUrl)
+        : Promise.resolve(),
+      uploadedBannerUrl && previousBannerUrl && previousBannerUrl !== saved.bannerImageUrl
+        ? deleteStoredEventImage(previousBannerUrl)
+        : Promise.resolve(),
+    ]);
+
+    return this.serializeEventSummary(saved);
+  }
+
+  async removeEventImage(
+    eventIdOrPublicId: number | string,
+    slot: string,
+    actor?: ActorContext,
+  ) {
+    if (!this.eventRepository) {
+      throw new Error('Event repository is not configured');
+    }
+    if (slot !== 'card' && slot !== 'banner') {
+      throw new BadRequestException('Image slot must be "card" or "banner"');
+    }
+
+    const event = await this.eventRepository.findOne({
+      where: this.buildEventWhere(eventIdOrPublicId),
+      relations: { passes: true, timeSlots: true, organizer: true } as any,
     });
 
-    return this.passRepository.save(pass);
+    if (!event) {
+      throw new NotFoundException('Event not found');
+    }
+    this.assertEventOwnership(event, actor);
+
+    const previousUrl = slot === 'card' ? event.cardImageUrl : event.bannerImageUrl;
+    if (slot === 'card') {
+      event.cardImageUrl = null;
+    } else {
+      event.bannerImageUrl = null;
+    }
+
+    const saved = await this.eventRepository.save(event);
+    await deleteStoredEventImage(previousUrl);
+    return this.serializeEventSummary(saved);
   }
 
   async deleteEvent(id: number): Promise<{ deleted: true }> {
@@ -513,16 +1090,38 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return { deleted: true };
   }
 
-  async updateEvent(id: number, dto: Partial<CreateEventDto>): Promise<EventEntity> {
+  async updateEvent(
+    idOrPublicId: number | string,
+    dto: Partial<CreateEventDto>,
+    actor?: ActorContext,
+  ) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
 
-    const event = await this.eventRepository.findOne({ where: { id } });
+    const event = await this.eventRepository.findOne({
+      where: this.buildEventWhere(idOrPublicId),
+    });
 
     if (!event) {
       throw new NotFoundException('Event not found');
     }
+    const id = event.id;
+    this.assertEventOwnership(event, actor);
+
+    this.assertOrganizerEventFeatures(
+      {
+        isPublished:
+          dto.isPublished === true && event.isPublished === false ? true : undefined,
+        timeSlotsEnabled:
+          dto.timeSlotsEnabled === true && !event.timeSlotsEnabled ? true : undefined,
+        dynamicPricingEnabled:
+          dto.dynamicPricingEnabled === true && !event.dynamicPricingEnabled
+            ? true
+            : undefined,
+      },
+      actor,
+    );
 
     if (event.timeSlotsEnabled && dto.timeSlotsEnabled === false) {
       const activeTimedRegistrations = await this.registrationRepository.count({
@@ -558,6 +1157,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       bookingEndDate: _rawBookingEndDate,
       bookingMode: rawBookingMode,
       isPublished: rawIsPublished,
+      organizerId: rawOrganizerId,
       ...restDto
     } = dto;
 
@@ -567,6 +1167,9 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (nextBookingEndDate !== undefined) event.bookingEndDate = nextBookingEndDate;
     if (rawBookingMode !== undefined) event.bookingMode = rawBookingMode;
     if (rawIsPublished !== undefined) event.isPublished = rawIsPublished;
+    if (rawOrganizerId !== undefined && !this.isOrganizerScope(actor)) {
+      event.organizerId = await this.resolveAssignableOrganizerId(rawOrganizerId, actor);
+    }
 
     const start = new Date(event.startDate);
     const end = new Date(event.endDate);
@@ -620,22 +1223,27 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async getPasses(eventId: number): Promise<EventPass[]> {
+  async getPasses(eventIdOrPublicId: number | string): Promise<EventPass[]> {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
 
-    const event = await this.eventRepository.findOne({ where: { id: eventId } });
+    const where = this.buildEventWhere(eventIdOrPublicId);
+    const event = await this.eventRepository.findOne({ where });
 
     if (!event) {
       throw new NotFoundException('Event not found');
     }
 
-    const passes = await this.passRepository.find({ where: { eventId } });
+    const passes = await this.passRepository.find({ where: { eventId: event.id } });
     return passes;
   }
 
-  async getDeletedPasses() {
+  async getDeletedPasses(actor?: ActorContext) {
+    const ownedIds = this.isOrganizerScope(actor)
+      ? new Set(await this.getOwnedEventIds(actor!))
+      : null;
+
     const deletedPasses = await this.passRepository.find({
       withDeleted: true,
       where: {
@@ -649,24 +1257,35 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    return deletedPasses.map((pass) => ({
-      id: pass.id,
-      name: pass.name,
-      description: pass.description,
-      price: pass.price,
-      totalSlots: pass.totalSlots,
-      soldSlots: pass.soldSlots,
-      eventId: pass.eventId,
-      eventName: pass.event?.name ?? 'Deleted event',
-      deletedAt: pass.deletedAt,
-      deletedWithEvent: pass.deletedWithEvent,
-      deletionType: pass.deletedWithEvent
-        ? 'event'
-        : 'individual',
-    }));
+    return deletedPasses
+      .filter((pass) => !ownedIds || ownedIds.has(pass.eventId))
+      .map((pass) => ({
+        id: pass.id,
+        publicId: pass.publicId ?? null,
+        name: pass.name,
+        description: pass.description,
+        price: pass.price,
+        totalSlots: pass.totalSlots,
+        soldSlots: pass.soldSlots,
+        eventId: pass.eventId,
+        eventPublicId: pass.event?.publicId ?? null,
+        eventName: pass.event?.name ?? 'Deleted event',
+        deletedAt: pass.deletedAt,
+        deletedWithEvent: pass.deletedWithEvent,
+        deletionType: pass.deletedWithEvent
+          ? 'event'
+          : 'individual',
+      }));
   }
 
-  async updatePass(eventId: number, passId: number, dto: Partial<CreateEventPassDto>): Promise<EventPass> {
+  async updatePass(
+    eventIdOrPublicId: number | string,
+    passIdOrPublicId: number | string,
+    dto: Partial<CreateEventPassDto>,
+    actor?: ActorContext,
+  ): Promise<EventPass> {
+    const eventId = await this.resolveEventId(eventIdOrPublicId);
+    const passId = await this.resolvePassId(passIdOrPublicId);
     const pass = await this.passRepository.findOne({
       where: { id: passId, eventId },
       relations: { event: true } as any,
@@ -675,6 +1294,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (!pass) {
       throw new NotFoundException('Pass not found for this event');
     }
+    this.assertEventOwnership(pass.event, actor);
 
     if (
       dto.totalSlots !== undefined
@@ -700,9 +1320,38 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return { deleted: true };
   }
 
-  async findRegistrationsByEvent(eventId: number) {
+  async findRegistrationsByEvent(
+    eventIdOrPublicId: number | string,
+    actor?: ActorContext,
+  ) {
+    const parsedEvent = parseEntityIdentifier(eventIdOrPublicId, PUBLIC_ID_PREFIXES.event);
+    let resolvedEventId = parsedEvent.id;
+
+    if (
+      resolvedEventId === undefined
+      || (this.isOrganizerScope(actor) && this.eventRepository)
+    ) {
+      if (!this.eventRepository) {
+        throw new Error('Event repository is not configured');
+      }
+      const event = await this.eventRepository.findOne({
+        where:
+          parsedEvent.id !== undefined
+            ? { id: parsedEvent.id }
+            : { publicId: parsedEvent.publicId! },
+        withDeleted: true,
+      });
+      if (!event) {
+        throw new NotFoundException('Event not found');
+      }
+      if (this.isOrganizerScope(actor)) {
+        this.assertEventOwnership(event, actor);
+      }
+      resolvedEventId = event.id;
+    }
+
     const registrationData = await this.registrationRepository.find({
-      where: { eventId },
+      where: { eventId: resolvedEventId },
       relations: { event: true, pass: true, timeSlot: true } as any,
       order: { createdAt: 'DESC' },
     });
@@ -715,19 +1364,9 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       deletedPasses.map((pass) => [pass.id, pass]),
     );
 
-    // const event = registrationData.map((registration) => ({
-    //   attendeeName: registration.attendeeName,
-    //   email: registration.email,
-    //   phone: registration.phone,
-    //   quantity: registration.quantity,
-    //   status: registration.status,
-    //   pass: {
-    //     name: registration.pass.name,
-    //   }
-    // }));
-
     return registrationData.map((registration) => ({
       id: registration.id,
+      publicId: registration.publicId ?? null,
       attendeeName: registration.attendeeName,
       email: registration.email,
       phone: registration.phone,
@@ -765,17 +1404,20 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       event: registration.event
         ? {
           id: registration.event.id,
+          publicId: registration.event.publicId ?? null,
           name: registration.eventNameSnapshot ??
             registration.event?.name ??
             'Deleted event',
         }
         : {
           id: null,
+          publicId: null,
           name: registration.eventNameSnapshot ?? 'Deleted event',
         },
       pass: registration.pass
         ? {
           id: registration.pass.id,
+          publicId: registration.pass.publicId ?? null,
           name: (registration.passNameSnapshot !== 'Deleted pass'
             ? registration.passNameSnapshot
             : null) ??
@@ -788,6 +1430,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         }
         : {
           id: null,
+          publicId: null,
           name: (registration.passNameSnapshot !== 'Deleted pass'
             ? registration.passNameSnapshot
             : null) ??
@@ -800,12 +1443,86 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
   }
 
-  async getAdminDashboardSummary() {
+  async getAdminDashboardSummary(actor?: ActorContext) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
 
     await this.deactivateExpiredEvents();
+    const isOrganizer = this.isOrganizerScope(actor);
+
+    if (isOrganizer) {
+      const ownedEvents = await this.eventRepository.find({
+        where: { organizerId: actor!.id },
+        relations: { passes: true, timeSlots: true } as any,
+      });
+      const allOwnedIds = await this.getOwnedEventIds(actor!);
+      const now = new Date();
+      const resolvedStates = ownedEvents.map((event) => resolveEventState(event, now));
+
+      if (allOwnedIds.length === 0) {
+        return {
+          totalEvents: 0,
+          totalPasses: 0,
+          totalSoldSlots: 0,
+          totalRegistrations: 0,
+          totalRevenue: 0,
+          upcomingEvents: 0,
+          scheduledUpcomingEvents: 0,
+          activeEvents: 0,
+          ongoingEvents: 0,
+          closedEvents: 0,
+          draftEvents: 0,
+          endedEvents: 0,
+        };
+      }
+
+      const [passCount, soldSlots, registrationCount, revenue] = await Promise.all([
+        this.passRepository.count({ where: { eventId: In(allOwnedIds) } }),
+        this.passRepository
+          .createQueryBuilder('pass')
+          .select('SUM(pass.soldSlots)', 'totalSoldSlots')
+          .where('pass.eventId IN (:...eventIds)', { eventIds: allOwnedIds })
+          .getRawOne(),
+        this.registrationRepository.count({ where: { eventId: In(allOwnedIds) } }),
+        this.registrationRepository
+          .createQueryBuilder('registration')
+          .select('SUM(registration.amount)', 'totalRevenue')
+          .where('registration.status = :status', { status: 'confirmed' })
+          .andWhere('registration.eventId IN (:...eventIds)', { eventIds: allOwnedIds })
+          .getRawOne(),
+      ]);
+
+      return {
+        totalEvents: ownedEvents.length,
+        totalPasses: passCount,
+        totalSoldSlots: Number(soldSlots?.totalSoldSlots ?? 0),
+        totalRegistrations: registrationCount,
+        totalRevenue: Number(revenue?.totalRevenue ?? 0),
+        upcomingEvents: resolvedStates.filter(
+          (state) => state.bookingState === 'upcoming',
+        ).length,
+        scheduledUpcomingEvents: resolvedStates.filter(
+          (state) => state.eventPhase === 'upcoming' && state.isPublished,
+        ).length,
+        activeEvents: resolvedStates.filter(
+          (state) => state.bookingState === 'active',
+        ).length,
+        ongoingEvents: resolvedStates.filter(
+          (state) => state.eventPhase === 'ongoing' && state.isPublished,
+        ).length,
+        closedEvents: resolvedStates.filter(
+          (state) => state.bookingState === 'closed' || state.bookingState === 'sold_out',
+        ).length,
+        draftEvents: resolvedStates.filter(
+          (state) => state.bookingState === 'draft',
+        ).length,
+        endedEvents: resolvedStates.filter(
+          (state) => state.bookingState === 'ended',
+        ).length,
+      };
+    }
+
     const [events, passCount, soldSlots, registrationCount, revenue] = await Promise.all([
       this.eventRepository.find({ relations: { passes: true, timeSlots: true } as any }),
       this.passRepository.count(),
@@ -857,7 +1574,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createRegistration(
-    dto: CreateRegistrationDto & { eventId: number },
+    dto: CreateRegistrationDto & { eventId: number | string },
     userId: number,
   ): Promise<EventRegistration> {
     if (!userId) {
@@ -867,6 +1584,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Quantity must be at least 1');
     }
 
+    const eventWhere = this.buildEventWhere(dto.eventId);
     await this.expirePendingRegistrations();
 
     return this.dataSource.transaction(async (manager) => {
@@ -877,7 +1595,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
       const now = new Date();
       const event = await eventRepository.findOne({
-        where: { id: dto.eventId },
+        where: eventWhere,
         lock: { mode: 'pessimistic_write' },
       });
       if (!event) throw new NotFoundException('Event not found');
@@ -1032,11 +1750,15 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async cancelPendingRegistration(registrationId: number, userId: number) {
+  async cancelPendingRegistration(
+    registrationIdOrPublicId: number | string,
+    userId: number,
+  ) {
+    const regWhere = this.buildRegistrationWhere(registrationIdOrPublicId);
     return this.dataSource.transaction(async (manager) => {
       const registrationRepository = manager.getRepository(EventRegistration);
       const registration = await registrationRepository.findOne({
-        where: { id: registrationId, userId },
+        where: { ...regWhere, userId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!registration) throw new NotFoundException('Registration not found');
@@ -1077,8 +1799,16 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async getAllRegistrations() {
+  async getAllRegistrations(actor?: ActorContext) {
+    const ownedIds = this.isOrganizerScope(actor)
+      ? await this.getOwnedEventIds(actor!)
+      : null;
+    if (ownedIds && ownedIds.length === 0) {
+      return [];
+    }
+
     const registrations = await this.registrationRepository.find({
+      ...(ownedIds ? { where: { eventId: In(ownedIds) } } : {}),
       relations: { event: true, pass: true, timeSlot: true } as any,
       order: { createdAt: 'DESC' },
     });
@@ -1093,6 +1823,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
     const registrationData = registrations.map((registration) => ({
       id: registration.id,
+      publicId: registration.publicId ?? null,
       attendeeName: registration.attendeeName,
       email: registration.email,
       quantity: registration.quantity,
@@ -1126,11 +1857,15 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       passNameSnapshot: registration.passNameSnapshot,
       passPriceSnapshot: registration.passPriceSnapshot,
       event: {
+        id: registration.event?.id ?? null,
+        publicId: registration.event?.publicId ?? null,
         name: registration.eventNameSnapshot ??
           registration.event?.name ??
           'Deleted event',
       },
       pass: {
+        id: registration.pass?.id ?? null,
+        publicId: registration.pass?.publicId ?? null,
         name: (registration.passNameSnapshot !== 'Deleted pass'
           ? registration.passNameSnapshot
           : null) ??
@@ -1147,7 +1882,11 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return registrationData;
   }
 
-  async getAllDeletedRegistrations() {
+  async getAllDeletedRegistrations(actor?: ActorContext) {
+    const ownedIds = this.isOrganizerScope(actor)
+      ? new Set(await this.getOwnedEventIds(actor!))
+      : null;
+
     const registrations = await this.registrationRepository.find({
       withDeleted: true,
       where: {
@@ -1162,229 +1901,770 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    return registrations.map((registration) => ({
-      id: registration.id,
-      attendeeName: registration.attendeeName,
-      eventName:
-        registration.eventNameSnapshot ??
-        registration.event?.name ??
-        'Deleted event',
-      passName:
-        (registration.passNameSnapshot !== 'Deleted pass'
-          ? registration.passNameSnapshot
-          : null) ??
-        registration.pass?.name ??
-        'Deleted pass',
-      passPrice:
-        registration.passPriceSnapshot ??
-        registration.pass?.price,
-      amount: registration.amount,
-      quantity: registration.quantity,
-      deletedAt: registration.deletedAt,
-    }));
+    return registrations
+      .filter(
+        (registration) =>
+          !ownedIds || (registration.eventId != null && ownedIds.has(registration.eventId)),
+      )
+      .map((registration) => ({
+        id: registration.id,
+        publicId: registration.publicId ?? null,
+        attendeeName: registration.attendeeName,
+        eventName:
+          registration.eventNameSnapshot ??
+          registration.event?.name ??
+          'Deleted event',
+        passName:
+          (registration.passNameSnapshot !== 'Deleted pass'
+            ? registration.passNameSnapshot
+            : null) ??
+          registration.pass?.name ??
+          'Deleted pass',
+        passPrice:
+          registration.passPriceSnapshot ??
+          registration.pass?.price,
+        amount: registration.amount,
+        quantity: registration.quantity,
+        deletedAt: registration.deletedAt,
+      }));
   }
 
-  async verifyQr(qrToken: string, userId: number) {
-    if (!qrToken) {
-      throw new BadRequestException(
-        'QR token is required',
-      );
+  async verifyQr(
+    qrToken: string,
+    userId: number,
+    actor?: ActorContext,
+    options: {
+      expectedEventId?: number | string;
+      verificationMethod?: QrVerificationMethod;
+      strictScheduleCheck?: boolean;
+      earlyGraceMinutes?: number;
+    } = {},
+  ) {
+    const cleanedInput = String(qrToken ?? '').trim();
+    if (!cleanedInput) {
+      throw new BadRequestException('QR token is required');
     }
 
-    const registration = await this.registrationRepository.findOne({
-      where: {
-        qrToken,
-      },
-      relations: {
-        event: true,
-        pass: true,
-      },
-    });
+    const isBookingCode = isPublicId(cleanedInput, PUBLIC_ID_PREFIXES.registration);
+    const verificationMethod: QrVerificationMethod =
+      options.verificationMethod
+      ?? (isBookingCode ? 'booking_code' : 'camera');
 
-    if (!registration) {
-      throw new NotFoundException(
-        'Invalid QR code',
-      );
-    }
-
-    if (registration.status !== 'confirmed') {
-      throw new BadRequestException('Registration is not confirmed');
-    }
-
-    const now = new Date();
-    const timeZone = registration.event
-      ? this.getEventTimeZone(registration.event)
-      : 'UTC';
-    const nowParts = this.getDateTimeParts(now, timeZone);
-    const selectedDatePart = String(registration.selectedDate ?? '').trim().slice(0, 10);
-
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedDatePart) || selectedDatePart < nowParts.date) {
-      throw new NotFoundException('Pass expired');
-    }
-
-    if (
-      registration.slotEndTimeSnapshot
-      && selectedDatePart === nowParts.date
-      && this.timeToSeconds(registration.slotEndTimeSnapshot) < this.timeToSeconds(nowParts.time)
-    ) {
-      throw new NotFoundException('Pass expired');
-    }
-
-    if (registration.event?.endDate) {
-      const eventEnd = new Date(registration.event.endDate);
-      if (!Number.isNaN(eventEnd.getTime()) && eventEnd < now) {
-        throw new NotFoundException('Pass expired');
+    let expectedEventDbId: number | undefined;
+    let expectedEventName: string | null = null;
+    if (options.expectedEventId !== undefined && options.expectedEventId !== '') {
+      expectedEventDbId = await this.resolveEventId(options.expectedEventId, true);
+      if (this.eventRepository) {
+        const expectedEvent = await this.eventRepository.findOne({
+          where: { id: expectedEventDbId },
+          withDeleted: true,
+        });
+        expectedEventName = expectedEvent?.name ?? null;
       }
     }
 
-    const eventName =
-      (registration.eventNameSnapshot && registration.eventNameSnapshot !== 'Deleted event'
-        ? registration.eventNameSnapshot
-        : undefined)
-      ?? registration.event?.name
-      ?? registration.eventNameSnapshot
-      ?? 'Deleted event';
-    const passName =
-      (registration.passNameSnapshot && registration.passNameSnapshot !== 'Deleted pass'
-        ? registration.passNameSnapshot
-        : undefined)
-      ?? registration.pass?.name
-      ?? registration.passNameSnapshot
-      ?? 'Deleted pass';
+    const gateStaffAllowedEventIds = this.isGateStaffScope(actor)
+      ? await this.getScopedEventIds(actor)
+      : null;
 
-    if (registration.isCheckedIn) {
+    type RejectedAuditInput = {
+      registration: EventRegistration | null;
+      eventId?: number | null;
+      eventName: string;
+      passName: string;
+      scanResult: QrScanResult;
+      failureReason?: string | null;
+      verificationMethod?: QrVerificationMethod;
+      inputTokenPreview?: string | null;
+      scannedByAdminId?: number;
+    };
+
+    const executeVerification = async (
+      regRepo: Repository<EventRegistration>,
+      scanRepo: Repository<QrScanHistory> | undefined,
+      useRowLock: boolean,
+    ): Promise<
+      | { __thrownError: Error; __rejectedAudit: RejectedAuditInput }
+      | Record<string, any>
+    > => {
+      const lookupWhere = isBookingCode
+        ? { publicId: cleanedInput.toUpperCase() }
+        : { qrToken: cleanedInput };
+
+      let registration: EventRegistration | null;
+      if (useRowLock) {
+        // Lock the registration row first without outer joins (Postgres forbids FOR UPDATE on nullable outer-join sides)
+        const locked = await regRepo.findOne({
+          where: lookupWhere,
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked) {
+          registration = null;
+        } else {
+          registration = await regRepo.findOne({
+            where: { id: locked.id },
+            relations: { event: true, pass: true },
+          });
+        }
+      } else {
+        registration = await regRepo.findOne({
+          where: lookupWhere,
+          relations: { event: true, pass: true },
+        });
+      }
+
+      if (!registration) {
+        return {
+          __thrownError: new NotFoundException('Invalid QR code'),
+          __rejectedAudit: {
+            registration: null,
+            eventId: expectedEventDbId ?? null,
+            eventName: expectedEventName ?? 'Unknown event',
+            passName: 'Unknown pass',
+            scanResult: 'rejected',
+            failureReason: 'invalid_token',
+            verificationMethod,
+            inputTokenPreview: this.maskInputToken(cleanedInput),
+            scannedByAdminId: userId,
+          },
+        };
+      }
+
+      const eventName =
+        (registration.eventNameSnapshot && registration.eventNameSnapshot !== 'Deleted event'
+          ? registration.eventNameSnapshot
+          : undefined)
+        ?? registration.event?.name
+        ?? registration.eventNameSnapshot
+        ?? 'Deleted event';
+      const passName =
+        (registration.passNameSnapshot && registration.passNameSnapshot !== 'Deleted pass'
+          ? registration.passNameSnapshot
+          : undefined)
+        ?? registration.pass?.name
+        ?? registration.passNameSnapshot
+        ?? 'Deleted pass';
+
+      if (this.isOrganizerScope(actor)) {
+        try {
+          this.assertEventOwnership(registration.event, actor);
+        } catch (error) {
+          return {
+            __thrownError: error as Error,
+            __rejectedAudit: {
+              registration,
+              eventName,
+              passName,
+              scanResult: 'rejected',
+              failureReason: 'unauthorized_event',
+              verificationMethod,
+              scannedByAdminId: userId,
+            },
+          };
+        }
+      } else if (this.isGateStaffScope(actor)) {
+        const regEventId = Number(registration.eventId ?? registration.event?.id ?? 0);
+        if (
+          gateStaffAllowedEventIds !== null
+          && (!regEventId || !gateStaffAllowedEventIds.includes(regEventId))
+        ) {
+          return {
+            __thrownError: new ForbiddenException(
+              'Your gate staff account is not assigned to this event',
+            ),
+            __rejectedAudit: {
+              registration,
+              eventName,
+              passName,
+              scanResult: 'rejected',
+              failureReason: 'unauthorized_event',
+              verificationMethod,
+              scannedByAdminId: userId,
+            },
+          };
+        }
+      }
+
+      if (
+        expectedEventDbId !== undefined
+        && Number(registration.eventId ?? registration.event?.id ?? 0) !== expectedEventDbId
+      ) {
+        const scanRecord = await this.recordQrScan({
+          registration,
+          eventName,
+          passName,
+          scanResult: 'rejected',
+          failureReason: 'wrong_event',
+          verificationMethod,
+          scannedByAdminId: userId,
+          scanRepo,
+        });
+        return {
+          valid: false,
+          rejected: true,
+          failureReason: 'wrong_event',
+          message: `Wrong event — this pass is for "${eventName}"${expectedEventName ? `, not "${expectedEventName}"` : ''}.`,
+          registrationPublicId: registration.publicId ?? null,
+          scanPublicId: scanRecord?.publicId ?? null,
+          attendeeName: registration.attendeeName,
+          event: eventName,
+          pass: passName,
+          quantity: registration.quantity,
+          selectedDate: registration.selectedDate,
+          slotStartTime: registration.slotStartTimeSnapshot ?? null,
+          slotEndTime: registration.slotEndTimeSnapshot ?? null,
+          scanCount: registration.scanCount ?? 0,
+          status: registration.status,
+          scannedAt: scanRecord?.scannedAt ?? new Date(),
+        };
+      }
+
+      if (registration.status !== 'confirmed') {
+        return {
+          __thrownError: new BadRequestException('Registration is not confirmed'),
+          __rejectedAudit: {
+            registration,
+            eventName,
+            passName,
+            scanResult: 'rejected',
+            failureReason: registration.status === 'cancelled' ? 'cancelled' : 'unconfirmed',
+            verificationMethod,
+            scannedByAdminId: userId,
+          },
+        };
+      }
+
+      const now = new Date();
+      const timeZone = registration.event
+        ? this.getEventTimeZone(registration.event)
+        : 'UTC';
+      const nowParts = this.getDateTimeParts(now, timeZone);
+      const selectedDatePart = String(registration.selectedDate ?? '').trim().slice(0, 10);
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedDatePart) || selectedDatePart < nowParts.date) {
+        return {
+          __thrownError: new NotFoundException('Pass expired'),
+          __rejectedAudit: {
+            registration,
+            eventName,
+            passName,
+            scanResult: 'rejected',
+            failureReason: 'expired',
+            verificationMethod,
+            scannedByAdminId: userId,
+          },
+        };
+      }
+
+      if (
+        registration.slotEndTimeSnapshot
+        && selectedDatePart === nowParts.date
+        && this.timeToSeconds(registration.slotEndTimeSnapshot) < this.timeToSeconds(nowParts.time)
+      ) {
+        return {
+          __thrownError: new NotFoundException('Pass expired'),
+          __rejectedAudit: {
+            registration,
+            eventName,
+            passName,
+            scanResult: 'rejected',
+            failureReason: 'expired',
+            verificationMethod,
+            scannedByAdminId: userId,
+          },
+        };
+      }
+
+      if (registration.event?.endDate) {
+        const eventEnd = new Date(registration.event.endDate);
+        if (!Number.isNaN(eventEnd.getTime()) && eventEnd < now) {
+          return {
+            __thrownError: new NotFoundException('Pass expired'),
+            __rejectedAudit: {
+              registration,
+              eventName,
+              passName,
+              scanResult: 'rejected',
+              failureReason: 'event_ended',
+              verificationMethod,
+              scannedByAdminId: userId,
+            },
+          };
+        }
+      }
+
+      if (options.strictScheduleCheck) {
+        if (selectedDatePart > nowParts.date) {
+          const scanRecord = await this.recordQrScan({
+            registration,
+            eventName,
+            passName,
+            scanResult: 'rejected',
+            failureReason: 'future_date',
+            verificationMethod,
+            scannedByAdminId: userId,
+            scanRepo,
+          });
+          return {
+            valid: false,
+            rejected: true,
+            failureReason: 'future_date',
+            message: `Pass is valid for ${selectedDatePart}, not today (${nowParts.date}).`,
+            registrationPublicId: registration.publicId ?? null,
+            scanPublicId: scanRecord?.publicId ?? null,
+            attendeeName: registration.attendeeName,
+            event: eventName,
+            pass: passName,
+            quantity: registration.quantity,
+            selectedDate: registration.selectedDate,
+            slotStartTime: registration.slotStartTimeSnapshot ?? null,
+            slotEndTime: registration.slotEndTimeSnapshot ?? null,
+            scanCount: registration.scanCount ?? 0,
+            status: registration.status,
+            scannedAt: scanRecord?.scannedAt ?? new Date(),
+          };
+        }
+
+        if (registration.slotStartTimeSnapshot && selectedDatePart === nowParts.date) {
+          const graceMinutes = Math.max(
+            0,
+            Math.min(180, Number(options.earlyGraceMinutes ?? 30) || 0),
+          );
+          const nowSeconds = this.timeToSeconds(nowParts.time);
+          const slotStartSeconds = this.timeToSeconds(registration.slotStartTimeSnapshot);
+          if (nowSeconds + graceMinutes * 60 < slotStartSeconds) {
+            const scanRecord = await this.recordQrScan({
+              registration,
+              eventName,
+              passName,
+              scanResult: 'rejected',
+              failureReason: 'too_early',
+              verificationMethod,
+              scannedByAdminId: userId,
+              scanRepo,
+            });
+            return {
+              valid: false,
+              rejected: true,
+              failureReason: 'too_early',
+              message: `Too early — time slot starts at ${String(registration.slotStartTimeSnapshot).slice(0, 5)} (check-in opens ${graceMinutes} min early).`,
+              registrationPublicId: registration.publicId ?? null,
+              scanPublicId: scanRecord?.publicId ?? null,
+              attendeeName: registration.attendeeName,
+              event: eventName,
+              pass: passName,
+              quantity: registration.quantity,
+              selectedDate: registration.selectedDate,
+              slotStartTime: registration.slotStartTimeSnapshot ?? null,
+              slotEndTime: registration.slotEndTimeSnapshot ?? null,
+              scanCount: registration.scanCount ?? 0,
+              status: registration.status,
+              scannedAt: scanRecord?.scannedAt ?? new Date(),
+            };
+          }
+        }
+      }
+
+      if (registration.isCheckedIn) {
+        registration.scanCount = (registration.scanCount ?? 0) + 1;
+        await regRepo.save(registration);
+
+        const scanRecord = await this.recordQrScan({
+          registration,
+          eventName,
+          passName,
+          scanResult: 'repeated',
+          verificationMethod,
+          scannedByAdminId: userId,
+          scanRepo,
+        });
+
+        return {
+          valid: false,
+          repeated: true,
+          registrationPublicId: registration.publicId ?? null,
+          scanPublicId: scanRecord?.publicId ?? null,
+          attendeeName: registration.attendeeName,
+          event: eventName,
+          pass: passName,
+          quantity: registration.quantity,
+          selectedDate: registration.selectedDate,
+          slotStartTime: registration.slotStartTimeSnapshot ?? null,
+          slotEndTime: registration.slotEndTimeSnapshot ?? null,
+          scanCount: registration.scanCount,
+          status: registration.status,
+          scannedAt: scanRecord?.scannedAt ?? new Date(),
+        };
+      }
+
+      registration.isCheckedIn = true;
       registration.scanCount = (registration.scanCount ?? 0) + 1;
-      await this.registrationRepository.save(registration);
+      await regRepo.save(registration);
 
       const scanRecord = await this.recordQrScan({
         registration,
         eventName,
         passName,
-        scanResult: 'repeated',
+        scanResult: 'allowed',
+        verificationMethod,
         scannedByAdminId: userId,
+        scanRepo,
       });
 
       return {
-        valid: false,
-        repeated: true,
+        valid: true,
+        registrationPublicId: registration.publicId ?? null,
+        scanPublicId: scanRecord?.publicId ?? null,
         attendeeName: registration.attendeeName,
         event: eventName,
         pass: passName,
         quantity: registration.quantity,
         selectedDate: registration.selectedDate,
+        slotStartTime: registration.slotStartTimeSnapshot ?? null,
+        slotEndTime: registration.slotEndTimeSnapshot ?? null,
         scanCount: registration.scanCount,
         status: registration.status,
         scannedAt: scanRecord?.scannedAt ?? new Date(),
       };
+    };
+
+    const outcome =
+      typeof this.dataSource?.transaction === 'function'
+        ? await this.dataSource.transaction((manager) =>
+            executeVerification(
+              manager.getRepository(EventRegistration),
+              this.qrScanHistoryRepository
+                ? manager.getRepository(QrScanHistory)
+                : undefined,
+              true,
+            ),
+          )
+        : await executeVerification(
+            this.registrationRepository,
+            this.qrScanHistoryRepository,
+            false,
+          );
+
+    if ('__thrownError' in outcome && outcome.__thrownError) {
+      await this.recordQrScan(outcome.__rejectedAudit).catch((auditError) => {
+        this.logger.warn('Failed to persist rejected QR scan audit entry', auditError);
+      });
+      throw outcome.__thrownError;
     }
 
-    registration.isCheckedIn = true;
-    registration.scanCount = (registration.scanCount ?? 0) + 1;
-    await this.registrationRepository.save(registration);
-
-    const scanRecord = await this.recordQrScan({
-      registration,
-      eventName,
-      passName,
-      scanResult: 'allowed',
-      scannedByAdminId: userId,
-    });
-
-    return {
-      valid: true,
-      attendeeName: registration.attendeeName,
-      event: eventName,
-      pass: passName,
-      quantity: registration.quantity,
-      selectedDate: registration.selectedDate,
-      scanCount: registration.scanCount,
-      status: registration.status,
-      scannedAt: scanRecord?.scannedAt ?? new Date(),
-    };
+    return outcome;
   }
 
   private async recordQrScan({
     registration,
+    eventId,
     eventName,
     passName,
     scanResult,
+    failureReason = null,
+    verificationMethod = 'camera',
+    inputTokenPreview = null,
     scannedByAdminId,
+    scanRepo,
   }: {
-    registration: EventRegistration;
+    registration: EventRegistration | null;
+    eventId?: number | null;
     eventName: string;
     passName: string;
-    scanResult: 'allowed' | 'repeated';
+    scanResult: QrScanResult;
+    failureReason?: string | null;
+    verificationMethod?: QrVerificationMethod;
+    inputTokenPreview?: string | null;
     scannedByAdminId?: number;
+    scanRepo?: Repository<QrScanHistory>;
   }): Promise<QrScanHistory | null> {
-    if (!this.qrScanHistoryRepository) return null;
+    const repo = scanRepo ?? this.qrScanHistoryRepository;
+    if (!repo) return null;
 
-    const entry = this.qrScanHistoryRepository.create({
-      registrationId: registration.id,
-      eventId: registration.eventId ?? registration.event?.id ?? null,
-      passId: registration.passId ?? registration.pass?.id ?? null,
+    const entry = repo.create({
+      registrationId: registration?.id ?? null,
+      registrationPublicIdSnapshot: registration?.publicId ?? null,
+      eventId: eventId ?? registration?.eventId ?? registration?.event?.id ?? null,
+      passId: registration?.passId ?? registration?.pass?.id ?? null,
       scannedByAdminId: scannedByAdminId ?? null,
-      attendeeName: registration.attendeeName || 'Visitor',
-      email: registration.email ?? null,
-      phone: registration.phone ?? null,
+      attendeeName: registration?.attendeeName || 'Unknown',
+      email: registration?.email ?? null,
+      phone: registration?.phone ?? null,
       eventNameSnapshot: eventName,
       passNameSnapshot: passName,
-      selectedDate: registration.selectedDate ?? null,
-      slotStartTimeSnapshot: registration.slotStartTimeSnapshot ?? null,
-      slotEndTimeSnapshot: registration.slotEndTimeSnapshot ?? null,
-      quantity: registration.quantity ?? 1,
-      scanNumber: registration.scanCount ?? 1,
+      selectedDate: registration?.selectedDate ?? null,
+      slotStartTimeSnapshot: registration?.slotStartTimeSnapshot ?? null,
+      slotEndTimeSnapshot: registration?.slotEndTimeSnapshot ?? null,
+      quantity: registration?.quantity ?? 0,
+      scanNumber: scanResult === 'rejected' ? 0 : (registration?.scanCount ?? 1),
       scanResult,
+      failureReason,
+      verificationMethod,
+      inputTokenPreview,
     });
 
-    return this.qrScanHistoryRepository.save(entry);
+    return repo.save(entry);
   }
 
-  async scanCount(timeZone?: string) {
+  async scanCount(
+    timeZone?: string,
+    actor?: ActorContext,
+    eventIdOrPublicId?: number | string,
+  ) {
     if (!this.qrScanHistoryRepository) {
       return {
         totalScanCount: 0,
         todayScanCount: 0,
         allowedScanCount: 0,
         repeatedScanCount: 0,
+        rejectedScanCount: 0,
       };
+    }
+
+    const scopedIds = await this.getScopedEventIds(actor);
+    if (scopedIds && scopedIds.length === 0) {
+      return {
+        totalScanCount: 0,
+        todayScanCount: 0,
+        allowedScanCount: 0,
+        repeatedScanCount: 0,
+        rejectedScanCount: 0,
+      };
+    }
+
+    let filterEventId: number | undefined;
+    if (eventIdOrPublicId !== undefined && eventIdOrPublicId !== '') {
+      filterEventId = await this.resolveEventId(eventIdOrPublicId, true);
+      if (scopedIds && !scopedIds.includes(filterEventId)) {
+        return {
+          totalScanCount: 0,
+          todayScanCount: 0,
+          allowedScanCount: 0,
+          repeatedScanCount: 0,
+          rejectedScanCount: 0,
+        };
+      }
     }
 
     const safeTimeZone = this.getSafeTimeZone(timeZone);
     const todayKey = this.getDateTimeParts(new Date(), safeTimeZone).date;
     const { start: todayStart, end: todayEnd } = this.getLocalDayBounds(todayKey, safeTimeZone);
 
-    const [totalScanCount, todayScanCount, allowedScanCount, repeatedScanCount] = await Promise.all([
-      this.qrScanHistoryRepository.count(),
-      this.qrScanHistoryRepository
-        .createQueryBuilder('scan')
-        .where('scan.scannedAt >= :todayStart AND scan.scannedAt < :todayEnd', {
-          todayStart,
-          todayEnd,
-        })
-        .getCount(),
-      this.qrScanHistoryRepository.count({ where: { scanResult: 'allowed' } }),
-      this.qrScanHistoryRepository.count({ where: { scanResult: 'repeated' } }),
-    ]);
+    const todayQuery = this.qrScanHistoryRepository
+      .createQueryBuilder('scan')
+      .where('scan.scannedAt >= :todayStart AND scan.scannedAt < :todayEnd', {
+        todayStart,
+        todayEnd,
+      });
+    if (filterEventId !== undefined) {
+      todayQuery.andWhere('scan.eventId = :filterEventId', { filterEventId });
+    } else if (scopedIds) {
+      todayQuery.andWhere('scan.eventId IN (:...scopedIds)', { scopedIds });
+    }
 
-    return {
+    const scopeWhere =
+      filterEventId !== undefined
+        ? { eventId: filterEventId }
+        : scopedIds
+          ? { eventId: In(scopedIds) }
+          : undefined;
+
+    const [
       totalScanCount,
       todayScanCount,
       allowedScanCount,
       repeatedScanCount,
+      rejectedScanCount,
+    ] = await Promise.all([
+      scopeWhere
+        ? this.qrScanHistoryRepository.count({ where: scopeWhere })
+        : this.qrScanHistoryRepository.count(),
+      todayQuery.getCount(),
+      this.qrScanHistoryRepository.count({
+        where: scopeWhere
+          ? { ...scopeWhere, scanResult: 'allowed' }
+          : { scanResult: 'allowed' },
+      }),
+      this.qrScanHistoryRepository.count({
+        where: scopeWhere
+          ? { ...scopeWhere, scanResult: 'repeated' }
+          : { scanResult: 'repeated' },
+      }),
+      this.qrScanHistoryRepository.count({
+        where: scopeWhere
+          ? { ...scopeWhere, scanResult: 'rejected' }
+          : { scanResult: 'rejected' },
+      }),
+    ]);
+
+    return {
+      totalScanCount: Number(totalScanCount ?? 0),
+      todayScanCount: Number(todayScanCount ?? 0),
+      allowedScanCount: Number(allowedScanCount ?? 0),
+      repeatedScanCount: Number(repeatedScanCount ?? 0),
+      rejectedScanCount: Number(rejectedScanCount ?? 0),
     };
   }
 
-  async getScanHistory(filters: {
-    search?: string;
-    eventId?: number;
-    result?: string;
-    date?: string;
-    fromDate?: string;
-    toDate?: string;
-    timeZone?: string;
-  } = {}) {
+  async getCheckInProgress(
+    filters: { eventId?: number | string; date?: string } = {},
+    actor?: ActorContext,
+  ) {
+    const scopedIds = await this.getScopedEventIds(actor);
+    if (scopedIds && scopedIds.length === 0) {
+      return {
+        totalConfirmedRegistrations: 0,
+        checkedInRegistrations: 0,
+        totalExpectedAttendees: 0,
+        checkedInAttendees: 0,
+        checkInPercent: 0,
+        byPass: [],
+        bySlot: [],
+      };
+    }
+
+    let filterEventId: number | undefined;
+    if (filters.eventId !== undefined && filters.eventId !== '') {
+      filterEventId = await this.resolveEventId(filters.eventId, true);
+      if (scopedIds && !scopedIds.includes(filterEventId)) {
+        throw new ForbiddenException('You do not have access to this event');
+      }
+    }
+
+    const where: any = { status: 'confirmed' };
+    if (filterEventId !== undefined) {
+      where.eventId = filterEventId;
+    } else if (scopedIds) {
+      where.eventId = In(scopedIds);
+    }
+    if (filters.date && /^\d{4}-\d{2}-\d{2}$/.test(filters.date)) {
+      where.selectedDate = filters.date;
+    }
+
+    const confirmed = await this.registrationRepository.find({
+      where,
+      relations: { pass: true } as any,
+    });
+
+    let totalExpectedAttendees = 0;
+    let checkedInAttendees = 0;
+    let checkedInRegistrations = 0;
+    const passMap = new Map<
+      string,
+      {
+        passId: number | null;
+        passPublicId: string | null;
+        passName: string;
+        expectedRegistrations: number;
+        checkedInRegistrations: number;
+        expectedAttendees: number;
+        checkedInAttendees: number;
+      }
+    >();
+    const slotMap = new Map<
+      string,
+      {
+        slotDate: string;
+        startTime: string;
+        endTime: string;
+        expectedAttendees: number;
+        checkedInAttendees: number;
+      }
+    >();
+
+    for (const reg of confirmed) {
+      const qty = Number(reg.quantity ?? 1);
+      totalExpectedAttendees += qty;
+      if (reg.isCheckedIn) {
+        checkedInRegistrations += 1;
+        checkedInAttendees += qty;
+      }
+
+      const passName =
+        (reg.passNameSnapshot && reg.passNameSnapshot !== 'Deleted pass'
+          ? reg.passNameSnapshot
+          : undefined)
+        ?? reg.pass?.name
+        ?? 'Standard Pass';
+      const passKey = `${reg.passId ?? 'none'}:${passName}`;
+      const existingPass = passMap.get(passKey) ?? {
+        passId: reg.passId ?? null,
+        passPublicId: reg.pass?.publicId ?? null,
+        passName,
+        expectedRegistrations: 0,
+        checkedInRegistrations: 0,
+        expectedAttendees: 0,
+        checkedInAttendees: 0,
+      };
+      existingPass.expectedRegistrations += 1;
+      existingPass.expectedAttendees += qty;
+      if (reg.isCheckedIn) {
+        existingPass.checkedInRegistrations += 1;
+        existingPass.checkedInAttendees += qty;
+      }
+      passMap.set(passKey, existingPass);
+
+      if (reg.slotStartTimeSnapshot) {
+        const slotDate = String(reg.selectedDate ?? '').slice(0, 10);
+        const startTime = String(reg.slotStartTimeSnapshot).slice(0, 5);
+        const endTime = String(reg.slotEndTimeSnapshot ?? '').slice(0, 5);
+        const slotKey = `${slotDate}|${startTime}|${endTime}`;
+        const existingSlot = slotMap.get(slotKey) ?? {
+          slotDate,
+          startTime,
+          endTime,
+          expectedAttendees: 0,
+          checkedInAttendees: 0,
+        };
+        existingSlot.expectedAttendees += qty;
+        if (reg.isCheckedIn) {
+          existingSlot.checkedInAttendees += qty;
+        }
+        slotMap.set(slotKey, existingSlot);
+      }
+    }
+
+    const checkInPercent =
+      totalExpectedAttendees > 0
+        ? Math.round((checkedInAttendees / totalExpectedAttendees) * 100)
+        : 0;
+
+    return {
+      totalConfirmedRegistrations: confirmed.length,
+      checkedInRegistrations,
+      totalExpectedAttendees,
+      checkedInAttendees,
+      checkInPercent,
+      byPass: [...passMap.values()].sort(
+        (a, b) => b.expectedAttendees - a.expectedAttendees,
+      ),
+      bySlot: [...slotMap.values()].sort((a, b) =>
+        `${a.slotDate} ${a.startTime}`.localeCompare(`${b.slotDate} ${b.startTime}`),
+      ),
+    };
+  }
+
+  async getScanHistory(
+    filters: {
+      search?: string;
+      eventId?: number | string;
+      organizerId?: number | string;
+      scannedByAdminId?: number | string;
+      result?: string;
+      method?: string;
+      date?: string;
+      fromDate?: string;
+      toDate?: string;
+      timeZone?: string;
+      page?: number;
+      limit?: number;
+      sortBy?: string;
+      sortDir?: string;
+    } = {},
+    actor?: ActorContext,
+  ) {
     const safeTimeZone = this.getSafeTimeZone(filters.timeZone);
-    const summary = await this.scanCount(safeTimeZone);
+    const summary = await this.scanCount(safeTimeZone, actor, filters.eventId);
 
     if (!this.qrScanHistoryRepository) {
       return {
@@ -1393,21 +2673,117 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           ...summary,
           filteredCount: 0,
         },
+        facets: {
+          scanners: [],
+          organizers: [],
+        },
+        pagination: {
+          page: 1,
+          limit: filters.limit ?? 25,
+          total: 0,
+          pageCount: 1,
+        },
+      };
+    }
+
+    const scopedIds = await this.getScopedEventIds(actor);
+    if (scopedIds && scopedIds.length === 0) {
+      return {
+        records: [],
+        summary: {
+          ...summary,
+          filteredCount: 0,
+        },
+        facets: {
+          scanners: [],
+          organizers: [],
+        },
+        pagination: {
+          page: 1,
+          limit: filters.limit ?? 25,
+          total: 0,
+          pageCount: 1,
+        },
       };
     }
 
     const query = this.qrScanHistoryRepository
       .createQueryBuilder('scan')
       .leftJoinAndSelect('scan.registration', 'registration')
-      .orderBy('scan.scannedAt', 'DESC')
-      .addOrderBy('scan.id', 'DESC');
+      .leftJoinAndSelect('scan.event', 'event')
+      .leftJoinAndSelect('event.organizer', 'organizer')
+      .leftJoinAndSelect('scan.scannedByAdmin', 'scannedByAdmin');
 
-    if (filters.eventId !== undefined && Number.isInteger(filters.eventId) && filters.eventId > 0) {
-      query.andWhere('scan.eventId = :eventId', { eventId: filters.eventId });
+    const sortDir = filters.sortDir?.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const sortMap: Record<string, string> = {
+      attendee: 'scan.attendeeName',
+      eventPass: 'scan.eventNameSnapshot',
+      scannedAt: 'scan.scannedAt',
+      visitDate: 'scan.selectedDate',
+      people: 'scan.quantity',
+      scanNumber: 'scan.scanNumber',
+      result: 'scan.scanResult',
+      scanner: 'scannedByAdmin.firstName',
+      organizer: 'organizer.firstName',
+    };
+    const sortColumn = (filters.sortBy && sortMap[filters.sortBy]) || 'scan.scannedAt';
+    query.orderBy(sortColumn, sortDir).addOrderBy('scan.id', 'DESC');
+
+    if (scopedIds) {
+      query.andWhere('scan.eventId IN (:...scopedIds)', { scopedIds });
     }
 
-    if (filters.result === 'allowed' || filters.result === 'repeated') {
+    if (filters.eventId !== undefined && filters.eventId !== '') {
+      const resolvedFilterEventId = await this.resolveEventId(filters.eventId, true);
+      query.andWhere('scan.eventId = :eventId', { eventId: resolvedFilterEventId });
+    }
+
+    if (
+      filters.organizerId !== undefined
+      && filters.organizerId !== ''
+      && !this.isOrganizerScope(actor)
+      && !this.isGateStaffScope(actor)
+    ) {
+      const parsedOrg = parseEntityIdentifier(filters.organizerId, PUBLIC_ID_PREFIXES.user);
+      if (parsedOrg.id !== undefined) {
+        query.andWhere('event.organizerId = :organizerId', { organizerId: parsedOrg.id });
+      } else if (parsedOrg.publicId) {
+        query.andWhere('organizer.publicId = :organizerPublicId', {
+          organizerPublicId: parsedOrg.publicId,
+        });
+      }
+    }
+
+    if (filters.scannedByAdminId !== undefined && filters.scannedByAdminId !== '') {
+      const parsedScanner = parseEntityIdentifier(
+        filters.scannedByAdminId,
+        PUBLIC_ID_PREFIXES.user,
+      );
+      if (parsedScanner.id !== undefined) {
+        query.andWhere('scan.scannedByAdminId = :scannedByAdminId', {
+          scannedByAdminId: parsedScanner.id,
+        });
+      } else if (parsedScanner.publicId) {
+        query.andWhere('scannedByAdmin.publicId = :scannerPublicId', {
+          scannerPublicId: parsedScanner.publicId,
+        });
+      }
+    }
+
+    if (
+      filters.result === 'allowed'
+      || filters.result === 'repeated'
+      || filters.result === 'rejected'
+    ) {
       query.andWhere('scan.scanResult = :result', { result: filters.result });
+    }
+
+    if (
+      filters.method === 'camera'
+      || filters.method === 'manual_token'
+      || filters.method === 'booking_code'
+    ) {
+      query.andWhere('scan.verificationMethod = :method', { method: filters.method });
     }
 
     const datePattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -1432,50 +2808,137 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (trimmedSearch) {
       query.andWhere(
         `(scan.attendeeName ILIKE :search
+          OR COALESCE(scan.publicId, '') ILIKE :search
+          OR COALESCE(scan.registrationPublicIdSnapshot, '') ILIKE :search
           OR COALESCE(scan.email, '') ILIKE :search
           OR COALESCE(scan.phone, '') ILIKE :search
+          OR COALESCE(scan.failureReason, '') ILIKE :search
           OR scan.eventNameSnapshot ILIKE :search
-          OR scan.passNameSnapshot ILIKE :search)`,
+          OR scan.passNameSnapshot ILIKE :search
+          OR COALESCE(scannedByAdmin.email, '') ILIKE :search
+          OR COALESCE(scannedByAdmin.firstName, '') ILIKE :search)`,
         { search: `%${trimmedSearch}%` },
       );
     }
 
-    const rows = await query.getMany();
+    let rows: QrScanHistory[];
+    let totalCount: number;
+    const requestedPage =
+      filters.page && Number.isInteger(filters.page) && filters.page > 0
+        ? filters.page
+        : undefined;
+    const requestedLimit =
+      filters.limit && Number.isInteger(filters.limit) && filters.limit > 0
+        ? Math.min(200, filters.limit)
+        : undefined;
 
-    const records = rows.map((scan) => ({
-      id: scan.id,
-      registrationId: scan.registrationId,
-      registrationActive: Boolean(scan.registration && !scan.registration.deletedAt),
-      eventId: scan.eventId,
-      passId: scan.passId,
-      scannedByAdminId: scan.scannedByAdminId,
-      attendeeName: scan.attendeeName,
-      email: scan.email,
-      phone: scan.phone,
-      eventName: scan.eventNameSnapshot,
-      passName: scan.passNameSnapshot,
-      selectedDate: scan.selectedDate,
-      slotStartTime: scan.slotStartTimeSnapshot,
-      slotEndTime: scan.slotEndTimeSnapshot,
-      quantity: scan.quantity,
-      scanNumber: scan.scanNumber,
-      scanResult: scan.scanResult,
-      scannedAt: scan.scannedAt,
-    }));
+    if (requestedPage !== undefined && requestedLimit !== undefined) {
+      const [pagedRows, total] = await query
+        .skip((requestedPage - 1) * requestedLimit)
+        .take(requestedLimit)
+        .getManyAndCount();
+      rows = pagedRows;
+      totalCount = total;
+    } else {
+      rows = await query.getMany();
+      totalCount = rows.length;
+    }
 
+    const records = rows.map((scan) => {
+      const organizer = scan.event?.organizer ?? null;
+      const scanner = scan.scannedByAdmin ?? null;
+      return {
+        id: scan.id,
+        publicId: scan.publicId ?? null,
+        registrationId: scan.registrationId,
+        registrationPublicId:
+          scan.registration?.publicId ?? scan.registrationPublicIdSnapshot ?? null,
+        registrationActive: Boolean(scan.registration && !scan.registration.deletedAt),
+        eventId: scan.eventId,
+        eventPublicId: scan.event?.publicId ?? null,
+        organizerId: organizer?.id ?? scan.event?.organizerId ?? null,
+        organizerPublicId: organizer?.publicId ?? null,
+        organizerName: this.formatStaffDisplayName(organizer),
+        passId: scan.passId,
+        scannedByAdminId: scan.scannedByAdminId,
+        scannedByPublicId: scanner?.publicId ?? null,
+        scannedByName: this.formatStaffDisplayName(scanner),
+        scannedByEmail: scanner?.email ?? null,
+        scannedByRole: scanner?.role ? normalizeUserRole(scanner.role) : null,
+        attendeeName: scan.attendeeName,
+        email: scan.email,
+        phone: scan.phone,
+        eventName: scan.eventNameSnapshot,
+        passName: scan.passNameSnapshot,
+        selectedDate: scan.selectedDate,
+        slotStartTime: scan.slotStartTimeSnapshot,
+        slotEndTime: scan.slotEndTimeSnapshot,
+        quantity: scan.quantity,
+        scanNumber: scan.scanNumber,
+        scanResult: scan.scanResult,
+        failureReason: scan.failureReason ?? null,
+        verificationMethod: scan.verificationMethod ?? 'camera',
+        inputTokenPreview: scan.inputTokenPreview ?? null,
+        scannedAt: scan.scannedAt,
+      };
+    });
+
+    const scannerFacetMap = new Map<
+      number,
+      { id: number; publicId: string | null; name: string; role: string | null }
+    >();
+    const organizerFacetMap = new Map<
+      number,
+      { id: number; publicId: string | null; name: string }
+    >();
+    for (const record of records) {
+      if (record.scannedByAdminId && record.scannedByName) {
+        scannerFacetMap.set(record.scannedByAdminId, {
+          id: record.scannedByAdminId,
+          publicId: record.scannedByPublicId,
+          name: record.scannedByName,
+          role: record.scannedByRole,
+        });
+      }
+      if (record.organizerId && record.organizerName) {
+        organizerFacetMap.set(record.organizerId, {
+          id: record.organizerId,
+          publicId: record.organizerPublicId,
+          name: record.organizerName,
+        });
+      }
+    }
+
+    const effectiveLimit = requestedLimit ?? Math.max(1, totalCount);
     return {
       records,
       summary: {
         ...summary,
-        filteredCount: records.length,
+        filteredCount: totalCount,
+      },
+      facets: {
+        scanners: [...scannerFacetMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
+        organizers: [...organizerFacetMap.values()].sort((a, b) =>
+          a.name.localeCompare(b.name),
+        ),
+      },
+      pagination: {
+        page: requestedPage ?? 1,
+        limit: effectiveLimit,
+        total: totalCount,
+        pageCount: Math.max(1, Math.ceil(totalCount / effectiveLimit)),
       },
     };
   }
 
-  async getDeletedScanHistory() {
+  async getDeletedScanHistory(actor?: ActorContext) {
     if (!this.qrScanHistoryRepository) {
       return [];
     }
+
+    const ownedIds = this.isOrganizerScope(actor)
+      ? new Set(await this.getOwnedEventIds(actor!))
+      : null;
 
     const deletedScans = await this.qrScanHistoryRepository.find({
       withDeleted: true,
@@ -1488,33 +2951,56 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    return deletedScans.map((scan) => ({
-      id: scan.id,
-      registrationId: scan.registrationId,
-      eventId: scan.eventId,
-      passId: scan.passId,
-      scannedByAdminId: scan.scannedByAdminId,
-      attendeeName: scan.attendeeName,
-      email: scan.email,
-      phone: scan.phone,
-      eventName: scan.eventNameSnapshot,
-      passName: scan.passNameSnapshot,
-      selectedDate: scan.selectedDate,
-      slotStartTime: scan.slotStartTimeSnapshot,
-      slotEndTime: scan.slotEndTimeSnapshot,
-      quantity: scan.quantity,
-      scanNumber: scan.scanNumber,
-      scanResult: scan.scanResult,
-      scannedAt: scan.scannedAt,
-      deletedAt: scan.deletedAt,
-    }));
+    return deletedScans
+      .filter((scan) => !ownedIds || (scan.eventId != null && ownedIds.has(scan.eventId)))
+      .map((scan) => ({
+        id: scan.id,
+        publicId: scan.publicId ?? null,
+        registrationId: scan.registrationId,
+        registrationPublicId: scan.registrationPublicIdSnapshot ?? null,
+        eventId: scan.eventId,
+        passId: scan.passId,
+        scannedByAdminId: scan.scannedByAdminId,
+        attendeeName: scan.attendeeName,
+        email: scan.email,
+        phone: scan.phone,
+        eventName: scan.eventNameSnapshot,
+        passName: scan.passNameSnapshot,
+        selectedDate: scan.selectedDate,
+        slotStartTime: scan.slotStartTimeSnapshot,
+        slotEndTime: scan.slotEndTimeSnapshot,
+        quantity: scan.quantity,
+        scanNumber: scan.scanNumber,
+        scanResult: scan.scanResult,
+        scannedAt: scan.scannedAt,
+        deletedAt: scan.deletedAt,
+      }));
   }
 
-  async softDeleteScanHistoryRecord(scanId: number): Promise<{ deleted: true }> {
+  private async assertScanRecordOwnership(
+    record: { eventId?: number | null },
+    actor?: ActorContext,
+  ): Promise<void> {
+    if (!this.isOrganizerScope(actor)) return;
+    if (!record.eventId || !this.eventRepository) {
+      throw new ForbiddenException('You do not have access to this scan record');
+    }
+    const event = await this.eventRepository.findOne({
+      where: { id: record.eventId },
+      withDeleted: true,
+    });
+    this.assertEventOwnership(event, actor);
+  }
+
+  async softDeleteScanHistoryRecord(
+    scanIdOrPublicId: number | string,
+    actor?: ActorContext,
+  ): Promise<{ deleted: true }> {
     if (!this.qrScanHistoryRepository) {
       throw new Error('QR scan history repository is not configured');
     }
 
+    const scanId = await this.resolveScanId(scanIdOrPublicId);
     const record = await this.qrScanHistoryRepository.findOne({
       where: { id: scanId },
     });
@@ -1522,16 +3008,21 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (!record) {
       throw new NotFoundException('Scan history record not found');
     }
+    await this.assertScanRecordOwnership(record, actor);
 
     await this.qrScanHistoryRepository.softDelete(scanId);
     return { deleted: true };
   }
 
-  async restoreScanHistoryRecord(scanId: number): Promise<void> {
+  async restoreScanHistoryRecord(
+    scanIdOrPublicId: number | string,
+    actor?: ActorContext,
+  ): Promise<void> {
     if (!this.qrScanHistoryRepository) {
       throw new Error('QR scan history repository is not configured');
     }
 
+    const scanId = await this.resolveScanId(scanIdOrPublicId, true);
     const record = await this.qrScanHistoryRepository.findOne({
       where: { id: scanId },
       withDeleted: true,
@@ -1540,6 +3031,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (!record) {
       throw new NotFoundException('Scan history record not found');
     }
+    await this.assertScanRecordOwnership(record, actor);
 
     if (!record.deletedAt) {
       throw new BadRequestException('Scan history record is not deleted');
@@ -1548,11 +3040,15 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     await this.qrScanHistoryRepository.restore(scanId);
   }
 
-  async permanentlyDeleteScanHistoryRecord(scanId: number): Promise<void> {
+  async permanentlyDeleteScanHistoryRecord(
+    scanIdOrPublicId: number | string,
+    actor?: ActorContext,
+  ): Promise<void> {
     if (!this.qrScanHistoryRepository) {
       throw new Error('QR scan history repository is not configured');
     }
 
+    const scanId = await this.resolveScanId(scanIdOrPublicId, true);
     const record = await this.qrScanHistoryRepository.findOne({
       where: { id: scanId },
       withDeleted: true,
@@ -1561,26 +3057,44 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (!record) {
       throw new NotFoundException('Scan history record not found');
     }
+    await this.assertScanRecordOwnership(record, actor);
 
     await this.qrScanHistoryRepository.delete(scanId);
   }
 
-  async getRegistrationById(id: number) {
+  async getRegistrationById(idOrPublicId: number | string, actor?: ActorContext) {
+    const where = this.buildRegistrationWhere(idOrPublicId);
     const registration = await this.registrationRepository.findOne({
-      where: { id },
-      relations: { event: true, pass: true, timeSlot: true } as any,
+      where,
+      relations: { event: true, pass: true, timeSlot: true, user: true } as any,
     });
 
     if (!registration) {
       throw new NotFoundException('Registration not found');
     }
+    if (this.isOrganizerScope(actor)) {
+      if (registration.event) {
+        this.assertEventOwnership(registration.event, actor);
+      } else if (registration.eventId && this.eventRepository) {
+        const event = await this.eventRepository.findOne({
+          where: { id: registration.eventId },
+          withDeleted: true,
+        });
+        this.assertEventOwnership(event, actor);
+      } else {
+        throw new ForbiddenException('You do not have access to this registration');
+      }
+    }
     return {
       ...registration,
+      publicId: registration.publicId ?? null,
+      userPublicId: registration.user?.publicId ?? null,
       slotStartTime: registration.slotStartTimeSnapshot,
       slotEndTime: registration.slotEndTimeSnapshot,
       event: registration.event
         ? {
           id: registration.event.id,
+          publicId: registration.event.publicId ?? null,
           name: registration.eventNameSnapshot ??
             registration.event.name ??
             'Deleted event',
@@ -1590,11 +3104,13 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         }
         : {
           id: null,
+          publicId: null,
           name: registration.eventNameSnapshot ?? 'Deleted event',
         },
       pass: registration.pass
         ? {
           id: registration.pass.id,
+          publicId: registration.pass.publicId ?? null,
           name: (registration.passNameSnapshot !== 'Deleted pass'
             ? registration.passNameSnapshot
             : null) ??
@@ -1605,6 +3121,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         }
         : {
           id: null,
+          publicId: null,
           name: (registration.passNameSnapshot !== 'Deleted pass'
             ? registration.passNameSnapshot
             : null) ?? 'Deleted pass',
@@ -1613,7 +3130,11 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async softDeleteEvent(id: number): Promise<{ deleted: true }> {
+  async softDeleteEvent(
+    idOrPublicId: number | string,
+    actor?: ActorContext,
+  ): Promise<{ deleted: true }> {
+    const id = await this.resolveEventId(idOrPublicId);
     await this.dataSource.transaction(async (manager) => {
       const eventRepo = manager.getRepository(EventEntity);
       const passRepo = manager.getRepository(EventPass);
@@ -1625,6 +3146,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       if (!event) {
         throw new NotFoundException('Event not found');
       }
+      this.assertEventOwnership(event, actor);
 
       const activePasses = await passRepo.find({
         where: { eventId: id },
@@ -1676,7 +3198,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async restoreEvent(id: number): Promise<void> {
+  async restoreEvent(idOrPublicId: number | string, actor?: ActorContext): Promise<void> {
+    const id = await this.resolveEventId(idOrPublicId, true);
     await this.dataSource.transaction(async (manager) => {
       const eventRepo = manager.getRepository(EventEntity);
       const passRepo = manager.getRepository(EventPass);
@@ -1689,6 +3212,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       if (!event) {
         throw new NotFoundException('Event not found');
       }
+      this.assertEventOwnership(event, actor);
 
       if (!event.deletedAt) {
         throw new BadRequestException('Event is not deleted');
@@ -1713,7 +3237,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async permanentlyDeleteEvent(id: number): Promise<void> {
+  async permanentlyDeleteEvent(idOrPublicId: number | string, actor?: ActorContext): Promise<void> {
+    const id = await this.resolveEventId(idOrPublicId, true);
     await this.dataSource.transaction(async (manager) => {
       const eventRepo = manager.getRepository(EventEntity);
       const passRepo = manager.getRepository(EventPass);
@@ -1728,6 +3253,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       if (!event) {
         throw new NotFoundException('Event not found');
       }
+      this.assertEventOwnership(event, actor);
 
       const passes = await passRepo.find({
         where: { eventId: id },
@@ -1781,9 +3307,14 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
   }
 
 
-  async softDeletePass(id: number): Promise<{ deleted: true }> {
+  async softDeletePass(
+    idOrPublicId: number | string,
+    actor?: ActorContext,
+  ): Promise<{ deleted: true }> {
+    const id = await this.resolvePassId(idOrPublicId);
     await this.dataSource.transaction(async (manager) => {
       const passRepo = manager.getRepository(EventPass);
+      const eventRepo = manager.getRepository(EventEntity);
       const registrationRepo = manager.getRepository(EventRegistration);
       const pass = await passRepo.findOne({
         where: { id },
@@ -1791,6 +3322,13 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
       if (!pass) {
         throw new NotFoundException('Pass not found');
+      }
+      if (this.isOrganizerScope(actor)) {
+        const parentEvent = await eventRepo.findOne({
+          where: { id: pass.eventId },
+          withDeleted: true,
+        });
+        this.assertEventOwnership(parentEvent, actor);
       }
 
       const registrations = await registrationRepo.find({
@@ -1817,7 +3355,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async restorePass(id: number): Promise<void> {
+  async restorePass(idOrPublicId: number | string, actor?: ActorContext): Promise<void> {
+    const id = await this.resolvePassId(idOrPublicId, true);
     const pass = await this.passRepository.findOne({
       where: { id },
       withDeleted: true,
@@ -1840,6 +3379,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         'Cannot restore pass because its event is deleted',
       );
     }
+    this.assertEventOwnership(event, actor);
 
     await this.passRepository.restore(id);
 
@@ -1848,9 +3388,11 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async permanentlyDeletePass(id: number): Promise<void> {
+  async permanentlyDeletePass(idOrPublicId: number | string, actor?: ActorContext): Promise<void> {
+    const id = await this.resolvePassId(idOrPublicId, true);
     await this.dataSource.transaction(async (manager) => {
       const passRepo = manager.getRepository(EventPass);
+      const eventRepo = manager.getRepository(EventEntity);
       const registrationRepo =
         manager.getRepository(EventRegistration);
 
@@ -1861,6 +3403,13 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
       if (!pass) {
         throw new NotFoundException('Pass not found');
+      }
+      if (this.isOrganizerScope(actor)) {
+        const parentEvent = await eventRepo.findOne({
+          where: { id: pass.eventId },
+          withDeleted: true,
+        });
+        this.assertEventOwnership(parentEvent, actor);
       }
 
       const registrations = await registrationRepo.find({
@@ -1886,14 +3435,25 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
   }
 
 
-  async softDeleteRegistration(id: number): Promise<{ deleted: true }> {
+  async softDeleteRegistration(
+    idOrPublicId: number | string,
+    actor?: ActorContext,
+  ): Promise<{ deleted: true }> {
+    const id = await this.resolveRegistrationId(idOrPublicId);
     await this.dataSource.transaction(async (manager) => {
       const registrationRepository = manager.getRepository(EventRegistration);
+      const eventRepo = manager.getRepository(EventEntity);
       const registration = await registrationRepository.findOne({
         where: { id },
         lock: { mode: 'pessimistic_write' },
       });
       if (!registration) throw new NotFoundException('Registration not found');
+      if (this.isOrganizerScope(actor)) {
+        const parentEvent = registration.eventId
+          ? await eventRepo.findOne({ where: { id: registration.eventId }, withDeleted: true })
+          : null;
+        this.assertEventOwnership(parentEvent, actor);
+      }
 
       if (registration.status === 'pending') {
         registration.status = 'cancelled';
@@ -1908,7 +3468,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async restoreRegistration(id: number): Promise<void> {
+  async restoreRegistration(idOrPublicId: number | string, actor?: ActorContext): Promise<void> {
+    const id = await this.resolveRegistrationId(idOrPublicId, true);
     const registration = await this.registrationRepository.findOne({
       where: { id },
       withDeleted: true,
@@ -1916,6 +3477,12 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
     if (!registration) {
       throw new NotFoundException('Registration not found');
+    }
+    if (this.isOrganizerScope(actor)) {
+      const parentEvent = registration.eventId && this.eventRepository
+        ? await this.eventRepository.findOne({ where: { id: registration.eventId }, withDeleted: true })
+        : null;
+      this.assertEventOwnership(parentEvent, actor);
     }
 
     if (!registration.deletedAt) {
@@ -1925,9 +3492,14 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     await this.registrationRepository.restore(id);
   }
 
-  async permanentlyDeleteRegistration(id: number): Promise<void> {
+  async permanentlyDeleteRegistration(
+    idOrPublicId: number | string,
+    actor?: ActorContext,
+  ): Promise<void> {
+    const id = await this.resolveRegistrationId(idOrPublicId, true);
     await this.dataSource.transaction(async (manager) => {
       const registrationRepository = manager.getRepository(EventRegistration);
+      const eventRepo = manager.getRepository(EventEntity);
       const registration = await registrationRepository.findOne({
         where: { id },
         withDeleted: true,
@@ -1936,6 +3508,12 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
       if (!registration) {
         throw new NotFoundException('Registration not found');
+      }
+      if (this.isOrganizerScope(actor)) {
+        const parentEvent = registration.eventId
+          ? await eventRepo.findOne({ where: { id: registration.eventId }, withDeleted: true })
+          : null;
+        this.assertEventOwnership(parentEvent, actor);
       }
 
       if (registration.status !== 'cancelled') {

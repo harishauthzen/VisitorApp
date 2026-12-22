@@ -5,15 +5,17 @@ import { Repository } from 'typeorm';
 import { User } from './user.entity.js';
 import { CreateUserDto } from './dto/createUser.dto.js';
 import { EventRegistration } from '../events/event-registration.entity.js';
+import { parseEntityIdentifier, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
 type UserProfile = Pick<
     User,
-    'id' | 'email' | 'phone' | 'firstName' | 'lastName' | 'gender' | 'city' | 'company'
+    'id' | 'publicId' | 'email' | 'phone' | 'firstName' | 'lastName' | 'gender' | 'city' | 'company'
 >;
 
 function toUserProfile(user: User): UserProfile {
     return {
         id: user.id,
+        publicId: user.publicId ?? null,
         email: user.email,
         phone: user.phone,
         firstName: user.firstName,
@@ -110,18 +112,22 @@ export class UsersService {
 
         const events = registratedEvents.map((registration) => ({
             id: registration.id,
+            publicId: registration.publicId ?? null,
             eventId: registration.eventId,
             userId: registration.userId,
             attendeeName: registration.attendeeName,
             phone: registration.phone,
             event: {
                 id: registration.eventId,
+                publicId: registration.event?.publicId ?? null,
                 name: registration.event?.name ??
                     registration.eventNameSnapshot ??
                     'Deleted event',
                 location: registration.event?.location ?? null,
             },
             pass: {
+                id: registration.passId,
+                publicId: registration.pass?.publicId ?? null,
                 name: registration.pass?.name ??
                     registration.passNameSnapshot ??
                     'Deleted pass',
@@ -142,11 +148,10 @@ export class UsersService {
         return events;
     }
 
-    async getRegisteredEventDetails(userId: number, registrationId: number) {
+    async getRegisteredEventDetails(userId: number, registrationIdOrPublicId: number | string) {
+        const lookup = parseEntityIdentifier(registrationIdOrPublicId, PUBLIC_ID_PREFIXES.registration);
         const registration = await this.registrationRepository.findOne({
-            where: {
-                id: registrationId,
-            },
+            where: lookup.publicId ? { publicId: lookup.publicId } : { id: lookup.id },
             relations: { event: true, pass: true, timeSlot: true }
         });
 
@@ -156,6 +161,7 @@ export class UsersService {
 
         const registrationDetails = {
             id: registration.id,
+            publicId: registration.publicId ?? null,
             eventId: registration.eventId,
             userId: registration.userId,
             attendeeName: registration.attendeeName,
@@ -163,12 +169,15 @@ export class UsersService {
             phone: registration.phone,
             event: {
                 id: registration.eventId,
+                publicId: registration.event?.publicId ?? null,
                 name: registration.event?.name ??
                     registration.eventNameSnapshot ??
                     'Deleted event',
                 location: registration.event?.location ?? null,
             },
             pass: {
+                id: registration.passId,
+                publicId: registration.pass?.publicId ?? null,
                 name: registration.pass?.name ??
                     registration.passNameSnapshot ??
                     'Deleted pass',

@@ -7,6 +7,7 @@ import {
     Req,
     UseGuards,
 } from '@nestjs/common';
+import { AuthGuard } from '@nestjs/passport';
 
 import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login-dto.js';
@@ -67,6 +68,21 @@ export class AuthController {
     @Post('login')
     loginUser(@Body() dto: LoginDto) {
         return this.authService.loginUser(dto);
+    }
+
+    @Get('me')
+    @UseGuards(AuthGuard(['admin-jwt', 'user-jwt']))
+    getCurrentSession(@Req() req: any) {
+        return {
+            id: req.user.id,
+            publicId: req.user.publicId ?? null,
+            email: req.user.email,
+            firstName: req.user.firstName ?? null,
+            lastName: req.user.lastName ?? null,
+            role: req.user.role,
+            isActive: req.user.isActive !== false,
+            permissions: req.user.permissions ?? null,
+        };
     }
 
     @Post('forgot-password')

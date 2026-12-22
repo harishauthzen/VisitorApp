@@ -1,21 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import NameInput from './NameInput.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
+import EventImage from './EventImage.jsx'
 import { sanitizeName } from '../utils/nameText.js'
 import { formatDateKey, getBrowserTimeZone, getDateTimeParts } from '../utils/eventTime.js'
 import { formatEventTimestamp, getEventStateMeta } from '../utils/eventState.js'
 import { downloadEventTicket } from '../utils/ticketDownload.js'
+import { formatEntityRef } from '../utils/publicId.js'
 import { QRCodeSVG } from 'qrcode.react'
 
-const eventImages = [
-  'photo-1506157786151-b8491531f063',
-  'photo-1514525253161-7a46d19cd819',
-  'photo-1511795409834-ef04bbd61622',
-  'photo-1492684223066-81342ee5ff30',
-]
-
-function imageUrl(id, width = 1000) {
-  return `https://images.unsplash.com/${id}?auto=format&fit=crop&w=${width}&q=82`
+function getOrganizerInitials(organizer) {
+  const raw = organizer?.name || organizer?.company || organizer?.email || 'O'
+  return String(raw)
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase() || 'O'
 }
 
 function dateLabel(value, options = { month: 'short', day: 'numeric', year: 'numeric' }, timeZone) {
@@ -112,7 +114,7 @@ function Header({ visitor, scrolled, scrollProgressRef }) {
         <span>gather<span className="brand-period">.</span></span>
       </a>
       <div className="header-actions">
-        {visitor.role === 'admin' && <button className="return-user-button" onClick={visitor.returnToAdmin}>← <span>Admin panel</span></button>}
+        {visitor.isStaff && <button className="return-user-button" onClick={visitor.returnToAdmin}>← <span>{visitor.isSuperAdmin ? 'Super Admin' : visitor.role === 'gate_staff' ? 'Gate scanner' : 'Organizer panel'}</span></button>}
         {visitor.token ? (
           <div className="account-menu" ref={profileMenuRef} onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setProfileMenuOpen(false)
@@ -125,7 +127,7 @@ function Header({ visitor, scrolled, scrollProgressRef }) {
                 <span className="profile-popover-avatar" aria-hidden="true">{visitor.email?.[0]?.toUpperCase() || 'V'}</span>
                 <div className="profile-popover-meta">
                   <strong>{visitor.email || 'Gather account'}</strong>
-                  <span className="profile-popover-role">{visitor.role === 'admin' ? 'Administrator' : 'Visitor account'}</span>
+                  <span className="profile-popover-role">{visitor.isSuperAdmin ? 'Super Admin' : visitor.role === 'organizer' ? 'Event Organizer' : visitor.role === 'gate_staff' ? 'Gate Staff' : 'Visitor account'}</span>
                 </div>
               </div>
               <div className="profile-popover-divider" />
@@ -166,8 +168,7 @@ function Header({ visitor, scrolled, scrollProgressRef }) {
 }
 
 function Hero({ featuredEvent, onExplore, onOpenFeatured }) {
-  const featuredMeta = featuredEvent ? getEventStateMeta(featuredEvent) : null
-  const canOpenFeatured = Boolean(featuredEvent && featuredMeta?.bookingState !== 'ended' && onOpenFeatured)
+  const canOpenFeatured = Boolean(featuredEvent && onOpenFeatured)
 
   return (
     <section className="hero" id="top">
@@ -199,13 +200,21 @@ function Hero({ featuredEvent, onExplore, onOpenFeatured }) {
         </div>
       </div>
       <div className={`hero-visual${canOpenFeatured ? ' is-interactive' : ''}`} role="region" aria-label="Featured live event">
-        <img src={imageUrl('photo-1506157786151-b8491531f063', 1400)} alt="A crowd gathered beneath the lights at a live event" />
+        <EventImage
+          event={featuredEvent}
+          slot="hero"
+          alt={featuredEvent ? `${featuredEvent.name} featured event` : 'A crowd gathered beneath the lights at a live event'}
+        />
         <div className="hero-image-shade" />
         <div className="image-caption">
           <div className="image-caption-copy">
             <span className="caption-kicker">THE NEXT GOOD PLAN</span>
             <strong>{featuredEvent?.name || 'A little more life, together.'}</strong>
-            <span>{featuredEvent ? `${dateLabel(featuredEvent.startDate)}${featuredEvent.location ? ` · ${featuredEvent.location}` : ''}` : 'Discover experiences worth leaving home for.'}</span>
+            <span>
+              {featuredEvent
+                ? `${dateLabel(featuredEvent.startDate)}${featuredEvent.location ? ` · ${featuredEvent.location}` : ''}${featuredEvent.organizer?.company || featuredEvent.organizer?.name ? ` · By ${featuredEvent.organizer.company || featuredEvent.organizer.name}` : ''}`
+                : 'Discover experiences worth leaving home for.'}
+            </span>
           </div>
           {canOpenFeatured && (
             <button
@@ -225,33 +234,90 @@ function Hero({ featuredEvent, onExplore, onOpenFeatured }) {
 }
 
 function EventCard({ event, index, onOpen }) {
-  const image = eventImages[index % eventImages.length]
   const meta = getEventStateMeta(event)
   const ended = meta.bookingState === 'ended'
   const timeZone = event.timeZone || getBrowserTimeZone()
+  const organizer = event.organizer
+  const organizerName = organizer?.name || organizer?.company || ''
+  const startMonth = dateLabel(event.startDate, { month: 'short' }, timeZone).toUpperCase()
+  const startDay = dateLabel(event.startDate, { day: '2-digit' }, timeZone)
+  const hasValidDate = startMonth !== 'DATE TO BE ANNOUNCED' && /^\d{1,2}$/.test(startDay)
+  const isLiveNow = meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
+  const cardBadgeTone = isLiveNow ? 'ongoing' : meta.tone
   const statusNote = meta.bookingState === 'upcoming' && event.bookingStartDate
     ? `Opens ${formatEventTimestamp(event.bookingStartDate, timeZone)}`
-    : meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
+    : isLiveNow
       ? 'Live now'
-      : ''
+      : ended
+        ? 'Past event'
+        : ''
+  const statusNoteTone = isLiveNow ? 'ongoing' : meta.tone
 
   return (
     <article className={`event-card${ended ? ' event-card-ended' : ''}`}>
-      <button className="event-image-button" disabled={ended} onClick={() => onOpen(event)} aria-label={ended ? `${event.name}, event ended` : `View ${event.name}`}>
-        <img src={imageUrl(image, 900)} alt={`${event.name} event`} loading="lazy" />
-        <span className={`image-category badge-${meta.tone}`}>{meta.visitorCardBadge}</span>
-        {!ended && <span className="image-arrow" aria-hidden="true">↗</span>}
+      <button
+        type="button"
+        className="event-image-button"
+        onClick={() => onOpen(event)}
+        aria-label={ended ? `View past event ${event.name}` : `View ${event.name}`}
+      >
+        <EventImage event={event} slot="card" index={index} alt={`${event.name} event`} loading="lazy" />
+        <span className={`image-category badge-${cardBadgeTone}`}>
+          <i aria-hidden="true" />
+          {meta.visitorCardBadge}
+        </span>
+        {hasValidDate && (
+          <span className="card-date-chip" aria-hidden="true">
+            <small>{startMonth}</small>
+            <strong>{startDay}</strong>
+          </span>
+        )}
+        <span className="image-arrow" aria-hidden="true">↗</span>
       </button>
       <div className="event-card-content">
         <div className="event-card-date-row">
-          <span className="event-card-date">{dateLabel(event.startDate, { month: 'short', day: 'numeric' }, timeZone).toUpperCase()}</span>
-          {statusNote && <span className={`event-card-state-note tone-${meta.tone}`}>{statusNote}</span>}
+          <span className="event-card-date">
+            {dateLabel(event.startDate, { month: 'short', day: 'numeric', year: 'numeric' }, timeZone)}
+            {timeLabel(event.startDate, timeZone) ? ` · ${timeLabel(event.startDate, timeZone)}` : ''}
+          </span>
+          {statusNote && <span className={`event-card-state-note tone-${statusNoteTone}`}>{statusNote}</span>}
         </div>
-        <h3>{event.name}</h3>
+        <h3>
+          <button type="button" className="event-card-title-link" onClick={() => onOpen(event)}>
+            {event.name}
+          </button>
+        </h3>
         <p className="event-card-description">{event.description || 'A good reason to get out, meet up, and make a day of it.'}</p>
+        {organizerName && (
+          <div className="event-card-organizer-minimal" aria-label={`Organized by ${organizerName}`}>
+            <span className="card-organizer-logo" aria-hidden="true">
+              {getOrganizerInitials(organizer)}
+            </span>
+            <span className="card-organizer-host-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6l-8-3Z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </span>
+            <span className="card-organizer-name" title={organizerName}>{organizerName}</span>
+          </div>
+        )}
         <div className="event-card-meta">
-          <span><span className="meta-pin" aria-hidden="true">⌖</span>{event.location || 'Location to be announced'}</span>
-          <button disabled={ended} onClick={() => onOpen(event)} aria-label={ended ? `${event.name}, event ended` : `Details for ${event.name}`}>{ended ? 'Ended' : 'Details'} {!ended && <span aria-hidden="true">→</span>}</button>
+          <span className="event-card-location" title={event.location || 'Location to be announced'}>
+            <svg className="card-meta-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" />
+              <circle cx="12" cy="10" r="2.5" />
+            </svg>
+            <span>{event.location || 'Location to be announced'}</span>
+          </span>
+          <button
+            type="button"
+            className={`event-card-cta-pill${ended ? ' is-archive' : ''}`}
+            onClick={() => onOpen(event)}
+            aria-label={ended ? `View past details for ${event.name}` : `Details for ${event.name}`}
+          >
+            {ended ? 'View details' : 'Explore'} <span aria-hidden="true">→</span>
+          </button>
         </div>
       </div>
     </article>
@@ -263,9 +329,18 @@ function EventDetails({ event, loading, onClose, onReserve }) {
   if (!event) return <section className="event-detail-page"><div className="event-detail-state"><h1>Event unavailable</h1><button className="secondary-button" onClick={onClose}>Back to events</button></div></section>
 
   const passes = Array.isArray(event.passes) ? event.passes.filter((pass) => pass.isActive !== false) : []
-  const image = eventImages[(Number(event.id) || 0) % eventImages.length]
   const timeZone = event.timeZone || getBrowserTimeZone()
   const meta = getEventStateMeta(event)
+  const ended = meta.bookingState === 'ended'
+  const isLiveNow = meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
+  const heroTone = isLiveNow ? 'ongoing' : meta.tone
+  const heroStatusLabel = isLiveNow ? 'Live Now · Open' : meta.label
+  const organizer = event.organizer
+  const hasOrganizerDetails = Boolean(
+    organizer && (organizer.name || organizer.company || organizer.email || organizer.phone),
+  )
+  const dateRangeLabel = `${dateLabel(event.startDate, undefined, timeZone)}${event.endDate && getDateTimeParts(event.endDate, timeZone).date !== getDateTimeParts(event.startDate, timeZone).date ? ` – ${dateLabel(event.endDate, undefined, timeZone)}` : ''}`
+  const startTimeFormatted = timeLabel(event.startDate, timeZone) || 'See event schedule'
   const bookingWindowSummary = event.bookingStartDate && event.bookingEndDate
     ? `${formatEventTimestamp(event.bookingStartDate, timeZone)} – ${formatEventTimestamp(event.bookingEndDate, timeZone)}`
     : event.bookingStartDate
@@ -273,66 +348,318 @@ function EventDetails({ event, loading, onClose, onReserve }) {
       : event.bookingEndDate
         ? `Open until ${formatEventTimestamp(event.bookingEndDate, timeZone)}`
         : ''
+  const startingPrice = passes.length
+    ? Math.min(...passes.map((pass) => Number(event.dynamicPricingEnabled && !event.timeSlotsEnabled ? (pass.currentPrice ?? pass.price) : pass.price) || 0))
+    : null
+  const canJumpToPasses = meta.canBook && passes.length > 0
 
   return (
-    <article className="event-detail-page">
+    <article className={`event-detail-page${ended ? ' is-ended-event' : ''}`}>
       <div className="event-detail-toolbar">
-        <button className="event-back-button" onClick={onClose}>← <span>All events</span></button>
-        <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
+        <button type="button" className="event-back-button" onClick={onClose}>← <span>All events</span></button>
+        <div className="event-detail-toolbar-badges">
+          {event.publicId && <span className="visitor-reg-ref">{event.publicId}</span>}
+          <span className={`visitor-event-pill tone-${heroTone}`}><i aria-hidden="true" />{heroStatusLabel}</span>
+        </div>
       </div>
-      <div className="event-detail-hero">
-        <img src={imageUrl(image, 1600)} alt={`${event.name} event`} />
+
+      <div className={`event-detail-hero${ended ? ' is-ended-hero' : ''}`}>
+        <EventImage event={event} slot="banner" alt={`${event.name} event banner`} />
         <div className="event-detail-hero-shade" />
-        <div className="event-detail-title"><span className="detail-kicker">GATHER EXPERIENCE</span><h1>{event.name}</h1><p>{event.location || 'Location to be announced'}</p></div>
+        <div className="event-detail-title">
+          <div className="event-detail-hero-top">
+            <span className="detail-kicker">
+              {organizer?.company ? `PRESENTED BY ${organizer.company.toUpperCase()}` : 'GATHER EXPERIENCE'}
+            </span>
+            <span className={`hero-status-chip tone-${heroTone}`}>
+              <i aria-hidden="true" />{heroStatusLabel}
+            </span>
+          </div>
+          <h1>{event.name}</h1>
+          <div className="event-detail-hero-pills">
+            <span className="hero-meta-pill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" />
+              </svg>
+              {dateRangeLabel}
+            </span>
+            <span className="hero-meta-pill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" />
+              </svg>
+              {event.location || 'Location to be announced'}
+            </span>
+            {organizer?.name && (
+              <span className="hero-meta-pill">
+                <span className="hero-meta-logo" aria-hidden="true">{getOrganizerInitials(organizer)}</span>
+                Hosted by {organizer.name}
+              </span>
+            )}
+          </div>
+        </div>
       </div>
+
       <div className="event-detail-body">
-        <section className="event-overview">
-          <ScrollReveal className="event-date-facts">
-            <div><span>DATES</span><strong>{dateLabel(event.startDate, undefined, timeZone)}{event.endDate && getDateTimeParts(event.endDate, timeZone).date !== getDateTimeParts(event.startDate, timeZone).date ? ` – ${dateLabel(event.endDate, undefined, timeZone)}` : ''}</strong></div>
-            <div><span>START TIME · {timeZone}</span><strong>{timeLabel(event.startDate, timeZone) || 'See event schedule'}</strong></div>
-            <div><span>LOCATION</span><strong>{event.location || 'To be announced'}</strong></div>
-            <div><span>BOOKING STATUS</span><strong className={`detail-state-${meta.tone}`}>{meta.label}</strong></div>
-            {bookingWindowSummary && (
-              <div className="event-booking-window-fact">
-                <span>BOOKING WINDOW</span>
-                <strong>{bookingWindowSummary}</strong>
+        {ended && (
+          <ScrollReveal className="event-ended-callout" role="status">
+            <div className="event-ended-callout-copy">
+              <span className="visitor-event-pill tone-ended"><i aria-hidden="true" />Event Ended</span>
+              <div>
+                <strong>This event has already taken place.</strong>
+                <p>Ticket reservations and booking actions are disabled. Need assistance with a past booking or enquiry? You can still contact the organizer directly.</p>
               </div>
+            </div>
+            {hasOrganizerDetails && (
+              <a className="secondary-button ended-help-jump" href="#event-organizer-help">
+                Contact organizer ↓
+              </a>
             )}
           </ScrollReveal>
-          <ScrollReveal className="event-description-block"><p className="eyebrow">ABOUT THIS EVENT</p><h2>A day worth showing up for.</h2><p>{event.description || 'Event details will be added soon.'}</p></ScrollReveal>
-        </section>
-        <section className="event-passes-section">
-          <ScrollReveal className="passes-section-heading"><div><p className="eyebrow">PICK YOUR EXPERIENCE</p><h2>Passes & inclusions</h2></div><span>{passes.length} {passes.length === 1 ? 'pass type' : 'pass types'}</span></ScrollReveal>
-          {!meta.canBook && (
-            <ScrollReveal className={`event-booking-banner tone-${meta.tone}`}>
-              <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
-              <p>{meta.bookingMessage}</p>
+        )}
+
+        <div className="event-detail-grid">
+          <div className="event-detail-main">
+            <ScrollReveal className="event-facts-bento" aria-label="Event key facts">
+              <div className="event-fact-tile">
+                <span className="fact-tile-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" />
+                  </svg>
+                </span>
+                <div>
+                  <span>DATES</span>
+                  <strong>{dateRangeLabel}</strong>
+                </div>
+              </div>
+              <div className="event-fact-tile">
+                <span className="fact-tile-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+                  </svg>
+                </span>
+                <div>
+                  <span>START TIME · {timeZone}</span>
+                  <strong>{startTimeFormatted}</strong>
+                </div>
+              </div>
+              <div className="event-fact-tile">
+                <span className="fact-tile-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" />
+                  </svg>
+                </span>
+                <div>
+                  <span>VENUE / LOCATION</span>
+                  <strong>{event.location || 'To be announced'}</strong>
+                </div>
+              </div>
+              <div className="event-fact-tile">
+                <span className="fact-tile-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6l-8-3Z" /><path d="m9 12 2 2 4-4" />
+                  </svg>
+                </span>
+                <div>
+                  <span>BOOKING STATUS</span>
+                  <strong className={`detail-state-${meta.tone}`}>{meta.label}</strong>
+                </div>
+              </div>
+              {bookingWindowSummary && (
+                <div className="event-fact-tile is-wide">
+                  <span className="fact-tile-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 12h14M13 6l6 6-6 6" />
+                    </svg>
+                  </span>
+                  <div>
+                    <span>BOOKING WINDOW</span>
+                    <strong>{bookingWindowSummary}</strong>
+                  </div>
+                </div>
+              )}
             </ScrollReveal>
-          )}
-          {passes.length ? <div className="event-pass-grid">{passes.map((pass) => {
-            const remaining = event.timeSlotsEnabled
-              ? Number(pass.totalSlots || 0)
-              : Math.max(0, Number(pass.totalSlots || 0) - Number(pass.soldSlots || 0))
-            const soldOut = remaining === 0
-            const capacity = !event.timeSlotsEnabled && Number(pass.totalSlots || 0) > 0
-              ? Math.min(100, Number(pass.soldSlots || 0) / Number(pass.totalSlots) * 100)
-              : 0
-            const disabled = soldOut || !meta.canBook
-            const buttonLabel = soldOut ? 'Sold out' : meta.canBook ? 'Reserve this pass' : meta.ctaLabel
-            return <ScrollReveal className="event-pass-reveal" key={pass.id}>
-              <article className="event-pass-card">
-                <div className="event-pass-topline"><span>PASS {String(pass.id).padStart(2, '0')}</span><strong>{formatPrice(event.dynamicPricingEnabled && !event.timeSlotsEnabled ? pass.currentPrice : pass.price)}</strong></div>
-                {event.dynamicPricingEnabled && <p className="event-pass-price-note">{event.timeSlotsEnabled ? 'Price is based on the time selected.' : pass.priceIncreasePercent > 0 ? `Includes a ${pass.priceIncreasePercent}% capacity increase.` : 'Current price may increase as capacity fills.'}</p>}
-                <h3>{pass.name}</h3>
-                <p className="event-pass-inclusion-title">What’s included</p>
-                <p className="event-pass-description">{pass.description || 'Pass details have not been provided.'}</p>
-                <div className="event-pass-capacity"><div><span>{soldOut ? 'Sold out' : event.timeSlotsEnabled ? `${remaining} places per time slot` : `${remaining} spots remaining`}</span><span>{pass.totalSlots} total</span></div>{!event.timeSlotsEnabled && <div className="capacity-track"><span style={{ width: `${capacity}%` }} /></div>}</div>
-                <button className="primary-button event-pass-cta" disabled={disabled} onClick={() => onReserve(pass)}>{buttonLabel} {!disabled && <span aria-hidden="true">→</span>}</button>
-              </article>
+
+            <ScrollReveal className="event-about-card">
+              <p className="eyebrow">ABOUT THIS EVENT</p>
+              <h2>What to expect</h2>
+              <p className="event-about-copy">{event.description || 'Event details will be added soon.'}</p>
             </ScrollReveal>
-          })}</div> : <ScrollReveal className="event-no-passes"><h3>Passes coming soon</h3><p>Pass information has not been published for this event yet.</p></ScrollReveal>}
-          <p className="pass-facilities-note">Pass inclusions are based on the event organizer’s pass description.</p>
-        </section>
+
+            <section className="event-passes-section" id="event-passes">
+              <ScrollReveal className="passes-section-heading">
+                <div>
+                  <p className="eyebrow">{ended ? 'ARCHIVED PASSES' : 'PICK YOUR EXPERIENCE'}</p>
+                  <h2>Passes &amp; inclusions</h2>
+                </div>
+                <span className="passes-count-badge">{passes.length} {passes.length === 1 ? 'pass type' : 'pass types'}</span>
+              </ScrollReveal>
+              {!meta.canBook && !ended && (
+                <ScrollReveal className={`event-booking-banner tone-${meta.tone}`}>
+                  <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
+                  <p>{meta.bookingMessage}</p>
+                </ScrollReveal>
+              )}
+              {passes.length ? <div className="event-pass-grid">{passes.map((pass) => {
+                const remaining = event.timeSlotsEnabled
+                  ? Number(pass.totalSlots || 0)
+                  : Math.max(0, Number(pass.totalSlots || 0) - Number(pass.soldSlots || 0))
+                const soldOut = remaining === 0
+                const capacity = !event.timeSlotsEnabled && Number(pass.totalSlots || 0) > 0
+                  ? Math.min(100, Number(pass.soldSlots || 0) / Number(pass.totalSlots) * 100)
+                  : 0
+                const disabled = ended || soldOut || !meta.canBook
+                const buttonLabel = ended
+                  ? 'Event ended'
+                  : soldOut
+                    ? 'Sold out'
+                    : meta.canBook
+                      ? 'Reserve this pass'
+                      : meta.ctaLabel
+                return <ScrollReveal className="event-pass-reveal" key={pass.id}>
+                  <article className={`event-pass-card${disabled ? ' is-pass-disabled' : ''}`}>
+                    <div className="event-pass-topline">
+                      <span>{pass.publicId || `PASS ${String(pass.id).padStart(2, '0')}`}</span>
+                      <strong>{formatPrice(event.dynamicPricingEnabled && !event.timeSlotsEnabled ? pass.currentPrice : pass.price)}</strong>
+                    </div>
+                    {event.dynamicPricingEnabled && !ended && (
+                      <p className="event-pass-price-note">
+                        {event.timeSlotsEnabled
+                          ? 'Price is based on the time selected.'
+                          : pass.priceIncreasePercent > 0
+                            ? `Includes a ${pass.priceIncreasePercent}% capacity increase.`
+                            : 'Current price may increase as capacity fills.'}
+                      </p>
+                    )}
+                    <h3>{pass.name}</h3>
+                    <p className="event-pass-inclusion-title">What’s included</p>
+                    <p className="event-pass-description">{pass.description || 'Pass details have not been provided.'}</p>
+                    <div className="event-pass-capacity">
+                      <div>
+                        <span>{ended ? 'Booking closed' : soldOut ? 'Sold out' : event.timeSlotsEnabled ? `${remaining} places per time slot` : `${remaining} spots remaining`}</span>
+                        <span>{pass.totalSlots} total</span>
+                      </div>
+                      {!event.timeSlotsEnabled && <div className="capacity-track"><span style={{ width: `${capacity}%` }} /></div>}
+                    </div>
+                    <button
+                      type="button"
+                      className="primary-button event-pass-cta"
+                      disabled={disabled}
+                      onClick={() => { if (!disabled) onReserve(pass) }}
+                    >
+                      {buttonLabel} {!disabled && <span aria-hidden="true">→</span>}
+                    </button>
+                  </article>
+                </ScrollReveal>
+              })}</div> : <ScrollReveal className="event-no-passes"><h3>{ended ? 'No passes available' : 'Passes coming soon'}</h3><p>{ended ? 'This event has ended and passes are no longer available.' : 'Pass information has not been published for this event yet.'}</p></ScrollReveal>}
+              <p className="pass-facilities-note">Pass inclusions are based on the event organizer’s pass description.</p>
+            </section>
+          </div>
+
+          <aside className="event-detail-aside" aria-label="Booking summary and organizer contact">
+            <ScrollReveal className="event-summary-aside-card">
+              <div className="aside-summary-head">
+                <span className="aside-summary-label">{ended ? 'EVENT ARCHIVE' : 'TICKETS & ENTRY'}</span>
+                <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
+              </div>
+              <div className="aside-price-row">
+                <small>{startingPrice != null ? (passes.length > 1 ? 'Starting from' : 'Pass price') : 'Pricing'}</small>
+                <strong>{startingPrice != null ? formatPrice(startingPrice) : 'TBA'}</strong>
+              </div>
+              <p className="aside-summary-note">
+                {ended
+                  ? 'This event has concluded. All reservation buttons are disabled.'
+                  : meta.bookingMessage || 'Select your preferred pass to reserve your spot with instant QR pass delivery.'}
+              </p>
+              <dl className="aside-summary-list">
+                <div>
+                  <dt>Pass options</dt>
+                  <dd>{passes.length}</dd>
+                </div>
+                <div>
+                  <dt>Entry format</dt>
+                  <dd>{event.timeSlotsEnabled ? 'Timed entry slots' : 'Standard day pass'}</dd>
+                </div>
+                <div>
+                  <dt>Schedule</dt>
+                  <dd>{meta.eventPhaseLabel}</dd>
+                </div>
+              </dl>
+              <button
+                type="button"
+                className="primary-button aside-book-button"
+                disabled={!canJumpToPasses}
+                onClick={() => {
+                  if (canJumpToPasses) {
+                    document.getElementById('event-passes')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                }}
+              >
+                {ended
+                  ? 'Event ended'
+                  : canJumpToPasses
+                    ? <>Choose a pass <span aria-hidden="true">↓</span></>
+                    : meta.ctaLabel || 'Booking unavailable'}
+              </button>
+            </ScrollReveal>
+
+            {hasOrganizerDetails && (
+              <ScrollReveal className="event-organizer-card" id="event-organizer-help" aria-label="Event organizer and enquiry details">
+                <div className="event-organizer-header">
+                  <span className="event-organizer-avatar" aria-hidden="true">
+                    {getOrganizerInitials(organizer)}
+                  </span>
+                  <div className="event-organizer-identity">
+                    <p className="eyebrow">{ended ? 'NEED HELP? CONTACT HOST' : 'EVENT ORGANIZER'}</p>
+                    <h3>{organizer.name || organizer.company || 'Event Organizer'}</h3>
+                    {(organizer.company || organizer.city) && (
+                      <p className="event-organizer-org">
+                        {organizer.company && <span>{organizer.company}</span>}
+                        {organizer.company && organizer.city && <span aria-hidden="true">·</span>}
+                        {organizer.city && <span>{organizer.city}</span>}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <p className="event-organizer-note">
+                  {ended
+                    ? 'Need help with a past ticket, attendance record, or post-event enquiry? Reach out to the organizer directly.'
+                    : 'Have questions about passes, schedules, group bookings, or accessibility? Reach out to the organizer directly.'}
+                </p>
+                <div className="event-organizer-contacts">
+                  {organizer.email && (
+                    <a
+                      className="organizer-contact-chip"
+                      href={`mailto:${organizer.email}?subject=${encodeURIComponent(`Enquiry: ${event.name}`)}`}
+                    >
+                      <span className="organizer-contact-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
+                        </svg>
+                      </span>
+                      <span>
+                        <small>Email organizer</small>
+                        <strong>{organizer.email}</strong>
+                      </span>
+                    </a>
+                  )}
+                  {organizer.phone && (
+                    <a className="organizer-contact-chip" href={`tel:${organizer.phone}`}>
+                      <span className="organizer-contact-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z" />
+                        </svg>
+                      </span>
+                      <span>
+                        <small>Call for enquiry</small>
+                        <strong>{organizer.phone}</strong>
+                      </span>
+                    </a>
+                  )}
+                </div>
+              </ScrollReveal>
+            )}
+          </aside>
+        </div>
       </div>
     </article>
   )
@@ -539,7 +866,7 @@ function BookingDialog({ visitor }) {
   const [selectedTimeSlotId, setSelectedTimeSlotId] = useState('')
   const [slotResult, setSlotResult] = useState(null)
   const pass = visitor.selectedPass
-  const eventId = event?.id
+  const eventId = event?.publicId || event?.id
   const usesTimeSlots = event?.timeSlotsEnabled === true
   const isBookingOpen = visitor.bookingOpen
   const getEventTimeSlots = visitor.getEventTimeSlots
@@ -548,7 +875,7 @@ function BookingDialog({ visitor }) {
     if (!isBookingOpen || !usesTimeSlots || !eventId || !selectedDate) return undefined
 
     let active = true
-    getEventTimeSlots(eventId, selectedDate, pass?.id)
+    getEventTimeSlots(eventId, selectedDate, pass?.publicId || pass?.id)
       .then((result) => {
         if (active) setSlotResult({
           slotDate: selectedDate,
@@ -567,7 +894,7 @@ function BookingDialog({ visitor }) {
       })
 
     return () => { active = false }
-  }, [isBookingOpen, usesTimeSlots, eventId, selectedDate, pass?.id, getEventTimeSlots])
+  }, [isBookingOpen, usesTimeSlots, eventId, selectedDate, pass?.publicId, pass?.id, getEventTimeSlots])
 
   if (!isBookingOpen || !event || !pass) return null
 
@@ -683,7 +1010,7 @@ function DemoPaymentDialog({ visitor }) {
         <div className="demo-payment-summary">
           <div><span>EVENT</span><strong>{registration.event?.name || registration.eventNameSnapshot || visitor.bookingEvent?.name || 'Gather event'}</strong></div>
           <div><span>PASS</span><strong>{registration.pass?.name || registration.passNameSnapshot || visitor.selectedPass?.name || 'Selected pass'} · {registration.quantity} {Number(registration.quantity) === 1 ? 'attendee' : 'attendees'}</strong></div>
-          <div><span>REGISTRATION</span><strong>#{registration.id}</strong></div>
+          <div><span>REGISTRATION</span><strong>{formatEntityRef(registration.publicId, registration.id)}</strong></div>
           <div className="demo-payment-amount"><span>DEMO AMOUNT</span><strong>{formatPrice(registration.amount)}</strong></div>
         </div>
         <div className="demo-payment-actions">
@@ -771,19 +1098,19 @@ function MyEventsPage({ visitor }) {
               <ScrollReveal className="registration-row-reveal" delay={Math.min(index * 70, 280)} key={registration.id || `${registration.event?.name || registration.eventNameSnapshot}-${registration.selectedDate}-${index}`}>
                 <article className={`registration-row row-status-${rowStatus}`}>
                   <div className="registration-date"><strong>{day}</strong><span>{month}</span></div>
-                  <div className="registration-main"><h2>{registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}</h2><p>{registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'}{(registration.pass?.price ?? registration.passPriceSnapshot) != null && ` · ${formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person`} · {registration.quantity} {registration.quantity === 1 ? 'attendee' : 'attendees'}{registration.attendeeName ? ` · ${registration.attendeeName}` : ''}{registration.slotStartTime && ` · ${String(registration.slotStartTime).slice(0, 5)}–${String(registration.slotEndTime).slice(0, 5)}`}</p></div>
+                  <div className="registration-main"><h2>{registration.event?.name || registration.eventNameSnapshot || 'Deleted event'}</h2><p>{registration.publicId ? `${registration.publicId} · ` : ''}{registration.pass?.name || registration.passNameSnapshot || 'Deleted pass'}{(registration.pass?.price ?? registration.passPriceSnapshot) != null && ` · ${formatPrice(registration.pass?.price ?? registration.passPriceSnapshot)} per person`} · {registration.quantity} {registration.quantity === 1 ? 'attendee' : 'attendees'}{registration.attendeeName ? ` · ${registration.attendeeName}` : ''}{registration.slotStartTime && ` · ${String(registration.slotStartTime).slice(0, 5)}–${String(registration.slotEndTime).slice(0, 5)}`}</p></div>
                   <div className="registration-payment"><strong>{formatPrice(registration.amount)}</strong><span>Reservation total</span></div>
                   <div className="registration-status-block">
                     <span className={`registration-status status-${rowStatus}`}><i aria-hidden="true" />{registration.status || 'pending'}</span>
                     {rowStatus === 'pending' && <>
                       <div className="registration-row-quick-actions">
                         <button className="registration-pay-button" onClick={() => visitor.startDemoPayment(registration)}>Confirm payment</button>
-                        <button className="registration-cancel-button" disabled={visitor.submitting} onClick={() => visitor.cancelPendingRegistration(registration.id)}>Cancel</button>
+                        <button className="registration-cancel-button" disabled={visitor.submitting} onClick={() => visitor.cancelPendingRegistration(registration)}>Cancel</button>
                       </div>
                       {registration.holdExpiresAt && <small className="registration-hold-expiry">Hold until {formatDate(registration.holdExpiresAt, true)}</small>}
                     </>}
                   </div>
-                  <button className="visitor-secondary-button row-edit-button registration-view-button" onClick={() => visitor.viewRegistration(registration.id)} aria-label={`View registration ${registration.id}`}><Icon name="eye" /> View</button>
+                  <button className="visitor-secondary-button row-edit-button registration-view-button" onClick={() => visitor.viewRegistration(registration)} aria-label={`View registration ${formatEntityRef(registration.publicId, registration.id)}`}><Icon name="eye" /> View</button>
                 </article>
               </ScrollReveal>
             )
@@ -926,7 +1253,7 @@ function RegistrationDetailsPage({ visitor }) {
         <div className="visitor-reg-title-group">
           <div className="visitor-reg-eyebrow-row">
             <p className="eyebrow">YOUR RESERVATION</p>
-            <span className="visitor-reg-ref">#{registration.id}</span>
+            <span className="visitor-reg-ref">{formatEntityRef(registration.publicId, registration.id)}</span>
           </div>
           <h1>{eventName}</h1>
           <div className="visitor-reg-subtitle">
@@ -966,6 +1293,7 @@ function RegistrationDetailsPage({ visitor }) {
 
             <div className="visitor-reg-section-label">RESERVATION SUMMARY</div>
             <dl className="visitor-reg-dl">
+              <div><dt>Booking ID</dt><dd>{formatEntityRef(registration.publicId, registration.id)}</dd></div>
               <div><dt>Event</dt><dd>{eventName}</dd></div>
               {eventLocation && <div><dt>Venue</dt><dd>{eventLocation}</dd></div>}
               <div><dt>Email</dt><dd>{registration.email || 'Not provided'}</dd></div>
@@ -1019,7 +1347,7 @@ function RegistrationDetailsPage({ visitor }) {
                     type="button"
                     className="secondary-button visitor-reg-cancel-cta"
                     disabled={visitor.submitting}
-                    onClick={() => visitor.cancelPendingRegistration(registration.id)}
+                    onClick={() => visitor.cancelPendingRegistration(registration)}
                   >
                     Cancel reservation
                   </button>
@@ -1042,7 +1370,7 @@ function RegistrationDetailsPage({ visitor }) {
                       : 'Entry pass unavailable'}
                 </h2>
               </div>
-              <span className="visitor-pass-id">#{registration.id}</span>
+              <span className="visitor-pass-id">{formatEntityRef(registration.publicId, registration.id)}</span>
             </div>
 
             <div className="visitor-pass-body">
@@ -1226,8 +1554,9 @@ function ProfilePage({ visitor }) {
             <Icon name="shield" className="profile-badge-icon" />
             Verified account
           </span>
-          {(profile.city || profile.company || profile.phone) && (
+          {(profile.publicId || profile.city || profile.company || profile.phone) && (
             <div className="profile-identity-facts">
+              {profile.publicId && <div><span>Account ID</span><strong>{profile.publicId}</strong></div>}
               {profile.phone && <div><span>Phone</span><strong>{profile.phone}</strong></div>}
               {profile.city && <div><span>City</span><strong>{profile.city}</strong></div>}
               {profile.company && <div><span>Company</span><strong>{profile.company}</strong></div>}
@@ -1426,7 +1755,7 @@ function VisitorPortal({ visitor }) {
                         event.currentTarget.blur()
                       }
                     }}
-                    placeholder="Search events, places…"
+                    placeholder="Search events, places, organizers…"
                     aria-label="Search events"
                   />
                   {visitor.search ? (
@@ -1563,8 +1892,14 @@ function VisitorPortal({ visitor }) {
           <ScrollReveal className="footer-links-reveal">
             <nav className="footer-links" aria-label="Footer">
             <h2>Explore</h2>
-            <a href="/#events">Upcoming events</a>
-            <a href="/#about">How Gather works</a>
+            <a href="/#events" onClick={(event) => {
+              event.preventDefault()
+              visitor.openHomeSection('events')
+            }}>Upcoming events</a>
+            <a href="/#about" onClick={(event) => {
+              event.preventDefault()
+              visitor.openHomeSection('about')
+            }}>How Gather works</a>
             <button type="button" onClick={() => visitor.openPage('my-events')}>My events</button>
             </nav>
           </ScrollReveal>

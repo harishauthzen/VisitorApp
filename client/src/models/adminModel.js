@@ -102,30 +102,60 @@ export const adminModel = {
     })
   },
 
-  verifyQr(qrToken, token) {
+  verifyQr(qrToken, token, options = {}) {
     return request('/events/registrations/verify-qr', {
       method: 'POST',
       token,
+      signal: options.signal,
       body: JSON.stringify({
         qrToken,
+        ...(options.expectedEventId ? { expectedEventId: options.expectedEventId } : {}),
+        ...(options.verificationMethod ? { verificationMethod: options.verificationMethod } : {}),
+        ...(options.strictScheduleCheck !== undefined
+          ? { strictScheduleCheck: Boolean(options.strictScheduleCheck) }
+          : {}),
+        ...(options.earlyGraceMinutes !== undefined
+          ? { earlyGraceMinutes: Number(options.earlyGraceMinutes) }
+          : {}),
       }),
     })
   },
 
-  getTotalScanCount(token, timeZone) {
-    const query = timeZone ? `?timeZone=${encodeURIComponent(timeZone)}` : ''
+  getTotalScanCount(token, timeZone, eventId) {
+    const params = new URLSearchParams()
+    if (timeZone) params.set('timeZone', timeZone)
+    if (eventId) params.set('eventId', String(eventId))
+    const query = params.toString() ? `?${params.toString()}` : ''
     return request(`/events/registrations/scan-count${query}`, { token, cache: 'no-store' })
+  },
+
+  getCheckInProgress(token, filters = {}) {
+    const params = new URLSearchParams()
+    if (filters.eventId) params.set('eventId', String(filters.eventId))
+    if (filters.date) params.set('date', filters.date)
+    const query = params.toString() ? `?${params.toString()}` : ''
+    return request(`/events/registrations/check-in-progress${query}`, {
+      token,
+      cache: 'no-store',
+    })
   },
 
   async getScanHistory(token, filters = {}) {
     const params = new URLSearchParams()
     if (filters.search) params.set('search', filters.search)
     if (filters.eventId) params.set('eventId', String(filters.eventId))
+    if (filters.organizerId) params.set('organizerId', String(filters.organizerId))
+    if (filters.scannedByAdminId) params.set('scannedByAdminId', String(filters.scannedByAdminId))
     if (filters.result) params.set('result', filters.result)
+    if (filters.method) params.set('method', filters.method)
     if (filters.date) params.set('date', filters.date)
     if (filters.fromDate) params.set('fromDate', filters.fromDate)
     if (filters.toDate) params.set('toDate', filters.toDate)
     if (filters.timeZone) params.set('timeZone', filters.timeZone)
+    if (filters.page) params.set('page', String(filters.page))
+    if (filters.limit) params.set('limit', String(filters.limit))
+    if (filters.sortBy) params.set('sortBy', filters.sortBy)
+    if (filters.sortDir) params.set('sortDir', filters.sortDir)
     const search = params.toString()
     const query = search ? `?${search}` : ''
     try {
@@ -139,8 +169,11 @@ export const adminModel = {
             todayScanCount: 0,
             allowedScanCount: 0,
             repeatedScanCount: 0,
+            rejectedScanCount: 0,
             filteredCount: 0,
           },
+          facets: { scanners: [], organizers: [] },
+          pagination: { page: 1, limit: filters.limit || 25, total: 0, pageCount: 1 },
         }
       }
       throw error
@@ -219,5 +252,105 @@ export const adminModel = {
 
   permanentlyDeleteRegistration(id, token) {
     return request(`/events/registrations/${id}/permanent`, { token, method: 'DELETE' })
+  },
+
+  reassignEventOrganizer(eventId, organizerId, token) {
+    return request(`/events/${eventId}/reassign`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify({ organizerId: Number(organizerId) }),
+    })
+  },
+
+  getPlatformOverview(token) {
+    return request('/admin/platform/overview', { token, cache: 'no-store' })
+  },
+
+  async getOrganizers(token) {
+    const result = await request('/admin/organizers', { token, cache: 'no-store' })
+    return Array.isArray(result) ? result : []
+  },
+
+  createOrganizer(details, token) {
+    return request('/admin/organizers', {
+      token,
+      method: 'POST',
+      body: JSON.stringify(details),
+    })
+  },
+
+  updateOrganizerPermissions(organizerId, permissions, token) {
+    return request(`/admin/organizers/${organizerId}/permissions`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(permissions),
+    })
+  },
+
+  async getUsers(token, filters = {}) {
+    const params = new URLSearchParams()
+    if (filters.role && filters.role !== 'all') params.set('role', filters.role)
+    if (filters.search) params.set('search', filters.search)
+    const search = params.toString()
+    const result = await request(`/admin/users${search ? `?${search}` : ''}`, {
+      token,
+      cache: 'no-store',
+    })
+    return Array.isArray(result) ? result : []
+  },
+
+  updateUserRole(userId, payload, token) {
+    return request(`/admin/users/${userId}/role`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  updateUserStatus(userId, isActive, token) {
+    return request(`/admin/users/${userId}/status`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify({ isActive }),
+    })
+  },
+
+  uploadEventImages(eventId, { cardImage, bannerImage }, token) {
+    const formData = new FormData()
+    if (cardImage) formData.append('cardImage', cardImage)
+    if (bannerImage) formData.append('bannerImage', bannerImage)
+    return request(`/events/${eventId}/images`, {
+      token,
+      method: 'POST',
+      body: formData,
+    })
+  },
+
+  removeEventImage(eventId, slot, token) {
+    return request(`/events/${eventId}/images/${slot}`, {
+      token,
+      method: 'DELETE',
+    })
+  },
+
+  async getGateStaff(token) {
+    const result = await request('/admin/gate-staff', { token, cache: 'no-store' })
+    return Array.isArray(result) ? result : []
+  },
+
+  createGateStaff(details, token) {
+    return request('/admin/gate-staff', {
+      token,
+      method: 'POST',
+      body: JSON.stringify(details),
+    })
+  },
+
+  updateGateStaff(staffId, details, token) {
+    return request(`/admin/gate-staff/${staffId}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(details),
+    })
   },
 }

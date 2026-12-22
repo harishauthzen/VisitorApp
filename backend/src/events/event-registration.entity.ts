@@ -1,4 +1,5 @@
 import {
+  BeforeInsert,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -13,11 +14,15 @@ import type { EventEntity } from './event.entity.js';
 import type { EventPass } from './event-pass.entity.js';
 import type { EventTimeSlot } from './event-time-slot.entity.js';
 import type { User } from '../users/user.entity.js';
+import { generatePublicId, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
 @Entity('event_registrations')
 export class EventRegistration {
   @PrimaryGeneratedColumn()
   id: number;
+
+  @Column({ name: 'public_id', type: 'varchar', length: 32, unique: true, nullable: true })
+  publicId: string | null;
 
   @Column({ name: 'attendee_name' })
   attendeeName: string;
@@ -124,4 +129,11 @@ export class EventRegistration {
 
   @DeleteDateColumn({ name: 'deleted_at', nullable: true })
   deletedAt: Date | null;
+
+  @BeforeInsert()
+  ensurePublicId() {
+    if (!this.publicId) {
+      this.publicId = generatePublicId(PUBLIC_ID_PREFIXES.registration);
+    }
+  }
 }

@@ -16,6 +16,11 @@ import { UserJwtService } from '../jwt/user-jwt.service.js';
 import { OvseService } from '../common/services/ovse.services.js';
 import { OvseVerification } from '../common/services/ovse.entity.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import {
+    getEffectivePermissions,
+    isStaffRole,
+    normalizeUserRole,
+} from './rbac.js';
 
 @Injectable()
 export class AuthService {
@@ -155,6 +160,13 @@ export class AuthService {
                 }
             }
 
+            if (user.isActive === false) {
+                return {
+                    success: false,
+                    message: 'Your account has been suspended. Please contact the platform administrator.',
+                };
+            }
+
             const passwordMatch = await bcrypt.compare(dto.password, user.password);
 
             if (!passwordMatch) {
@@ -164,16 +176,20 @@ export class AuthService {
                 }
             }
 
-            const normalizedRole = user.role?.toLowerCase();
+            const normalizedRole = normalizeUserRole(user.role);
 
-            if (normalizedRole === 'admin') {
-                const accessToken = await this.adminJwtService.generateToken(user);
+            if (isStaffRole(normalizedRole)) {
+                const accessToken = await this.adminJwtService.generateToken({
+                    ...user,
+                    role: normalizedRole,
+                });
 
                 return {
                     success: true,
                     message: 'login user successfully',
                     token: accessToken,
-                    role: 'admin',
+                    role: normalizedRole,
+                    permissions: getEffectivePermissions(normalizedRole, user.permissions),
                 };
             }
 
@@ -185,6 +201,7 @@ export class AuthService {
                     message: 'login user successfully',
                     token: accessToken,
                     role: 'user',
+                    permissions: null,
                 };
             }
 

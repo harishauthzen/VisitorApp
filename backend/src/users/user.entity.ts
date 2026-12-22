@@ -1,16 +1,22 @@
 import { IsEmail, IsPhoneNumber } from 'class-validator';
 import {
+  BeforeInsert,
   Column,
   Entity,
   PrimaryGeneratedColumn,
   CreateDateColumn,
   UpdateDateColumn
 } from 'typeorm';
+import type { OrganizerPermissions, UserRole } from '../auth/rbac.js';
+import { generatePublicId, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
 @Entity()
 export class User {
   @PrimaryGeneratedColumn()
   id: number;
+
+  @Column({ name: 'public_id', type: 'varchar', length: 32, unique: true, nullable: true })
+  publicId: string | null;
 
   @Column({ unique: true })
   @IsEmail()
@@ -45,11 +51,27 @@ export class User {
   phoneVerified: boolean;
 
   @Column({ default: 'user' })
-  role: string;
+  role: UserRole;
+
+  @Column({ name: 'is_active', default: true })
+  isActive: boolean;
+
+  @Column({ type: 'jsonb', nullable: true })
+  permissions: OrganizerPermissions | null;
+
+  @Column({ name: 'managed_by_admin_id', type: 'int', nullable: true })
+  managedByAdminId: number | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;
+
+  @BeforeInsert()
+  ensurePublicId() {
+    if (!this.publicId) {
+      this.publicId = generatePublicId(PUBLIC_ID_PREFIXES.user);
+    }
+  }
 }

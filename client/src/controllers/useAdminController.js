@@ -2,39 +2,81 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { adminModel } from '../models/adminModel.js'
 import { getBrowserTimeZone } from '../utils/eventTime.js'
+import {
+  getEffectivePermissions,
+  isGateStaffRole,
+  isSuperAdminRole,
+} from '../utils/rbac.js'
+import {
+  EVENT_ID_PATTERN,
+  getEntityRouteId,
+  REGISTRATION_ID_PATTERN,
+} from '../utils/publicId.js'
 
-const sections = ['overview', 'events', 'registrations', 'trash', 'scanner', 'scan-history']
+const sections = [
+  'overview',
+  'events',
+  'registrations',
+  'trash',
+  'scanner',
+  'scan-history',
+  'gate-staff',
+  'platform',
+  'organizers',
+  'users',
+]
+const superAdminOnlySections = ['platform', 'organizers', 'users']
+const gateStaffAllowedSections = ['scanner', 'scan-history']
+
+const ADMIN_MANAGE_EVENT_REGEX = new RegExp(`^/admin/events/(${EVENT_ID_PATTERN})/manage$`, 'i')
+const ADMIN_EVENT_REGISTRATIONS_REGEX = new RegExp(`^/admin/events/(${EVENT_ID_PATTERN})/registrations$`, 'i')
+const ADMIN_REGISTRATION_REGEX = new RegExp(`^/admin/registrations/(${REGISTRATION_ID_PATTERN})$`, 'i')
 
 function getAdminRoute(pathname) {
   if (pathname === '/admin/events/new') {
     return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'new', managedEventId: '' }
   }
 
-  const manageEvent = pathname.match(/^\/admin\/events\/(\d+)\/manage$/)
+  const manageEvent = pathname.match(ADMIN_MANAGE_EVENT_REGEX)
   if (manageEvent) {
     return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'manage', managedEventId: manageEvent[1] }
   }
 
-  const eventRegistrations = pathname.match(/^\/admin\/events\/(\d+)\/registrations$/)
+  const eventRegistrations = pathname.match(ADMIN_EVENT_REGISTRATIONS_REGEX)
   if (eventRegistrations) {
     return { section: 'registrations', eventId: eventRegistrations[1], registrationId: '', eventEditorMode: '', managedEventId: '' }
   }
 
-  const registration = pathname.match(/^\/admin\/registrations\/(\d+)$/)
+  const registration = pathname.match(ADMIN_REGISTRATION_REGEX)
   if (registration) {
     return { section: 'registrations', eventId: '', registrationId: registration[1], eventEditorMode: '', managedEventId: '' }
   }
 
-  const section = pathname.match(/^\/admin\/(events|registrations|trash|scanner|scan-history)$/)?.[1] || 'overview'
+  const section = pathname.match(/^\/admin\/(events|registrations|trash|scanner|scan-history|gate-staff|platform|organizers|users)$/)?.[1] || 'overview'
   return { section, eventId: '', registrationId: '', eventEditorMode: '', managedEventId: '' }
 }
 
-export function useAdminController(token) {
+export function useAdminController(token, role = 'super_admin', rawPermissions = null) {
+  const isSuperAdmin = isSuperAdminRole(role)
+  const isGateStaff = isGateStaffRole(role)
+  const permissions = getEffectivePermissions(role, rawPermissions)
+  const canScanQr = isSuperAdmin || Boolean(permissions?.canScanQr)
+  const canViewScanHistory = isSuperAdmin || Boolean(permissions?.canViewScanHistory)
+  const canCreateEvents = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canCreateEvents))
+  const canPublishEvents = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canPublishEvents))
+  const canUseTimeSlots = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canUseTimeSlots))
+  const canUseDynamicPricing = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canUseDynamicPricing))
+  const canDeleteRecords = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canDeleteRecords))
+  const canDeleteScanHistory = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canDeleteScanHistory))
+  const canPermanentlyDelete = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canPermanentlyDelete))
+  const canManageGateStaff = !isGateStaff && (isSuperAdmin || canScanQr)
+
   const location = useLocation()
   const navigate = useNavigate()
   const route = getAdminRoute(location.pathname)
   const routeInitialized = useRef(false)
   const lastActionErrorRef = useRef('')
+  const loadedEventRegsKeyRef = useRef('')
   const { section, registrationId, eventId, eventEditorMode, managedEventId } = route
   const [summary, setSummary] = useState(null)
   const [events, setEvents] = useState([])
@@ -43,6 +85,10 @@ export function useAdminController(token) {
   const [deletedPasses, setDeletedPasses] = useState([])
   const [deletedRegistrations, setDeletedRegistrations] = useState([])
   const [deletedScanHistory, setDeletedScanHistory] = useState([])
+  const [platformOverview, setPlatformOverview] = useState(null)
+  const [organizers, setOrganizers] = useState([])
+  const [users, setUsers] = useState([])
+  const [gateStaff, setGateStaff] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -52,6 +98,11 @@ export function useAdminController(token) {
   const [qrError, setQrError] = useState('')
   const [totalScanCount, setTotalScanCount] = useState(null)
   const [scanHistory, setScanHistory] = useState([])
+  const [scanHistoryMeta, setScanHistoryMeta] = useState({
+    facets: { scanners: [], organizers: [] },
+    pagination: { page: 1, limit: 20, total: 0, pageCount: 1 },
+  })
+  const [checkInProgress, setCheckInProgress] = useState(null)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
 
   useEffect(() => {
@@ -65,30 +116,144 @@ export function useAdminController(token) {
       adminModel.getDeletedEvents(token),
       adminModel.getDeletedPasses(token),
       adminModel.getDeletedRegistrations(token),
-      adminModel.getDeletedScanHistory(token),
+      canViewScanHistory ? adminModel.getDeletedScanHistory(token) : Promise.resolve([]),
     ])
     setDeletedEvents(nextEvents)
     setDeletedPasses(nextPasses)
     setDeletedRegistrations(nextRegistrations)
     setDeletedScanHistory(nextScanHistory)
-  }, [token])
+  }, [token, canViewScanHistory])
 
-  const loadScanHistory = useCallback(async () => {
+  const loadScanHistory = useCallback(async (filters = {}) => {
+    if (!canViewScanHistory) return null
     const result = await adminModel.getScanHistory(token, {
       timeZone: getBrowserTimeZone(),
+      ...filters,
     })
     setScanHistory(Array.isArray(result?.records) ? result.records : [])
     if (result?.summary) {
       setTotalScanCount(result.summary)
     }
+    if (result?.facets || result?.pagination) {
+      setScanHistoryMeta({
+        facets: result?.facets || { scanners: [], organizers: [] },
+        pagination: result?.pagination || { page: 1, limit: 20, total: 0, pageCount: 1 },
+      })
+    }
     return result
+  }, [token, canViewScanHistory])
+
+  const fetchScanHistoryExport = useCallback(async (filters = {}) => {
+    if (!canViewScanHistory) return []
+    const result = await adminModel.getScanHistory(token, {
+      timeZone: getBrowserTimeZone(),
+      ...filters,
+      page: undefined,
+      limit: undefined,
+    })
+    return Array.isArray(result?.records) ? result.records : []
+  }, [token, canViewScanHistory])
+
+  const loadCheckInProgress = useCallback(async (filters = {}) => {
+    if (!canViewScanHistory) return null
+    try {
+      const result = await adminModel.getCheckInProgress(token, filters)
+      setCheckInProgress(result)
+      return result
+    } catch {
+      return null
+    }
+  }, [token, canViewScanHistory])
+
+  const scanCount = useCallback(async (eventId, { silent = true } = {}) => {
+    if (!token) return null
+    if (!silent) setError('')
+
+    try {
+      const result = await adminModel.getTotalScanCount(token, getBrowserTimeZone(), eventId)
+      setTotalScanCount(result)
+      return result
+    } catch (requestError) {
+      if (!silent) {
+        setError(requestError.message || 'Unable to get total scan count')
+      }
+      return null
+    }
   }, [token])
+
+  const loadGateStaff = useCallback(async () => {
+    if (isGateStaff) return []
+    const result = await adminModel.getGateStaff(token)
+    setGateStaff(result)
+    return result
+  }, [token, isGateStaff])
+
+  const loadPlatformOverview = useCallback(async () => {
+    if (!isSuperAdmin) return null
+    const result = await adminModel.getPlatformOverview(token)
+    setPlatformOverview(result)
+    return result
+  }, [token, isSuperAdmin])
+
+  const loadOrganizers = useCallback(async () => {
+    if (!isSuperAdmin) return []
+    const result = await adminModel.getOrganizers(token)
+    setOrganizers(result)
+    return result
+  }, [token, isSuperAdmin])
+
+  const loadUsers = useCallback(async () => {
+    if (!isSuperAdmin) return []
+    const result = await adminModel.getUsers(token)
+    setUsers(result)
+    return result
+  }, [token, isSuperAdmin])
+
+  useEffect(() => {
+    if (isGateStaff) {
+      if (!gateStaffAllowedSections.includes(section) || registrationId || eventEditorMode) {
+        navigate(canScanQr ? '/admin/scanner' : '/admin/scan-history', { replace: true })
+        return
+      }
+      if (section === 'scanner' && !canScanQr && canViewScanHistory) {
+        navigate('/admin/scan-history', { replace: true })
+      } else if (section === 'scan-history' && !canViewScanHistory && canScanQr) {
+        navigate('/admin/scanner', { replace: true })
+      }
+      return
+    }
+    if (!isSuperAdmin && superAdminOnlySections.includes(section)) {
+      navigate('/admin', { replace: true })
+    } else if (section === 'scanner' && !canScanQr) {
+      navigate('/admin', { replace: true })
+    } else if (section === 'scan-history' && !canViewScanHistory) {
+      navigate('/admin', { replace: true })
+    } else if (section === 'gate-staff' && !canManageGateStaff) {
+      navigate('/admin', { replace: true })
+    } else if (eventEditorMode === 'new' && !canCreateEvents) {
+      navigate('/admin/events', { replace: true })
+    }
+  }, [isGateStaff, isSuperAdmin, section, registrationId, eventEditorMode, canScanQr, canViewScanHistory, canManageGateStaff, canCreateEvents, navigate])
 
   async function refresh() {
     setLoading(true);
     setError('');
 
     try {
+      if (isGateStaff) {
+        const nextEvents = await adminModel.getEvents(token)
+        setEvents(nextEvents)
+        if (canViewScanHistory) {
+          await Promise.all([
+            scanCount(),
+            loadCheckInProgress(),
+          ])
+        }
+        if (route.section === 'scan-history' && canViewScanHistory) await loadScanHistory()
+        setDetailRefreshKey((key) => key + 1)
+        return
+      }
+
       const [nextSummary, nextEvents, nextRegistrations] =
         await Promise.all([
           adminModel.getSummary(token),
@@ -101,9 +266,15 @@ export function useAdminController(token) {
       setSummary(nextSummary);
       setEvents(nextEvents);
       setRegistrations(nextRegistrations);
-      await scanCount()
+      if (canViewScanHistory) {
+        await Promise.all([scanCount(), loadCheckInProgress()])
+      }
       if (route.section === 'trash') await loadDeletedRecords()
-      if (route.section === 'scan-history') await loadScanHistory()
+      if (route.section === 'scan-history' && canViewScanHistory) await loadScanHistory()
+      if (route.section === 'gate-staff' && canManageGateStaff) await loadGateStaff()
+      if (route.section === 'platform' && isSuperAdmin) await loadPlatformOverview()
+      if (route.section === 'organizers' && isSuperAdmin) await loadOrganizers()
+      if (route.section === 'users' && isSuperAdmin) await loadUsers()
       setDetailRefreshKey((key) => key + 1)
     } catch (requestError) {
       setError(
@@ -122,10 +293,18 @@ export function useAdminController(token) {
       setError('')
 
       try {
-        const [nextSummary, nextEvents, nextRegistrations] = await Promise.all([
+        if (isGateStaff) {
+          const nextEvents = await adminModel.getEvents(token)
+          if (!active) return
+          setEvents(nextEvents)
+          return
+        }
+
+        const [nextSummary, nextEvents, nextRegistrations, nextOrganizers] = await Promise.all([
           adminModel.getSummary(token),
           adminModel.getEvents(token),
           adminModel.getRegistrations(token),
+          isSuperAdmin ? adminModel.getOrganizers(token).catch(() => []) : Promise.resolve([]),
         ])
 
         if (!active) return
@@ -133,6 +312,7 @@ export function useAdminController(token) {
         setSummary(nextSummary)
         setEvents(nextEvents)
         setRegistrations(nextRegistrations)
+        if (isSuperAdmin) setOrganizers(nextOrganizers)
       } catch (requestError) {
         if (active) {
           setError(
@@ -149,7 +329,22 @@ export function useAdminController(token) {
     return () => {
       active = false
     }
-  }, [token])
+  }, [token, isSuperAdmin, isGateStaff])
+
+  useEffect(() => {
+    if (section !== 'registrations' || !eventId || !events.length) return
+    const matched = events.find(
+      (item) => String(item.id) === String(eventId)
+        || String(item.publicId || '').toUpperCase() === String(eventId).toUpperCase(),
+    )
+    if (matched?.publicId && matched.publicId !== eventId) {
+      loadedEventRegsKeyRef.current = matched.publicId
+      navigate(`/admin/events/${matched.publicId}/registrations`, {
+        replace: true,
+        state: { ...(location.state || {}), preserveScroll: true },
+      })
+    }
+  }, [section, eventId, events, navigate, location.state])
 
   useEffect(() => {
     const nextRoute = getAdminRoute(location.pathname)
@@ -159,20 +354,44 @@ export function useAdminController(token) {
       isInitialRoute
       && nextRoute.section !== 'trash'
       && nextRoute.section !== 'scan-history'
+      && nextRoute.section !== 'gate-staff'
+      && nextRoute.section !== 'scanner'
+      && !superAdminOnlySections.includes(nextRoute.section)
       && !nextRoute.eventId
     ) return
     if (nextRoute.registrationId || nextRoute.eventEditorMode) return
+    if (
+      nextRoute.section === 'registrations'
+      && nextRoute.eventId
+      && loadedEventRegsKeyRef.current === nextRoute.eventId
+    ) {
+      loadedEventRegsKeyRef.current = ''
+      return
+    }
 
     let active = true
     async function loadSectionData() {
       setError('')
       setLoading(true)
       try {
-        if (nextRoute.section === 'trash') {
+        if (nextRoute.section === 'trash' && !isGateStaff) {
           await loadDeletedRecords()
         } else if (nextRoute.section === 'scan-history') {
-          await loadScanHistory()
-        } else if (nextRoute.section === 'registrations') {
+          await Promise.all([
+            loadScanHistory(),
+            loadCheckInProgress(),
+          ])
+        } else if (nextRoute.section === 'scanner') {
+          // AdminQrScanner loads scoped scanCount & checkInProgress directly once per lockedEventId
+        } else if (nextRoute.section === 'gate-staff' && canManageGateStaff) {
+          await loadGateStaff()
+        } else if (nextRoute.section === 'platform' && isSuperAdmin) {
+          await loadPlatformOverview()
+        } else if (nextRoute.section === 'organizers' && isSuperAdmin) {
+          await loadOrganizers()
+        } else if (nextRoute.section === 'users' && isSuperAdmin) {
+          await loadUsers()
+        } else if (nextRoute.section === 'registrations' && !isGateStaff) {
           const nextRegistrations = nextRoute.eventId
             ? await adminModel.getRegistrationsByEvent(nextRoute.eventId, token)
             : await adminModel.getRegistrations(token)
@@ -187,23 +406,30 @@ export function useAdminController(token) {
 
     void loadSectionData()
     return () => { active = false }
-  }, [location.pathname, token, loadDeletedRecords, loadScanHistory])
+  }, [location.pathname, token, isSuperAdmin, isGateStaff, canViewScanHistory, canManageGateStaff, loadDeletedRecords, loadScanHistory, loadCheckInProgress, loadGateStaff, loadPlatformOverview, loadOrganizers, loadUsers])
 
   async function selectSection(nextSection) {
     if (!sections.includes(nextSection)) return;
 
-    navigate(nextSection === 'overview' ? '/admin' : `/admin/${nextSection}`)
+    const targetPath = nextSection === 'overview' ? '/admin' : `/admin/${nextSection}`
+    if (location.pathname === targetPath) {
+      window.scrollTo({ top: 0, left: 0, behavior: 'smooth' })
+      return
+    }
+    navigate(targetPath)
   }
 
-  function viewRegistration(id) {
-    navigate(`/admin/registrations/${id}`, { state: { from: location.pathname } })
+  function viewRegistration(registrationOrId) {
+    const targetId = getEntityRouteId(registrationOrId)
+    if (!targetId) return
+    navigate(`/admin/registrations/${targetId}`, { state: { from: location.pathname } })
   }
 
   function backToRegistrations() {
     const previousPath = location.state?.from
     if (
       previousPath === '/admin/scan-history'
-      || (previousPath && /^\/admin\/events\/\d+\/registrations$/.test(previousPath))
+      || (previousPath && ADMIN_EVENT_REGISTRATIONS_REGEX.test(previousPath))
     ) {
       navigate(previousPath)
       return
@@ -214,9 +440,10 @@ export function useAdminController(token) {
   const getRegistration = useCallback((id) => adminModel.getRegistration(id, token), [token]);
 
   async function viewEventRegistrations(event) {
-    if (!event?.id) return
+    const targetId = getEntityRouteId(event)
+    if (!targetId) return
 
-    navigate(`/admin/events/${event.id}/registrations`)
+    navigate(`/admin/events/${targetId}/registrations`)
   }
 
   function openNewEvent() {
@@ -224,10 +451,26 @@ export function useAdminController(token) {
   }
 
   function openManageEvent(event) {
-    const targetId = typeof event === 'object' ? event?.id : event
+    const targetId = getEntityRouteId(event)
     if (!targetId) return
     navigate(`/admin/events/${targetId}/manage`, { state: { from: location.pathname } })
   }
+
+  const canonicalizeManagedEvent = useCallback((publicId) => {
+    if (!publicId || publicId === managedEventId) return
+    navigate(`/admin/events/${publicId}/manage`, {
+      replace: true,
+      state: { ...(location.state || {}), preserveScroll: true },
+    })
+  }, [managedEventId, navigate, location.state])
+
+  const canonicalizeRegistration = useCallback((publicId) => {
+    if (!publicId || publicId === registrationId) return
+    navigate(`/admin/registrations/${publicId}`, {
+      replace: true,
+      state: { ...(location.state || {}), preserveScroll: true },
+    })
+  }, [registrationId, navigate, location.state])
 
   function backToEvents() {
     if (location.state?.from === '/admin') {
@@ -268,6 +511,26 @@ export function useAdminController(token) {
     return runAction(
       () => id ? adminModel.updateEvent(id, details, token) : adminModel.createEvent(details, token),
       id ? 'Event changes saved.' : 'Event created.',
+    )
+  }
+
+  async function uploadEventImages(eventId, files, { silentRefresh = false } = {}) {
+    const label = files.cardImage && files.bannerImage
+      ? 'Event images uploaded.'
+      : files.bannerImage
+        ? 'Detail banner image uploaded.'
+        : 'Card image uploaded.'
+    return runAction(
+      () => adminModel.uploadEventImages(eventId, files, token),
+      label,
+      !silentRefresh,
+    )
+  }
+
+  async function removeEventImage(eventId, slot) {
+    return runAction(
+      () => adminModel.removeEventImage(eventId, slot, token),
+      slot === 'banner' ? 'Detail banner image removed.' : 'Card image removed.',
     )
   }
 
@@ -477,13 +740,11 @@ export function useAdminController(token) {
     )
   }
 
-  function getEvent(id) {
-    return adminModel.getEvent(id, token)
-  }
+  const getEvent = useCallback((id) => adminModel.getEvent(id, token), [token])
 
-  async function verifyQr(qrToken) {
+  async function verifyQr(qrToken, options = {}) {
     if (!qrToken || !String(qrToken).trim()) {
-      setQrError('QR token is missing.')
+      setQrError('QR token or booking ID is missing.')
       return null
     }
 
@@ -491,44 +752,48 @@ export function useAdminController(token) {
     setQrError('')
     setQrResult(null)
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const timeoutId = controller
+      ? window.setTimeout(() => controller.abort(), 15000)
+      : null
+
     try {
       const result = await adminModel.verifyQr(
         String(qrToken).trim(),
         token,
+        {
+          ...options,
+          ...(controller ? { signal: controller.signal } : {}),
+        },
       )
 
       setQrResult(result)
+      setQrLoading(false)
 
-      await scanCount();
+      // Refresh counts & progress in the background so the check-in result displays instantaneously
+      if (canViewScanHistory) {
+        void Promise.allSettled([
+          scanCount(options.expectedEventId, { silent: true }),
+          loadCheckInProgress(options.expectedEventId ? { eventId: options.expectedEventId } : {}),
+        ])
+      }
 
       return result
     } catch (requestError) {
+      const isTimeout = requestError?.name === 'AbortError'
       setQrError(
-        requestError.message ||
-        'Unable to verify the QR code.',
+        isTimeout
+          ? 'Verification timed out. Check your internet connection and try again.'
+          : requestError.message || 'Unable to verify the QR code.',
       )
+      setQrLoading(false)
+      if (canViewScanHistory) {
+        void scanCount(options.expectedEventId, { silent: true })
+      }
 
       return null
     } finally {
-      setQrLoading(false)
-    }
-  }
-
-
-  async function scanCount() {
-    if (!token) return null;
-    setError('');
-
-    try {
-      const result = await adminModel.getTotalScanCount(token, getBrowserTimeZone());
-      setTotalScanCount(result);
-      return result;
-    } catch (error) {
-      setError(
-        error.message ||
-        'Unable to get total scan count',
-      )
-      return null;
+      if (timeoutId) window.clearTimeout(timeoutId)
     }
   }
 
@@ -595,20 +860,101 @@ export function useAdminController(token) {
     )
   }
 
+  async function reassignEventOrganizer(targetEventId, organizerId) {
+    return runAction(
+      () => adminModel.reassignEventOrganizer(targetEventId, organizerId, token),
+      'Event organizer reassigned.',
+    )
+  }
+
+  async function createOrganizer(details) {
+    const created = await runAction(
+      () => adminModel.createOrganizer(details, token),
+      'Organizer account created.',
+    )
+    if (created) {
+      await Promise.all([loadOrganizers(), loadUsers(), loadPlatformOverview()])
+    }
+    return created
+  }
+
+  async function updateOrganizerPermissions(organizerId, nextPermissions) {
+    const updated = await runAction(
+      () => adminModel.updateOrganizerPermissions(organizerId, nextPermissions, token),
+      'Organizer permissions updated.',
+    )
+    if (updated) {
+      await Promise.all([loadOrganizers(), loadUsers()])
+    }
+    return updated
+  }
+
+  async function updateUserRole(targetUserId, payload) {
+    const updated = await runAction(
+      () => adminModel.updateUserRole(targetUserId, payload, token),
+      'Account role updated.',
+    )
+    if (updated) {
+      await Promise.all([loadUsers(), loadOrganizers(), loadPlatformOverview()])
+    }
+    return updated
+  }
+
+  async function updateUserStatus(targetUserId, isActive) {
+    const updated = await runAction(
+      () => adminModel.updateUserStatus(targetUserId, isActive, token),
+      isActive ? 'Account reactivated.' : 'Account suspended.',
+    )
+    if (updated) {
+      await Promise.all([loadUsers(), loadOrganizers(), loadPlatformOverview()])
+    }
+    return updated
+  }
+
+  async function createGateStaff(details) {
+    const created = await runAction(
+      () => adminModel.createGateStaff(details, token),
+      'Gate staff account created.',
+      false,
+    )
+    if (created) {
+      await Promise.all([
+        loadGateStaff(),
+        ...(isSuperAdmin ? [loadUsers(), loadPlatformOverview()] : []),
+      ])
+    }
+    return created
+  }
+
+  async function updateGateStaff(staffId, details) {
+    const updated = await runAction(
+      () => adminModel.updateGateStaff(staffId, details, token),
+      'Gate staff settings updated.',
+      false,
+    )
+    if (updated) {
+      await Promise.all([
+        loadGateStaff(),
+        ...(isSuperAdmin ? [loadUsers()] : []),
+      ])
+    }
+    return updated
+  }
+
   useEffect(() => {
-    if (!token) return;
+    if (!token || !canViewScanHistory) return
 
     let active = true
     adminModel.getTotalScanCount(token, getBrowserTimeZone())
       .then((result) => {
         if (active) setTotalScanCount(result)
       })
-      .catch((requestError) => {
-        if (active) setError(requestError.message || 'Unable to get total scan count')
+      .catch(() => {
+        // Keep initial background badge fetch silent so transient network blips never flicker the UI
       })
 
     return () => { active = false }
-  }, [token]);
+  }, [token, canViewScanHistory])
 
 
   function resetQrVerification() {
@@ -618,11 +964,42 @@ export function useAdminController(token) {
   }
 
   return {
+    role,
+    isSuperAdmin,
+    isGateStaff,
+    permissions,
+    canCreateEvents,
+    canPublishEvents,
+    canUseTimeSlots,
+    canUseDynamicPricing,
+    canScanQr,
+    canViewScanHistory,
+    canDeleteRecords,
+    canDeleteScanHistory,
+    canPermanentlyDelete,
+    canManageGateStaff,
     section,
     selectSection,
+    platformOverview,
+    organizers,
+    users,
+    gateStaff,
+    loadPlatformOverview,
+    loadOrganizers,
+    loadUsers,
+    loadGateStaff,
+    createGateStaff,
+    updateGateStaff,
+    createOrganizer,
+    updateOrganizerPermissions,
+    updateUserRole,
+    updateUserStatus,
+    reassignEventOrganizer,
     registrationId,
     viewRegistration,
     backToRegistrations,
+    canonicalizeManagedEvent,
+    canonicalizeRegistration,
     summary,
     events,
     registrations,
@@ -638,6 +1015,8 @@ export function useAdminController(token) {
     dismissNotice: () => setNotice(null),
     refresh,
     saveEvent,
+    uploadEventImages,
+    removeEventImage,
     quickUpdateEventBooking,
     getEvent,
     eventId,
@@ -655,7 +1034,11 @@ export function useAdminController(token) {
     scanCount,
     totalScanCount,
     scanHistory,
+    scanHistoryMeta,
+    checkInProgress,
     loadScanHistory,
+    fetchScanHistoryExport,
+    loadCheckInProgress,
     removeScanRecord,
     removeScanRecords,
     restoreScanRecord,

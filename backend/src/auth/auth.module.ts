@@ -11,6 +11,8 @@ import { PassportModule } from "@nestjs/passport";
 import { Otp } from "../otp/otp.entity.js";
 import { CustomJwtModule } from '../jwt/jwt.module.js';
 import { RegisterGuard } from './guards/register.guards.js';
+import { RolesGuard } from './guards/roles.guard.js';
+import { PermissionsGuard } from './guards/permissions.guard.js';
 import { AdminJwtStrategy, UserJwtStrategy } from './strategies/jtw-strategies.js';
 import { CommonModule } from "../common/common.module.js";
 import { OvseVerification } from "../common/services/ovse.entity.js";
@@ -29,8 +31,15 @@ import { OvseVerification } from "../common/services/ovse.entity.js";
         }),
     ],
     controllers: [AuthController],
-    providers: [AuthService, AdminJwtStrategy, UserJwtStrategy, RegisterGuard],
-    exports: [PassportModule, RegisterGuard]
+    providers: [
+        AuthService,
+        AdminJwtStrategy,
+        UserJwtStrategy,
+        RegisterGuard,
+        RolesGuard,
+        PermissionsGuard,
+    ],
+    exports: [PassportModule, RegisterGuard, RolesGuard, PermissionsGuard]
 })
 
 export class AuthModule { }

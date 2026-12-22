@@ -1,8 +1,11 @@
 import {
+  BeforeInsert,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
   Entity,
+  JoinColumn,
+  ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
@@ -11,11 +14,16 @@ import {
 import type { EventPass } from './event-pass.entity.js';
 import type { EventTimeSlot } from './event-time-slot.entity.js';
 import type { BookingMode } from './event-state.js';
+import type { User } from '../users/user.entity.js';
+import { generatePublicId, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
 @Entity('events')
 export class EventEntity {
   @PrimaryGeneratedColumn()
   id: number;
+
+  @Column({ name: 'public_id', type: 'varchar', length: 32, unique: true, nullable: true })
+  publicId: string | null;
 
   @Column()
   name: string;
@@ -56,6 +64,19 @@ export class EventEntity {
   @Column({ name: 'dynamic_pricing_enabled', default: false })
   dynamicPricingEnabled: boolean;
 
+  @Column({ name: 'card_image_url', type: 'varchar', length: 500, nullable: true })
+  cardImageUrl: string | null;
+
+  @Column({ name: 'banner_image_url', type: 'varchar', length: 500, nullable: true })
+  bannerImageUrl: string | null;
+
+  @Column({ name: 'organizer_id', type: 'int', nullable: true })
+  organizerId: number | null;
+
+  @ManyToOne('User', { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'organizer_id' })
+  organizer?: User | null;
+
   @OneToMany('EventPass', 'event')
   passes: EventPass[];
 
@@ -70,4 +91,11 @@ export class EventEntity {
 
   @DeleteDateColumn({ name: 'deleted_at', nullable: true })
   deletedAt: Date | null;
+
+  @BeforeInsert()
+  ensurePublicId() {
+    if (!this.publicId) {
+      this.publicId = generatePublicId(PUBLIC_ID_PREFIXES.event);
+    }
+  }
 }

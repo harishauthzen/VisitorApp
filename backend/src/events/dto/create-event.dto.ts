@@ -2,10 +2,12 @@ import {
   IsBoolean,
   IsDateString,
   IsIn,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   MaxLength,
+  Min,
   ValidateIf,
 } from 'class-validator';
 import { NoEmoji } from '../../common/emojiValidator.decorator.js';
@@ -64,4 +66,9 @@ export class CreateEventDto {
   @IsOptional()
   @IsBoolean()
   dynamicPricingEnabled?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  organizerId?: number;
 }

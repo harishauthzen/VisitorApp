@@ -1,19 +1,40 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 import { AdminController } from './admin.controller.js';
+import { AdminService } from './admin.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth-guards.js';
 import { AdminAuthGuard } from '../auth/guards/admin-guards.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator.js';
 
 describe('AdminController', () => {
   let controller: AdminController;
+  const adminServiceMock = {
+    getPlatformOverview: vi.fn(),
+    listOrganizers: vi.fn(),
+    createOrganizer: vi.fn(),
+    updateOrganizerPermissions: vi.fn(),
+    listUsers: vi.fn(),
+    updateUserRole: vi.fn(),
+    updateUserStatus: vi.fn(),
+  };
 
   beforeEach(async () => {
+    vi.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AdminController],
+      providers: [
+        {
+          provide: AdminService,
+          useValue: adminServiceMock,
+        },
+      ],
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({ canActivate: vi.fn(() => true) })
       .overrideGuard(AdminAuthGuard)
+      .useValue({ canActivate: vi.fn(() => true) })
+      .overrideGuard(RolesGuard)
       .useValue({ canActivate: vi.fn(() => true) })
       .compile();
 
@@ -24,10 +45,41 @@ describe('AdminController', () => {
     expect(controller).toBeDefined();
   });
 
-  it('should only require the admin JWT guard', () => {
+  it('should require AdminAuthGuard and RolesGuard and restrict management endpoints to super_admin', () => {
     const guards = Reflect.getMetadata('__guards__', AdminController) ?? [];
 
     expect(guards).toContain(AdminAuthGuard);
+    expect(guards).toContain(RolesGuard);
     expect(guards).not.toContain(JwtAuthGuard);
+
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.getDashboard),
+    ).toEqual(['gate_staff', 'organizer', 'super_admin']);
+
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.listGateStaff),
+    ).toEqual(['organizer', 'super_admin']);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.createGateStaff),
+    ).toEqual(['organizer', 'super_admin']);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.updateGateStaff),
+    ).toEqual(['organizer', 'super_admin']);
+
+    const superAdminOnlyMethods = [
+      'getPlatformOverview',
+      'listOrganizers',
+      'createOrganizer',
+      'updateOrganizerPermissions',
+      'listUsers',
+      'updateUserRole',
+      'updateUserStatus',
+    ] as const;
+
+    for (const method of superAdminOnlyMethods) {
+      expect(
+        Reflect.getMetadata(ROLES_KEY, AdminController.prototype[method]),
+      ).toEqual(['super_admin']);
+    }
   });
 });

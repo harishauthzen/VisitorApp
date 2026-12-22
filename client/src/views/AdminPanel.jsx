@@ -4,6 +4,7 @@ import { useAdminController } from '../controllers/useAdminController.js'
 import NameInput from './NameInput.jsx'
 import AdminQrScanner from './AdminQrScanner.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
+import EventImage from './EventImage.jsx'
 import { getBrowserTimeZone, getDateTimeParts, localDateTimeToIso } from '../utils/eventTime.js'
 import {
   compareEventsByBookingState,
@@ -12,6 +13,18 @@ import {
   getEventStateMeta,
 } from '../utils/eventState.js'
 import { sanitizeName } from '../utils/nameText.js'
+import { getRoleLabel } from '../utils/rbac.js'
+import { resolveMediaUrl } from '../models/visitorModel.js'
+import { EMPTY_SORT, nextSortState, sortItems, toTimestamp } from '../utils/tableSort.js'
+import { formatEntityRef } from '../utils/publicId.js'
+import { downloadScanHistoryCsv } from '../utils/csvExport.js'
+import SortableTh from './SortableTh.jsx'
+import GateStaffSection from './GateStaffSection.jsx'
+import {
+  OrganizersSection,
+  PlatformOverviewSection,
+  UsersDirectorySection,
+} from './SuperAdminSections.jsx'
 
 const PAGE_SIZE = 10
 
@@ -258,6 +271,14 @@ function Icon({ name, className = '' }) {
     qr: (<><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /><path d="M14 14h3v3h-3z" />
       <path d="M19 14v3h2" /><path d="M14 19h3v2" /><path d="M19 19h2v2" /></>),
     history: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+    shield: <path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6l-8-3Z" />,
+    users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></>,
+    database: <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5" /><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" /></>,
+    image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-5-5L5 20" /></>,
+    upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5" /><path d="M12 3v12" /></>,
+    download: <><path d="M12 3v12m0 0-4-4m4 4 4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></>,
+    badge: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="11" r="2.2" /><path d="M6 17c.6-1.8 2-2.8 3-2.8s2.4 1 3 2.8M14.5 10h3.5M14.5 14h2.5" /></>,
+    replace: <><path d="M21 7v6h-6" /><path d="M3 17v-6h6" /><path d="M20.49 13A9 9 0 0 1 5.64 16.36L3 13m.51-2A9 9 0 0 1 18.36 7.64L21 11" /></>,
   }
   return <svg className={`admin-icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
@@ -341,9 +362,125 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
   const [bookingMode, setBookingMode] = useState(
     () => (event?.bookingMode === 'open' || event?.bookingMode === 'closed' ? event.bookingMode : 'auto'),
   )
-  const [isPublished, setIsPublished] = useState(() => event?.isPublished !== false)
+  const [isPublished, setIsPublished] = useState(
+    () => (event ? event.isPublished !== false : admin.canPublishEvents),
+  )
   const [timeSlotsEnabled, setTimeSlotsEnabled] = useState(() => event?.timeSlotsEnabled === true)
   const [dynamicPricingEnabled, setDynamicPricingEnabled] = useState(() => event?.dynamicPricingEnabled === true)
+  const [assignedOrganizerId, setAssignedOrganizerId] = useState(() => (
+    event?.organizerId != null ? String(event.organizerId) : ''
+  ))
+  const [pendingCardFile, setPendingCardFile] = useState(null)
+  const [pendingBannerFile, setPendingBannerFile] = useState(null)
+  const [mediaError, setMediaError] = useState('')
+  const [mediaBusySlot, setMediaBusySlot] = useState('')
+  const [mediaBusyAction, setMediaBusyAction] = useState('')
+  const [loadedImageUrls, setLoadedImageUrls] = useState({})
+  const [fallbackUrls, setFallbackUrls] = useState({})
+  const [scheduleNote, setScheduleNote] = useState('')
+  const [bookingWindowNote, setBookingWindowNote] = useState('')
+
+  const pendingCardPreviewUrl = useMemo(
+    () => (pendingCardFile ? URL.createObjectURL(pendingCardFile) : ''),
+    [pendingCardFile],
+  )
+  const pendingBannerPreviewUrl = useMemo(
+    () => (pendingBannerFile ? URL.createObjectURL(pendingBannerFile) : ''),
+    [pendingBannerFile],
+  )
+
+  useEffect(() => () => {
+    if (pendingCardPreviewUrl) URL.revokeObjectURL(pendingCardPreviewUrl)
+  }, [pendingCardPreviewUrl])
+
+  useEffect(() => () => {
+    if (pendingBannerPreviewUrl) URL.revokeObjectURL(pendingBannerPreviewUrl)
+  }, [pendingBannerPreviewUrl])
+
+  const cardImagePreview = pendingCardPreviewUrl || resolveMediaUrl(event?.cardImageUrl)
+  const bannerImagePreview = pendingBannerPreviewUrl || resolveMediaUrl(event?.bannerImageUrl)
+  const cardUsingFallback = Boolean(cardImagePreview) && Boolean(fallbackUrls[cardImagePreview])
+  const bannerUsingFallback = Boolean(bannerImagePreview) && Boolean(fallbackUrls[bannerImagePreview])
+  const isCardBusy = mediaBusySlot === 'card' || mediaBusySlot === 'both'
+  const isBannerBusy = mediaBusySlot === 'banner' || mediaBusySlot === 'both'
+  const isCardImageLoading = Boolean(cardImagePreview) && !loadedImageUrls[cardImagePreview]
+  const isBannerImageLoading = Boolean(bannerImagePreview) && !loadedImageUrls[bannerImagePreview]
+
+  function markImageLoaded(url) {
+    if (!url) return
+    setLoadedImageUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }))
+  }
+
+  function markImageFallback(url) {
+    if (!url) return
+    setFallbackUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }))
+    markImageLoaded(url)
+  }
+
+  function handleStartDateChange(nextStart) {
+    setFormError('')
+    setStartDateValue(nextStart)
+    if (nextStart && endDateValue && endDateValue <= nextStart) {
+      setEndDateValue('')
+      setScheduleNote('Event end date was cleared because the new start date is later. Please select a new end date.')
+    } else {
+      setScheduleNote('')
+    }
+  }
+
+  function handleEndDateChange(nextEnd) {
+    setFormError('')
+    setEndDateValue(nextEnd)
+    const cleared = []
+    if (nextEnd && startDateValue && startDateValue >= nextEnd) {
+      setStartDateValue('')
+      cleared.push('start date')
+    }
+    if (nextEnd && bookingStartDateValue && bookingStartDateValue >= nextEnd) {
+      setBookingStartDateValue('')
+      cleared.push('booking open time')
+    }
+    if (nextEnd && bookingEndDateValue && bookingEndDateValue > nextEnd) {
+      setBookingEndDateValue('')
+      cleared.push('booking close time')
+    }
+    if (cleared.length > 0) {
+      setScheduleNote(
+        `Cleared ${cleared.join(' and ')} to match the new end date. Please set ${cleared.length === 1 ? 'it' : 'them'} again if needed.`,
+      )
+    } else {
+      setScheduleNote('')
+    }
+  }
+
+  function handleBookingStartDateChange(nextBookingStart) {
+    setFormError('')
+    setBookingStartDateValue(nextBookingStart)
+    if (nextBookingStart && bookingEndDateValue && bookingEndDateValue <= nextBookingStart) {
+      setBookingEndDateValue('')
+      setBookingWindowNote('Booking close time was cleared because the new open time is later.')
+    } else {
+      setBookingWindowNote('')
+    }
+  }
+
+  function handleBookingEndDateChange(nextBookingEnd) {
+    setFormError('')
+    setBookingEndDateValue(nextBookingEnd)
+    if (nextBookingEnd && bookingStartDateValue && bookingStartDateValue >= nextBookingEnd) {
+      setBookingStartDateValue('')
+      setBookingWindowNote('Booking open time was cleared because the new close time is earlier.')
+    } else {
+      setBookingWindowNote('')
+    }
+  }
+
+  const { isSuperAdmin, organizers, loadOrganizers } = admin
+  useEffect(() => {
+    if (isSuperAdmin && organizers.length === 0) {
+      loadOrganizers()
+    }
+  }, [isSuperAdmin, organizers.length, loadOrganizers])
 
   const livePreview = useMemo(() => {
     let previewStart = event?.startDate || null
@@ -464,20 +601,112 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
       timeZone: eventTimeZone,
       timeSlotsEnabled,
       dynamicPricingEnabled,
+      ...(admin.isSuperAdmin && !isEditing && assignedOrganizerId
+        ? { organizerId: Number(assignedOrganizerId) }
+        : {}),
     }
 
-    const saved = await admin.saveEvent(event?.id, payload)
+    const eventApiId = event?.publicId || event?.id
+    const saved = await admin.saveEvent(eventApiId, payload)
     if (!saved) {
       setFormError(admin.getLastError() || admin.error || 'Unable to save event details.')
       return
     }
 
+    if (
+      isEditing
+      && admin.isSuperAdmin
+      && assignedOrganizerId
+      && Number(assignedOrganizerId) !== Number(event.organizerId)
+    ) {
+      const reassigned = await admin.reassignEventOrganizer(eventApiId, Number(assignedOrganizerId))
+      if (!reassigned) {
+        setFormError(admin.getLastError() || admin.error || 'Event saved, but organizer reassignment failed.')
+        return
+      }
+    }
+
     if (isEditing) {
       await onReload()
     } else if (saved?.id) {
-      onCreated(saved.id)
+      const savedEventApiId = saved.publicId || saved.id
+      if (pendingCardFile || pendingBannerFile) {
+        setMediaBusySlot(pendingCardFile && pendingBannerFile ? 'both' : pendingCardFile ? 'card' : 'banner')
+        setMediaBusyAction('upload')
+        try {
+          await admin.uploadEventImages(savedEventApiId, {
+            cardImage: pendingCardFile || undefined,
+            bannerImage: pendingBannerFile || undefined,
+          })
+        } finally {
+          setMediaBusySlot('')
+          setMediaBusyAction('')
+        }
+      }
+      onCreated(savedEventApiId)
     } else {
       onBack()
+    }
+  }
+
+  async function handleImagePick(slot, fileList) {
+    const file = fileList?.[0]
+    if (!file) return
+    setMediaError('')
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']
+    if (!allowedTypes.includes(String(file.type || '').toLowerCase())) {
+      setMediaError('Please select a JPG, PNG, WebP, or GIF image.')
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setMediaError('Image size must be 5 MB or smaller.')
+      return
+    }
+
+    if (!isEditing) {
+      if (slot === 'card') setPendingCardFile(file)
+      else setPendingBannerFile(file)
+      return
+    }
+
+    setMediaBusySlot(slot)
+    setMediaBusyAction('upload')
+    try {
+      const uploaded = await admin.uploadEventImages(
+        event.publicId || event.id,
+        slot === 'card' ? { cardImage: file } : { bannerImage: file },
+      )
+      if (uploaded) {
+        await onReload()
+      } else {
+        setMediaError(admin.getLastError() || admin.error || 'Unable to upload image.')
+      }
+    } finally {
+      setMediaBusySlot('')
+      setMediaBusyAction('')
+    }
+  }
+
+  async function handleImageRemove(slot) {
+    setMediaError('')
+    if (!isEditing) {
+      if (slot === 'card') setPendingCardFile(null)
+      else setPendingBannerFile(null)
+      return
+    }
+    if (!window.confirm(`Remove the ${slot === 'banner' ? 'detail banner' : 'card'} image for this event?`)) return
+    setMediaBusySlot(slot)
+    setMediaBusyAction('remove')
+    try {
+      const removed = await admin.removeEventImage(event.publicId || event.id, slot)
+      if (removed) {
+        await onReload()
+      } else {
+        setMediaError(admin.getLastError() || admin.error || 'Unable to remove image.')
+      }
+    } finally {
+      setMediaBusySlot('')
+      setMediaBusyAction('')
     }
   }
 
@@ -486,7 +715,11 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
     const action = getQuickBookingAction(event)
     if (!action) return
     setFormError('')
-    const updated = await admin.quickUpdateEventBooking(event.id, action.patch, action.message)
+    const updated = await admin.quickUpdateEventBooking(
+      event.publicId || event.id,
+      action.patch,
+      action.message,
+    )
     if (updated) {
       await onReload()
     } else {
@@ -496,7 +729,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
 
   async function handleDeleteEvent() {
     if (!event?.id || !window.confirm(`Move “${event.name}” and its passes to trash? You can restore them later.`)) return
-    const removed = await admin.removeEvent(event.id)
+    const removed = await admin.removeEvent(event.publicId || event.id)
     if (removed) onBack()
     else setFormError(admin.getLastError() || admin.error || 'Unable to delete event.')
   }
@@ -506,6 +739,9 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
   const totalSold = passes.reduce((sum, pass) => sum + Number(pass.soldSlots || 0), 0)
   const totalCapacity = passes.reduce((sum, pass) => sum + Number(pass.totalSlots || 0), 0)
   const quickAction = isEditing ? getQuickBookingAction(event) : null
+  const showQuickAction = Boolean(
+    quickAction && (quickAction.tone !== 'publish' || admin.canPublishEvents),
+  )
   const nowEventParts = getDateTimeParts(new Date(), eventTimeZone)
   const minNewEventStart = !isEditing ? nowEventParts.localDateTime : undefined
 
@@ -517,15 +753,17 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
             <Icon name="arrow" className="back-arrow" /> Back to events
           </button>
           <span className="admin-kicker">
-            {isEditing ? `EVENT #${event.id} · ${eventTimeZone}` : `NEW EVENT · ${eventTimeZone}`}
+            {isEditing ? `${formatEntityRef(event.publicId, event.id, 'EVENT #')} · ${eventTimeZone}` : `NEW EVENT · ${eventTimeZone}`}
           </span>
           <div className="event-editor-title-row">
             <h1>{isEditing ? (name || event.name) : 'Create new event'}</h1>
             <span className={`admin-status is-${livePreview.meta.tone}`}>
-              <i />
               {livePreview.meta.label}
             </span>
-            <span className="admin-phase-pill">{livePreview.meta.eventPhaseLabel}</span>
+            <span className={`admin-phase-pill phase-${livePreview.meta.eventPhase}`}>
+              <i aria-hidden="true" />
+              {livePreview.meta.eventPhaseLabel}
+            </span>
           </div>
           <p className="event-editor-subtitle">
             {isEditing
@@ -535,7 +773,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
         </div>
         {isEditing && (
           <div className="event-editor-header-actions">
-            {quickAction && (
+            {showQuickAction && (
               <button
                 type="button"
                 className={`admin-secondary-button compact-button quick-state-button is-${quickAction.tone}`}
@@ -556,14 +794,16 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
             >
               <Icon name="eye" /> Registrations
             </button>
-            <button
-              type="button"
-              className="admin-danger-text"
-              onClick={handleDeleteEvent}
-              disabled={admin.busy}
-            >
-              <Icon name="trash" /> Move to trash
-            </button>
+            {admin.canDeleteRecords && (
+              <button
+                type="button"
+                className="admin-secondary-button compact-button event-header-delete-btn"
+                onClick={handleDeleteEvent}
+                disabled={admin.busy}
+              >
+                <Icon name="trash" /> Move to trash
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -610,7 +850,8 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       min={minNewEventStart}
                       today={nowEventParts.date}
                       value={startDateValue}
-                      onChange={setStartDateValue}
+                      onChange={handleStartDateChange}
+                      initialFocusValue={endDateValue || undefined}
                       placeholder="Select start date & time"
                       required
                     />
@@ -621,15 +862,20 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       type="datetime"
                       name="endDate"
                       label="Event ends"
-                      min={startDateValue || minNewEventStart}
+                      min={minNewEventStart}
                       today={nowEventParts.date}
                       value={endDateValue}
-                      onChange={setEndDateValue}
+                      onChange={handleEndDateChange}
                       initialFocusValue={startDateValue || undefined}
                       placeholder="Select end date & time"
                       required
                     />
                   </label>
+                  {scheduleNote && (
+                    <p className="schedule-sync-note wide-field" role="status">
+                      {scheduleNote}
+                    </p>
+                  )}
                   <label className="wide-field">
                     Description
                     <textarea
@@ -640,34 +886,236 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       placeholder="What should guests know before booking?"
                     />
                   </label>
+                  {admin.isSuperAdmin && admin.organizers.length > 0 && (
+                    <label className="wide-field">
+                      Assigned organizer
+                      <select
+                        className="admin-full-select"
+                        name="organizerId"
+                        value={assignedOrganizerId}
+                        onChange={(e) => setAssignedOrganizerId(e.target.value)}
+                      >
+                        <option value="">Default (current Super Admin)</option>
+                        {admin.organizers.map((account) => (
+                          <option key={account.id} value={account.id}>
+                            {account.name} ({account.email}) · {getRoleLabel(account.role)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 </div>
 
                 <div className="event-editor-toggles">
-                  <label className="admin-feature-toggle">
+                  <label className={`admin-feature-toggle${!admin.canUseTimeSlots && !timeSlotsEnabled ? ' is-locked' : ''}`}>
                     <input
                       name="timeSlotsEnabled"
                       type="checkbox"
                       checked={timeSlotsEnabled}
+                      disabled={!admin.canUseTimeSlots && !timeSlotsEnabled}
                       onChange={(e) => setTimeSlotsEnabled(e.target.checked)}
                     />
                     <span>
                       <strong>Enable time-slot booking</strong>
-                      <small>Visitors pick a specific visit time slot for this event.</small>
+                      <small>
+                        {admin.canUseTimeSlots
+                          ? 'Visitors pick a specific visit time slot for this event.'
+                          : 'Restricted by Super Admin permissions for your organizer account.'}
+                      </small>
                     </span>
                   </label>
-                  <label className="admin-feature-toggle">
+                  <label className={`admin-feature-toggle${!admin.canUseDynamicPricing && !dynamicPricingEnabled ? ' is-locked' : ''}`}>
                     <input
                       name="dynamicPricingEnabled"
                       type="checkbox"
                       checked={dynamicPricingEnabled}
+                      disabled={!admin.canUseDynamicPricing && !dynamicPricingEnabled}
                       onChange={(e) => setDynamicPricingEnabled(e.target.checked)}
                     />
                     <span>
                       <strong>Enable capacity-based dynamic pricing</strong>
-                      <small>Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Uses pass or slot capacity.</small>
+                      <small>
+                        {admin.canUseDynamicPricing
+                          ? 'Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Uses pass or slot capacity.'
+                          : 'Restricted by Super Admin permissions for your organizer account.'}
+                      </small>
                     </span>
                   </label>
                 </div>
+              </div>
+            </section>
+
+            <section className="event-editor-card">
+              <div className="event-editor-card-head">
+                <div>
+                  <span className="admin-kicker">EVENT MEDIA</span>
+                  <h2>Card &amp; detail banner images</h2>
+                </div>
+                <span className="admin-tz-badge">JPG · PNG · WebP · Max 5 MB</span>
+              </div>
+              <div className="admin-form">
+                <div className="event-media-grid">
+                  <div className="event-media-slot">
+                    <div className="event-media-slot-head">
+                      <div>
+                        <strong>Event card image</strong>
+                        <small>Shown on the Home page event cards (recommended 900 × 630).</small>
+                      </div>
+                      {pendingCardFile ? (
+                        <span className="event-media-file-badge is-pending">Ready on save</span>
+                      ) : cardUsingFallback ? (
+                        <span className="event-media-file-badge is-fallback">Default shown</span>
+                      ) : event?.cardImageUrl ? (
+                        <span className="event-media-file-badge">Uploaded</span>
+                      ) : (
+                        <span className="event-media-file-badge is-default">Default cover</span>
+                      )}
+                    </div>
+                    <div className={`event-media-preview is-card has-image${isCardBusy || isCardImageLoading ? ' is-loading' : ''}`}>
+                      <EventImage
+                        event={event}
+                        slot="card"
+                        srcOverride={pendingCardPreviewUrl}
+                        includeOppositeSlot={false}
+                        alt="Event card preview"
+                        className={isCardImageLoading ? 'is-decoding' : 'is-ready'}
+                        onLoad={() => markImageLoaded(cardImagePreview)}
+                        onFallbackChange={() => markImageFallback(cardImagePreview)}
+                      />
+                      {(isCardBusy || isCardImageLoading) && (
+                        <div
+                          className={`event-media-skeleton${mediaBusyAction === 'remove' ? ' is-removing' : ''}`}
+                          role="status"
+                          aria-live="polite"
+                          aria-label={isCardBusy
+                            ? (mediaBusyAction === 'remove' ? 'Removing card image' : 'Uploading card image')
+                            : 'Loading card image preview'}
+                        >
+                          <span className="event-media-skeleton-shimmer" aria-hidden="true" />
+                          <div className="event-media-drive-frame" aria-hidden="true">
+                            <span className="drive-ghost-icon">
+                              <Icon name={mediaBusyAction === 'remove' ? 'trash' : 'upload'} />
+                            </span>
+                            <div className="drive-skeleton-bars">
+                              <span />
+                              <span />
+                            </div>
+                          </div>
+                          <span className="event-media-drive-track" aria-hidden="true">
+                            <span className="event-media-drive-bar" />
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className={`event-media-actions${cardImagePreview ? ' has-remove' : ''}`}>
+                      <label className={`admin-secondary-button compact-button event-media-upload-btn${admin.busy || Boolean(mediaBusySlot) ? ' is-disabled' : ''}`}>
+                        <Icon name={cardImagePreview ? 'replace' : 'upload'} />
+                        <span>{cardImagePreview ? 'Replace' : 'Upload card'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          onChange={(e) => {
+                            handleImagePick('card', e.target.files)
+                            e.target.value = ''
+                          }}
+                        />
+                      </label>
+                      {cardImagePreview && (
+                        <button
+                          type="button"
+                          className="admin-secondary-button compact-button event-media-remove-btn"
+                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          onClick={() => handleImageRemove('card')}
+                        >
+                          <Icon name="trash" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="event-media-slot">
+                    <div className="event-media-slot-head">
+                      <div>
+                        <strong>Detail page banner</strong>
+                        <small>Wide hero image shown at the top of the event details page (recommended 1600 × 700).</small>
+                      </div>
+                      {pendingBannerFile ? (
+                        <span className="event-media-file-badge is-pending">Ready on save</span>
+                      ) : bannerUsingFallback ? (
+                        <span className="event-media-file-badge is-fallback">Default shown</span>
+                      ) : event?.bannerImageUrl ? (
+                        <span className="event-media-file-badge">Uploaded</span>
+                      ) : (
+                        <span className="event-media-file-badge is-default">Default banner</span>
+                      )}
+                    </div>
+                    <div className={`event-media-preview is-banner has-image${isBannerBusy || isBannerImageLoading ? ' is-loading' : ''}`}>
+                      <EventImage
+                        event={event}
+                        slot="banner"
+                        srcOverride={pendingBannerPreviewUrl}
+                        includeOppositeSlot={false}
+                        alt="Event detail banner preview"
+                        className={isBannerImageLoading ? 'is-decoding' : 'is-ready'}
+                        onLoad={() => markImageLoaded(bannerImagePreview)}
+                        onFallbackChange={() => markImageFallback(bannerImagePreview)}
+                      />
+                      {(isBannerBusy || isBannerImageLoading) && (
+                        <div
+                          className={`event-media-skeleton${mediaBusyAction === 'remove' ? ' is-removing' : ''}`}
+                          role="status"
+                          aria-live="polite"
+                          aria-label={isBannerBusy
+                            ? (mediaBusyAction === 'remove' ? 'Removing banner image' : 'Uploading banner image')
+                            : 'Loading banner preview'}
+                        >
+                          <span className="event-media-skeleton-shimmer" aria-hidden="true" />
+                          <div className="event-media-drive-frame" aria-hidden="true">
+                            <span className="drive-ghost-icon">
+                              <Icon name={mediaBusyAction === 'remove' ? 'trash' : 'upload'} />
+                            </span>
+                            <div className="drive-skeleton-bars">
+                              <span />
+                              <span />
+                            </div>
+                          </div>
+                          <span className="event-media-drive-track" aria-hidden="true">
+                            <span className="event-media-drive-bar" />
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className={`event-media-actions${bannerImagePreview ? ' has-remove' : ''}`}>
+                      <label className={`admin-secondary-button compact-button event-media-upload-btn${admin.busy || Boolean(mediaBusySlot) ? ' is-disabled' : ''}`}>
+                        <Icon name={bannerImagePreview ? 'replace' : 'upload'} />
+                        <span>{bannerImagePreview ? 'Replace' : 'Upload banner'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          onChange={(e) => {
+                            handleImagePick('banner', e.target.files)
+                            e.target.value = ''
+                          }}
+                        />
+                      </label>
+                      {bannerImagePreview && (
+                        <button
+                          type="button"
+                          className="admin-secondary-button compact-button event-media-remove-btn"
+                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          onClick={() => handleImageRemove('banner')}
+                        >
+                          <Icon name="trash" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {mediaError && <p className="admin-form-error" role="alert">{mediaError}</p>}
               </div>
             </section>
 
@@ -687,11 +1135,16 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       type="button"
                       role="radio"
                       aria-checked={isPublished}
-                      className={`booking-segment-card${isPublished ? ' is-selected' : ''}`}
+                      disabled={!admin.canPublishEvents && !isPublished}
+                      className={`booking-segment-card${isPublished ? ' is-selected' : ''}${!admin.canPublishEvents && !isPublished ? ' is-locked' : ''}`}
                       onClick={() => setIsPublished(true)}
                     >
                       <strong>Published</strong>
-                      <small>Visible on the visitor portal according to booking state.</small>
+                      <small>
+                        {admin.canPublishEvents
+                          ? 'Visible on the visitor portal according to booking state.'
+                          : 'Publishing requires Super Admin approval on your account.'}
+                      </small>
                     </button>
                     <button
                       type="button"
@@ -763,7 +1216,8 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                         max={endDateValue || undefined}
                         today={nowEventParts.date}
                         value={bookingStartDateValue}
-                        onChange={setBookingStartDateValue}
+                        onChange={handleBookingStartDateChange}
+                        initialFocusValue={bookingEndDateValue || startDateValue || undefined}
                         placeholder="Open immediately when published"
                       />
                     </div>
@@ -774,7 +1228,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                           <button
                             type="button"
                             className="inline-clear-link"
-                            onClick={() => setBookingEndDateValue('')}
+                            onClick={() => { setBookingEndDateValue(''); setBookingWindowNote('') }}
                           >
                             Clear
                           </button>
@@ -784,16 +1238,20 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                         type="datetime"
                         name="bookingEndDate"
                         label="Booking closes at"
-                        min={bookingStartDateValue || undefined}
                         max={endDateValue || undefined}
                         today={nowEventParts.date}
                         value={bookingEndDateValue}
-                        onChange={setBookingEndDateValue}
+                        onChange={handleBookingEndDateChange}
                         initialFocusValue={bookingStartDateValue || startDateValue || undefined}
                         placeholder="Close when event ends"
                       />
                     </div>
                   </div>
+                  {bookingWindowNote && (
+                    <p className="schedule-sync-note" role="status">
+                      {bookingWindowNote}
+                    </p>
+                  )}
                   <p className="admin-muted">
                     {bookingMode === 'auto'
                       ? 'Leave blank to accept bookings immediately until the event ends. Set a future open time to display the event as Upcoming.'
@@ -839,6 +1297,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       <div>
                         <strong>{pass.name}</strong>
                         <span>
+                          {pass.publicId ? `${pass.publicId} · ` : ''}
                           {event.timeSlotsEnabled
                             ? `${Number(pass.soldSlots || 0)} sold across times · ${pass.totalSlots} places per time slot`
                             : `${Number(pass.soldSlots || 0)} sold of ${pass.totalSlots}`}
@@ -855,19 +1314,24 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                         >
                           <Icon name="edit" />
                         </button>
-                        <button
-                          type="button"
-                          className="icon-button small-icon-button danger-icon"
-                          onClick={async () => {
-                            if (window.confirm(`Move pass “${pass.name}” to trash? You can restore it later.`)) {
-                              const removed = await admin.removePass(event.id, pass.id)
-                              if (removed) await onReload()
-                            }
-                          }}
-                          aria-label={`Move ${pass.name} to trash`}
-                        >
-                          <Icon name="trash" />
-                        </button>
+                        {admin.canDeleteRecords && (
+                          <button
+                            type="button"
+                            className="icon-button small-icon-button danger-icon"
+                            onClick={async () => {
+                              if (window.confirm(`Move pass “${pass.name}” to trash? You can restore it later.`)) {
+                                const removed = await admin.removePass(
+                                  event.publicId || event.id,
+                                  pass.publicId || pass.id,
+                                )
+                                if (removed) await onReload()
+                              }
+                            }}
+                            aria-label={`Move ${pass.name} to trash`}
+                          >
+                            <Icon name="trash" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -891,7 +1355,6 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
             <h3>How this event appears</h3>
             <div className="event-preview-status-box">
               <span className={`admin-status is-${livePreview.meta.tone}`}>
-                <i />
                 {livePreview.meta.label}
               </span>
               <p>{livePreview.meta.bookingMessage}</p>
@@ -928,6 +1391,14 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                     ? formatEventTimestamp(livePreview.bookingEndDate, eventTimeZone)
                     : 'At event end'}
                 </dd>
+              </div>
+              <div>
+                <dt>Card image</dt>
+                <dd>{cardImagePreview ? 'Custom uploaded' : 'Default cover'}</dd>
+              </div>
+              <div>
+                <dt>Detail banner</dt>
+                <dd>{bannerImagePreview ? 'Custom uploaded' : cardImagePreview ? 'Uses card image' : 'Default banner'}</dd>
               </div>
             </dl>
           </div>
@@ -966,7 +1437,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
 
       {isEditing && passDialog && (
         <PassDialog
-          eventId={event.id}
+          eventId={event.publicId || event.id}
           pass={passDialog.id ? passDialog : null}
           admin={admin}
           onClose={() => setPassDialog(null)}
@@ -986,25 +1457,35 @@ function EventEditorPage({ mode, eventId, admin, onBack, onViewRegistrations, on
   const [loading, setLoading] = useState(isManage)
   const [loadError, setLoadError] = useState('')
   const [reloadCounter, setReloadCounter] = useState(0)
+  const loadedPublicIdRef = useRef('')
+  const { getEvent, canonicalizeManagedEvent } = admin
 
   useEffect(() => {
     if (!isManage) return undefined
+    if (loadedPublicIdRef.current && loadedPublicIdRef.current === eventId) {
+      return undefined
+    }
     let active = true
-    admin.getEvent(eventId)
+    getEvent(eventId)
       .then((result) => {
         if (!active) return
         setDetail(result)
         setLoadError('')
+        loadedPublicIdRef.current = result?.publicId || ''
+        if (result?.publicId && result.publicId !== eventId) {
+          canonicalizeManagedEvent(result.publicId)
+        }
       })
       .catch((err) => {
         if (!active) return
+        loadedPublicIdRef.current = ''
         setLoadError(err.message || 'Unable to load event details.')
       })
       .finally(() => {
         if (active) setLoading(false)
       })
     return () => { active = false }
-  }, [isManage, eventId, admin, reloadCounter])
+  }, [isManage, eventId, getEvent, reloadCounter, canonicalizeManagedEvent])
 
   async function handleReload() {
     if (!isManage) return
@@ -1117,6 +1598,38 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
     ? (slotDate === eventStartDate && eventStartTime > nowParts.time ? eventStartTime : nowParts.time)
     : (slotDate === eventStartDate ? eventStartTime : undefined)
 
+  function handleSlotDateChange(nextDate) {
+    setError('')
+    setSlotDate(nextDate)
+    const nextMinStart = nextDate === eventStartDate ? eventStartTime : ''
+    const nextMaxTime = nextDate === eventEndDate ? eventEndTime : ''
+    const nextMinEnd = nextDate === nowParts.date
+      ? (nextDate === eventStartDate && eventStartTime > nowParts.time ? eventStartTime : nowParts.time)
+      : nextMinStart
+    if (startTime && ((nextMinStart && startTime < nextMinStart) || (nextMaxTime && startTime > nextMaxTime))) {
+      setStartTime('')
+    }
+    if (endTime && ((nextMinEnd && endTime <= nextMinEnd) || (nextMaxTime && endTime > nextMaxTime))) {
+      setEndTime('')
+    }
+  }
+
+  function handleSlotStartChange(nextStart) {
+    setError('')
+    setStartTime(nextStart)
+    if (nextStart && endTime && endTime <= nextStart) {
+      setEndTime('')
+    }
+  }
+
+  function handleSlotEndChange(nextEnd) {
+    setError('')
+    setEndTime(nextEnd)
+    if (nextEnd && startTime && startTime >= nextEnd) {
+      setStartTime('')
+    }
+  }
+
   async function handleSubmit(formEvent) {
     formEvent.preventDefault()
     const currentNow = getDateTimeParts(new Date(), timeZone)
@@ -1138,7 +1651,7 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
     setError('')
     setBusy(true)
     try {
-      const saved = await admin.updateTimeSlot(event.id, slot.id, {
+      const saved = await admin.updateTimeSlot(event.publicId || event.id, slot.id, {
         slotDate,
         startTime,
         endTime,
@@ -1167,10 +1680,10 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
             <button type="button" className="icon-button" onClick={onClose} aria-label="Close time slot editor"><Icon name="close" /></button>
           </div>
           <form className="admin-form" onSubmit={handleSubmit}>
-            <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={minSlotDate} max={eventEndDate} today={nowParts.date} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
+            <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={minSlotDate} max={eventEndDate} today={nowParts.date} value={slotDate} onChange={handleSlotDateChange} placeholder="Select date" required /></label>
             <div className="admin-form-grid">
-              <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={setStartTime} placeholder="Select start time" required /></label>
-              <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={minEndTime} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
+              <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={handleSlotStartChange} placeholder="Select start time" required /></label>
+              <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={minEndTime} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={handleSlotEndChange} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
             </div>
             {error && <p className="admin-form-error" role="alert">{error}</p>}
             <div className="admin-form-actions">
@@ -1206,6 +1719,38 @@ function TimeSlotManagement({ event, admin, onChange }) {
     ? (slotDate === eventStartDate && eventStartTime > nowParts.time ? eventStartTime : nowParts.time)
     : (slotDate === eventStartDate ? eventStartTime : undefined)
 
+  function handleSlotDateChange(nextDate) {
+    setError('')
+    setSlotDate(nextDate)
+    const nextMinStart = nextDate === eventStartDate ? eventStartTime : ''
+    const nextMaxTime = nextDate === eventEndDate ? eventEndTime : ''
+    const nextMinEnd = nextDate === nowParts.date
+      ? (nextDate === eventStartDate && eventStartTime > nowParts.time ? eventStartTime : nowParts.time)
+      : nextMinStart
+    if (startTime && ((nextMinStart && startTime < nextMinStart) || (nextMaxTime && startTime > nextMaxTime))) {
+      setStartTime('')
+    }
+    if (endTime && ((nextMinEnd && endTime <= nextMinEnd) || (nextMaxTime && endTime > nextMaxTime))) {
+      setEndTime('')
+    }
+  }
+
+  function handleSlotStartChange(nextStart) {
+    setError('')
+    setStartTime(nextStart)
+    if (nextStart && endTime && endTime <= nextStart) {
+      setEndTime('')
+    }
+  }
+
+  function handleSlotEndChange(nextEnd) {
+    setError('')
+    setEndTime(nextEnd)
+    if (nextEnd && startTime && startTime >= nextEnd) {
+      setStartTime('')
+    }
+  }
+
   async function handleSubmit(formEvent) {
     formEvent.preventDefault()
     const currentNow = getDateTimeParts(new Date(), timeZone)
@@ -1227,7 +1772,7 @@ function TimeSlotManagement({ event, admin, onChange }) {
     setError('')
     setBusy(true)
     try {
-      const saved = await admin.saveTimeSlot(event.id, {
+      const saved = await admin.saveTimeSlot(event.publicId || event.id, {
         slotDate,
         startTime,
         endTime,
@@ -1250,7 +1795,7 @@ function TimeSlotManagement({ event, admin, onChange }) {
     setError('')
     setBusy(true)
     try {
-      const saved = await admin.updateTimeSlot(event.id, slot.id, {
+      const saved = await admin.updateTimeSlot(event.publicId || event.id, slot.id, {
         isActive: !slot.isActive,
       })
       if (saved) await onChange()
@@ -1265,7 +1810,7 @@ function TimeSlotManagement({ event, admin, onChange }) {
     setError('')
     setBusy(true)
     try {
-      const removed = await admin.removeTimeSlot(event.id, slot.id)
+      const removed = await admin.removeTimeSlot(event.publicId || event.id, slot.id)
       if (removed) await onChange()
       else setError(admin.getLastError() || admin.error || 'Unable to remove this time slot.')
     } finally {
@@ -1279,37 +1824,43 @@ function TimeSlotManagement({ event, admin, onChange }) {
       {slots.length ? <div className="managed-pass-list">
         {slots.map((slot) => <div className="managed-pass-row" key={slot.id}>
           <div><strong>{slot.slotDate} · {String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)}</strong><span>{slot.bookedSlots} held/booked across passes of {slot.capacity} total places · {slot.isActive ? 'Active' : 'Disabled'}</span></div>
-          <div className="managed-pass-actions">
-            <button
-              type="button"
-              className="admin-secondary-button compact-button"
-              onClick={() => { setError(''); setEditingSlot(slot) }}
-              disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
-              title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings cannot be edited' : 'Edit time slot'}
-              aria-label={`Edit time slot on ${slot.slotDate}`}
-            ><Icon name="edit" /> Edit</button>
-            <button type="button" className="admin-secondary-button compact-button" onClick={() => toggleSlot(slot)} disabled={admin.busy || busy}>{slot.isActive ? 'Disable' : 'Enable'}</button>
-            <button
-              type="button"
-              className="icon-button small-icon-button danger-icon"
-              onClick={() => removeSlot(slot)}
-              disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
-              title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings can only be disabled' : 'Remove time slot'}
-              aria-label={`Remove time slot on ${slot.slotDate}`}
-            ><Icon name="close" /></button>
-          </div>
+          {admin.canUseTimeSlots && (
+            <div className="managed-pass-actions">
+              <button
+                type="button"
+                className="admin-secondary-button compact-button"
+                onClick={() => { setError(''); setEditingSlot(slot) }}
+                disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
+                title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings cannot be edited' : 'Edit time slot'}
+                aria-label={`Edit time slot on ${slot.slotDate}`}
+              ><Icon name="edit" /> Edit</button>
+              <button type="button" className="admin-secondary-button compact-button" onClick={() => toggleSlot(slot)} disabled={admin.busy || busy}>{slot.isActive ? 'Disable' : 'Enable'}</button>
+              <button
+                type="button"
+                className="icon-button small-icon-button danger-icon"
+                onClick={() => removeSlot(slot)}
+                disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
+                title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings can only be disabled' : 'Remove time slot'}
+                aria-label={`Remove time slot on ${slot.slotDate}`}
+              ><Icon name="trash" /></button>
+            </div>
+          )}
         </div>)}
       </div> : <p className="admin-muted">No time slots configured yet.</p>}
-      <form className="admin-form" onSubmit={handleSubmit}>
-        <div className="admin-form-grid">
-          <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={minSlotDate} max={eventEndDate} today={nowParts.date} value={slotDate} onChange={setSlotDate} placeholder="Select date" required /></label>
-          <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={setStartTime} placeholder="Select start time" required /></label>
-          <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={minEndTime} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={setEndTime} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
-        </div>
-        <p className="admin-muted">Each time slot uses the capacity configured on each pass. Availability is tracked separately for every pass, date, and time.</p>
-        {error && <p className="admin-form-error" role="alert">{error}</p>}
-        <button className="admin-primary-button" disabled={busy || admin.busy}>{busy || admin.busy ? 'Saving…' : 'Add time slot'} <Icon name="arrow" /></button>
-      </form>
+      {admin.canUseTimeSlots ? (
+        <form className="admin-form" onSubmit={handleSubmit}>
+          <div className="admin-form-grid">
+            <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={minSlotDate} max={eventEndDate} today={nowParts.date} value={slotDate} onChange={handleSlotDateChange} placeholder="Select date" required /></label>
+            <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={handleSlotStartChange} placeholder="Select start time" required /></label>
+            <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={minEndTime} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={handleSlotEndChange} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
+          </div>
+          <p className="admin-muted">Each time slot uses the capacity configured on each pass. Availability is tracked separately for every pass, date, and time.</p>
+          {error && <p className="admin-form-error" role="alert">{error}</p>}
+          <button className="admin-primary-button" disabled={busy || admin.busy}>{busy || admin.busy ? 'Saving…' : 'Add time slot'} <Icon name="arrow" /></button>
+        </form>
+      ) : (
+        <p className="admin-muted">Time-slot management is restricted by your Super Admin permissions.</p>
+      )}
       {editingSlot && (
         <TimeSlotDialog
           key={editingSlot.id}
@@ -1333,7 +1884,7 @@ function PassDialog({ eventId, pass, admin, onClose, onSaved }) {
   async function handleSubmit(event) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    const result = await admin.savePass(eventId, pass?.id, {
+    const result = await admin.savePass(eventId, pass?.publicId || pass?.id, {
       name: sanitizeName(form.get('name')).trim(),
       description: form.get('description').trim(),
       price: Number(form.get('price')),
@@ -1367,7 +1918,7 @@ function PassDialog({ eventId, pass, admin, onClose, onSaved }) {
 }
 
 function AdminPanel({ visitor }) {
-  const admin = useAdminController(visitor.token)
+  const admin = useAdminController(visitor.token, visitor.role, visitor.permissions)
   const [eventSearch, setEventSearch] = useState('')
   const [eventStatusFilter, setEventStatusFilter] = useState('all')
   const browserTimeZone = getBrowserTimeZone()
@@ -1379,25 +1930,50 @@ function AdminPanel({ visitor }) {
   const [registrationSpecificDate, setRegistrationSpecificDate] = useState(todayDateKey)
   const [eventPage, setEventPage] = useState(1)
   const [registrationPage, setRegistrationPage] = useState(1)
+  const [eventSort, setEventSort] = useState(EMPTY_SORT)
+  const [overviewEventSort, setOverviewEventSort] = useState(EMPTY_SORT)
+  const [registrationSort, setRegistrationSort] = useState(EMPTY_SORT)
+  const [overviewRegistrationSort, setOverviewRegistrationSort] = useState(EMPTY_SORT)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const eventSortAccessors = useMemo(() => ({
+    event: (event) => event.name || '',
+    organizer: (event) => event.organizer?.name || event.organizer?.email || '',
+    location: (event) => event.location || '',
+    date: (event) => toTimestamp(event.startDate),
+    state: (event) => getEventStateMeta(event).label || '',
+  }), [])
+  const registrationSortAccessors = useMemo(() => ({
+    attendee: (registration) => registration.attendeeName || registration.email || '',
+    eventPass: (registration) => `${registrationEventName(registration)} ${registrationPassName(registration)}`,
+    registered: (registration) => toTimestamp(registration.createdAt),
+    visitDate: (registration) => toTimestamp(registration.selectedDate),
+    people: (registration) => Number(registration.quantity ?? 1),
+    amount: (registration) => Number(registration.amount ?? 0),
+    status: (registration) => registration.status || '',
+  }), [])
   const sortedEvents = useMemo(
     () => [...admin.events].sort(compareEventsByBookingState),
     [admin.events],
   )
+  const overviewEvents = useMemo(
+    () => sortItems(sortedEvents.slice(0, 5), overviewEventSort, eventSortAccessors),
+    [sortedEvents, overviewEventSort, eventSortAccessors],
+  )
   const filteredEvents = useMemo(() => {
     const query = eventSearch.trim().toLowerCase()
-    return sortedEvents.filter((event) => {
+    const matched = sortedEvents.filter((event) => {
       if (eventStatusFilter !== 'all') {
         const meta = getEventStateMeta(event)
         if (meta.bookingState !== eventStatusFilter) return false
       }
       if (query) {
-        const haystack = `${event.name} ${event.location || ''} ${event.description || ''}`.toLowerCase()
+        const haystack = `${event.publicId || ''} ${event.name} ${event.location || ''} ${event.description || ''}`.toLowerCase()
         if (!haystack.includes(query)) return false
       }
       return true
     })
-  }, [sortedEvents, eventSearch, eventStatusFilter])
+    return sortItems(matched, eventSort, eventSortAccessors)
+  }, [sortedEvents, eventSearch, eventStatusFilter, eventSort, eventSortAccessors])
   const hasEventFilters = Boolean(eventSearch.trim() || eventStatusFilter !== 'all')
   function clearEventFilters() {
     setEventSearch('')
@@ -1405,6 +1981,10 @@ function AdminPanel({ visitor }) {
     setEventPage(1)
   }
   const sortedRegistrations = useMemo(() => [...admin.registrations].sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0)), [admin.registrations])
+  const overviewRegistrations = useMemo(
+    () => sortItems(sortedRegistrations.slice(0, 5), overviewRegistrationSort, registrationSortAccessors),
+    [sortedRegistrations, overviewRegistrationSort, registrationSortAccessors],
+  )
   const registrationEventOptions = useMemo(() => {
     const names = new Set()
     admin.events.forEach((event) => {
@@ -1418,7 +1998,7 @@ function AdminPanel({ visitor }) {
   }, [admin.events, sortedRegistrations])
   const filteredRegistrations = useMemo(() => {
     const query = registrationSearch.trim().toLowerCase()
-    return sortedRegistrations.filter((registration) => {
+    const matched = sortedRegistrations.filter((registration) => {
       if (!admin.eventId && registrationEventFilter !== 'all' && registrationEventName(registration) !== registrationEventFilter) {
         return false
       }
@@ -1434,11 +2014,12 @@ function AdminPanel({ visitor }) {
         if (visitDateKey !== targetDate) return false
       }
       if (query) {
-        const haystack = `${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registrationEventName(registration)} ${registrationPassName(registration)} ${registration.id || ''}`.toLowerCase()
+        const haystack = `${registration.publicId || ''} ${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registrationEventName(registration)} ${registration.event?.publicId || ''} ${registrationPassName(registration)} ${registration.pass?.publicId || ''} ${registration.id || ''}`.toLowerCase()
         if (!haystack.includes(query)) return false
       }
       return true
     })
+    return sortItems(matched, registrationSort, registrationSortAccessors)
   }, [
     sortedRegistrations,
     admin.eventId,
@@ -1448,6 +2029,8 @@ function AdminPanel({ visitor }) {
     registrationDateMode,
     registrationSpecificDate,
     todayDateKey,
+    registrationSort,
+    registrationSortAccessors,
   ])
   const hasRegistrationFilters = Boolean(
     registrationSearch.trim()
@@ -1463,6 +2046,24 @@ function AdminPanel({ visitor }) {
     setRegistrationSpecificDate(todayDateKey)
     setRegistrationPage(1)
   }
+  function handleEventSort(key) {
+    setEventSort((prev) => nextSortState(prev, key))
+    setEventPage(1)
+  }
+
+  function handleOverviewEventSort(key) {
+    setOverviewEventSort((prev) => nextSortState(prev, key))
+  }
+
+  function handleRegistrationSort(key) {
+    setRegistrationSort((prev) => nextSortState(prev, key))
+    setRegistrationPage(1)
+  }
+
+  function handleOverviewRegistrationSort(key) {
+    setOverviewRegistrationSort((prev) => nextSortState(prev, key))
+  }
+
   const pagedEvents = getPageItems(filteredEvents, eventPage)
   const pagedRegistrations = getPageItems(filteredRegistrations, registrationPage)
 
@@ -1509,7 +2110,7 @@ function AdminPanel({ visitor }) {
   async function handleQuickBookingToggle(event) {
     const action = getQuickBookingAction(event)
     if (!action) return
-    await admin.quickUpdateEventBooking(event.id, action.patch, action.message)
+    await admin.quickUpdateEventBooking(event.publicId || event.id, action.patch, action.message)
   }
 
   function backToRegistrations() {
@@ -1526,38 +2127,81 @@ function AdminPanel({ visitor }) {
         />
       )}
       <aside className={`admin-sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
-        <a className="admin-brand" href="/?page=admin"><span className="admin-brand-mark">g</span><span>gather<span>.</span><small>ADMIN CONSOLE</small></span></a>
-        <div className="sidebar-section-label">WORKSPACE</div>
-        <nav className="admin-nav" aria-label="Admin navigation">
-          {[
-            ['overview', 'Overview', 'overview'],
-            ['events', 'Events', 'events'],
-            ['registrations', 'Registrations', 'registrations'],
-            ['trash', 'Trash', 'trash'],
-            ['scanner', 'Scan QR', 'qr'],
-            ['scan-history', 'Scan History', 'history'],
-          ].map(([section, label, icon]) => (
-            <button
-              key={section}
-              className={
-                admin.section === section
-                  ? 'admin-nav-active'
-                  : ''
-              }
-              onClick={() => changeSection(section)}
-            >
-              <Icon name={icon} />
-              <span>{label}</span>
-              {section === 'events' && (
-                <b>{admin.events.length}</b>
-              )}
-              {section === 'scan-history' && admin.totalScanCount?.totalScanCount != null && (
-                <b>{admin.totalScanCount.totalScanCount}</b>
-              )}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom"><div className="admin-user-chip"><span className="admin-user-avatar">{visitor.email?.[0]?.toUpperCase() || 'A'}</span><span><strong>{visitor.email || 'Administrator'}</strong><small>Administrator</small></span></div><button className="admin-view-as-visitor" onClick={visitor.viewAsVisitor}><Icon name="eye" /> View as visitor</button><button className="admin-signout" onClick={visitor.signOut}>Sign out <Icon name="arrow" /></button></div>
+        <div className="admin-sidebar-top">
+          <a className="admin-brand" href={admin.isGateStaff ? '/admin/scanner' : '/admin'}><span className="admin-brand-mark">g</span><span>gather<span>.</span><small>{admin.isSuperAdmin ? 'SUPER ADMIN' : admin.isGateStaff ? 'GATE STAFF' : 'ORGANIZER'}</small></span></a>
+          <button
+            type="button"
+            className="admin-sidebar-close"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation menu"
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="admin-sidebar-scroll">
+          <div className="sidebar-section-label">{admin.isGateStaff ? 'GATE CHECK-IN' : 'WORKSPACE'}</div>
+          <nav className="admin-nav" aria-label="Admin navigation">
+            {[
+              ['overview', 'Overview', 'overview', !admin.isGateStaff],
+              ['events', 'Events', 'events', !admin.isGateStaff],
+              ['registrations', 'Registrations', 'registrations', !admin.isGateStaff],
+              ['trash', 'Trash', 'trash', !admin.isGateStaff],
+              ['scanner', 'Scan QR', 'qr', admin.canScanQr],
+              ['scan-history', 'Scan History', 'history', admin.canViewScanHistory],
+              ['gate-staff', 'Gate Staff', 'badge', admin.canManageGateStaff],
+            ].filter(([, , , visible]) => visible).map(([section, label, icon]) => (
+              <button
+                key={section}
+                className={
+                  admin.section === section
+                    ? 'admin-nav-active'
+                    : ''
+                }
+                onClick={() => changeSection(section)}
+              >
+                <Icon name={icon} />
+                <span>{label}</span>
+                {section === 'events' && (
+                  <b>{admin.events.length}</b>
+                )}
+                {section === 'scan-history' && admin.totalScanCount?.totalScanCount != null && (
+                  <b>{admin.totalScanCount.totalScanCount}</b>
+                )}
+                {section === 'gate-staff' && admin.gateStaff.length > 0 && (
+                  <b>{admin.gateStaff.length}</b>
+                )}
+              </button>
+            ))}
+          </nav>
+          {admin.isSuperAdmin && (
+            <>
+              <div className="sidebar-section-label sidebar-section-divider">SUPER ADMIN</div>
+              <nav className="admin-nav" aria-label="Super Admin navigation">
+                {[
+                  ['platform', 'Platform & DB', 'database'],
+                  ['organizers', 'Organizers', 'shield'],
+                  ['users', 'Users', 'users'],
+                ].map(([section, label, icon]) => (
+                  <button
+                    key={section}
+                    className={admin.section === section ? 'admin-nav-active' : ''}
+                    onClick={() => changeSection(section)}
+                  >
+                    <Icon name={icon} />
+                    <span>{label}</span>
+                    {section === 'organizers' && admin.organizers.length > 0 && (
+                      <b>{admin.organizers.length}</b>
+                    )}
+                    {section === 'users' && admin.users.length > 0 && (
+                      <b>{admin.users.length}</b>
+                    )}
+                  </button>
+                ))}
+              </nav>
+            </>
+          )}
+        </div>
+        <div className="sidebar-bottom"><div className="admin-user-chip"><span className="admin-user-avatar">{visitor.email?.[0]?.toUpperCase() || 'A'}</span><span><strong>{visitor.email || getRoleLabel(visitor.role)}</strong><small>{getRoleLabel(visitor.role)}</small></span></div><button className="admin-view-as-visitor" onClick={visitor.viewAsVisitor}><Icon name="eye" /> View as visitor</button><button className="admin-signout" onClick={visitor.signOut}>Sign out <Icon name="arrow" /></button></div>
       </aside>
       <main className="admin-main">
         <header className="admin-topbar">{!mobileNavOpen && (
@@ -1568,11 +2212,11 @@ function AdminPanel({ visitor }) {
           >
             ☰
           </button>
-        )}        <div><span className="admin-breadcrumb">Workspace</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration #${admin.registrationId}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage event #${admin.managedEventId}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
+        )}        <div><span className="admin-breadcrumb">{['platform', 'organizers', 'users'].includes(admin.section) ? 'Super Admin' : admin.isGateStaff ? 'Gate Check-In' : 'Workspace'}</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration ${formatEntityRef(null, admin.registrationId)}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage ${formatEntityRef(null, admin.managedEventId, 'event #')}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : admin.section === 'gate-staff' ? 'Gate Staff' : admin.section === 'platform' ? 'Platform & Database' : admin.section === 'organizers' ? 'Organizers' : admin.section === 'users' ? 'Users' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
         <div className="admin-content">
           {admin.error && <div className="admin-alert" role="alert"><span>{admin.error}</span><button onClick={() => admin.refresh()}>Retry</button></div>}
           {admin.section === 'overview' && <>
-            <div className="admin-page-title"><div><span className="admin-kicker">EVENT OPERATIONS</span><h1>Overview</h1><p>A clear view of your events and attendance.</p></div><button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button></div>
+            <div className="admin-page-title"><div><span className="admin-kicker">{admin.isSuperAdmin ? 'PLATFORM OPERATIONS' : 'ORGANIZER OPERATIONS'}</span><h1>Overview</h1><p>{admin.isSuperAdmin ? 'A global view of all platform events and attendance.' : 'A clear view of your events and attendance.'}</p></div>{admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}</div>
             <div className="admin-metrics">
               <Metric label="Total revenue" value={formatMoney(summary.totalRevenue)} note="Across all registrations" icon="overview" accent="green" />
               <Metric label="Registrations" value={summary.totalRegistrations ?? '—'} note={`${summary.totalSoldSlots ?? 0} tickets reserved`} icon="registrations" accent="coral" />
@@ -1582,30 +2226,36 @@ function AdminPanel({ visitor }) {
             <section className="admin-panel-section">
               <div className="admin-section-heading"><div><span className="admin-kicker">YOUR CALENDAR</span><h2>Recent events</h2></div><button className="admin-link-button" onClick={() => changeSection('events')}>View all <Icon name="arrow" /></button></div>
               <EventTable
-                events={sortedEvents.slice(0, 5)}
-                allEvents={sortedEvents.slice(0, 5)}
+                events={overviewEvents}
+                allEvents={overviewEvents}
                 onEdit={editEvent}
                 onView={viewEventRegistrations}
                 onQuickToggle={handleQuickBookingToggle}
-                onBulkDelete={admin.removeEvents}
+                onBulkDelete={admin.canDeleteRecords ? admin.removeEvents : null}
+                showOrganizer={admin.isSuperAdmin}
+                canPublish={admin.canPublishEvents}
+                sortState={overviewEventSort}
+                onSort={handleOverviewEventSort}
                 busy={admin.busy}
               />
             </section>
             <section className="admin-panel-section recent-registrations">
               <div className="admin-section-heading"><div><span className="admin-kicker">ATTENDEE ACTIVITY</span><h2>Latest registrations</h2></div><button className="admin-link-button" onClick={() => changeSection('registrations')}>View all <Icon name="arrow" /></button></div>
               <RegistrationTable
-                registrations={sortedRegistrations.slice(0, 5)}
-                allRegistrations={sortedRegistrations.slice(0, 5)}
+                registrations={overviewRegistrations}
+                allRegistrations={overviewRegistrations}
                 onView={admin.viewRegistration}
-                onDelete={admin.removeRegistration}
-                onBulkDelete={admin.removeRegistrations}
+                onDelete={admin.canDeleteRecords ? admin.removeRegistration : null}
+                onBulkDelete={admin.canDeleteRecords ? admin.removeRegistrations : null}
+                sortState={overviewRegistrationSort}
+                onSort={handleOverviewRegistrationSort}
                 busy={admin.busy}
               />
             </section>
           </>}
           {admin.section === 'events' && admin.eventEditorMode ? (
             <EventEditorPage
-              key={`${admin.eventEditorMode}:${admin.managedEventId}:${admin.detailRefreshKey}`}
+              key={`${admin.eventEditorMode}:${admin.detailRefreshKey}`}
               mode={admin.eventEditorMode}
               eventId={admin.managedEventId}
               admin={admin}
@@ -1614,7 +2264,7 @@ function AdminPanel({ visitor }) {
               onCreated={(newEventId) => admin.openManageEvent(newEventId)}
             />
           ) : admin.section === 'events' && <>
-            <div className="admin-page-title"><div><span className="admin-kicker">EVENT CATALOG</span><h1>Events</h1><p>Create events, control booking windows, and manage passes.</p></div><button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button></div>
+            <div className="admin-page-title"><div><span className="admin-kicker">EVENT CATALOG</span><h1>Events</h1><p>Create events, control booking windows, and manage passes.</p></div>{admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}</div>
             <div className="admin-toolbar scan-filters-bar">
               <label className="admin-search"><span>⌕</span><input value={eventSearch} onChange={(event) => { setEventSearch(event.target.value); setEventPage(1) }} placeholder="Search events or locations" /></label>
               <div className="scan-filter-controls">
@@ -1650,7 +2300,11 @@ function AdminPanel({ visitor }) {
                 onEdit={editEvent}
                 onView={viewEventRegistrations}
                 onQuickToggle={handleQuickBookingToggle}
-                onBulkDelete={admin.removeEvents}
+                onBulkDelete={admin.canDeleteRecords ? admin.removeEvents : null}
+                showOrganizer={admin.isSuperAdmin}
+                canPublish={admin.canPublishEvents}
+                sortState={eventSort}
+                onSort={handleEventSort}
                 busy={admin.busy}
                 filteredEmpty={hasEventFilters}
               />
@@ -1661,7 +2315,7 @@ function AdminPanel({ visitor }) {
           {admin.section === 'registrations' &&
             admin.registrationId ? (
             <RegistrationDetail
-              key={`${admin.registrationId}:${admin.detailRefreshKey}`}
+              key={`${admin.detailRefreshKey}`}
               registrationId={admin.registrationId}
               admin={admin}
               onBack={backToRegistrations}
@@ -1677,7 +2331,8 @@ function AdminPanel({ visitor }) {
                   <h1>
                     {admin.eventId
                       ? `${admin.events.find(
-                        (event) => String(event.id) === String(admin.eventId),
+                        (event) => String(event.id) === String(admin.eventId)
+                          || String(event.publicId || '').toUpperCase() === String(admin.eventId).toUpperCase(),
                       )?.name || 'Event'
                       } Registrations`
                       : 'Registrations'}
@@ -1794,8 +2449,10 @@ function AdminPanel({ visitor }) {
                   registrations={pagedRegistrations.items}
                   allRegistrations={filteredRegistrations}
                   onView={admin.viewRegistration}
-                  onDelete={admin.removeRegistration}
-                  onBulkDelete={admin.removeRegistrations}
+                  onDelete={admin.canDeleteRecords ? admin.removeRegistration : null}
+                  onBulkDelete={admin.canDeleteRecords ? admin.removeRegistrations : null}
+                  sortState={registrationSort}
+                  onSort={handleRegistrationSort}
                   busy={admin.busy}
                   filteredEmpty={hasRegistrationFilters}
                 />
@@ -1804,12 +2461,28 @@ function AdminPanel({ visitor }) {
             </>
           ) : null}
 
-          {admin.section === 'scanner' && (
+          {admin.section === 'scanner' && admin.canScanQr && (
             <AdminQrScanner admin={admin} />
           )}
 
-          {admin.section === 'scan-history' && (
+          {admin.section === 'scan-history' && admin.canViewScanHistory && (
             <ScanHistorySection admin={admin} />
+          )}
+
+          {admin.section === 'gate-staff' && admin.canManageGateStaff && (
+            <GateStaffSection admin={admin} />
+          )}
+
+          {admin.section === 'platform' && admin.isSuperAdmin && (
+            <PlatformOverviewSection admin={admin} onNavigate={changeSection} />
+          )}
+
+          {admin.section === 'organizers' && admin.isSuperAdmin && (
+            <OrganizersSection admin={admin} currentUserId={visitor.userId} />
+          )}
+
+          {admin.section === 'users' && admin.isSuperAdmin && (
+            <UsersDirectorySection admin={admin} currentUserId={visitor.userId} />
           )}
         </div>
       </main>
@@ -1818,8 +2491,22 @@ function AdminPanel({ visitor }) {
   )
 }
 
-function EventTable({ events, allEvents = events, onEdit, onView, onQuickToggle, onBulkDelete, busy, filteredEmpty = false }) {
+function EventTable({
+  events,
+  allEvents = events,
+  onEdit,
+  onView,
+  onQuickToggle,
+  onBulkDelete,
+  showOrganizer = false,
+  canPublish = true,
+  sortState = EMPTY_SORT,
+  onSort,
+  busy,
+  filteredEmpty = false,
+}) {
   const selection = useTableSelection(allEvents, events)
+  const allowSelection = Boolean(onBulkDelete)
 
   async function handleBulkDelete() {
     if (!onBulkDelete || selection.selectedCount === 0) return
@@ -1842,48 +2529,76 @@ function EventTable({ events, allEvents = events, onEdit, onView, onQuickToggle,
 
   return (
     <>
-      <BulkActionBar
-        selectedCount={selection.selectedCount}
-        totalCount={selection.totalCount}
-        allPageSelected={selection.allPageSelected}
-        onSelectAll={selection.selectAll}
-        onClear={selection.clear}
-        onDelete={handleBulkDelete}
-        deleteLabel="Move to trash"
-        busy={busy}
-      />
-      <div className="admin-table-wrap"><table className="admin-table has-select-col"><thead><tr>
-        <th className="table-select-col">
-          <SelectAllCheckbox
-            checked={selection.allPageSelected}
-            indeterminate={selection.somePageSelected}
-            disabled={busy}
-            onChange={selection.togglePage}
-            ariaLabel="Select all events on this page"
-          />
-        </th>
-        <th>EVENT</th><th>LOCATION</th><th>DATE</th><th>BOOKING STATE</th><th className="table-actions-col">ACTIONS</th>
+      {allowSelection && (
+        <BulkActionBar
+          selectedCount={selection.selectedCount}
+          totalCount={selection.totalCount}
+          allPageSelected={selection.allPageSelected}
+          onSelectAll={selection.selectAll}
+          onClear={selection.clear}
+          onDelete={handleBulkDelete}
+          deleteLabel="Move to trash"
+          busy={busy}
+        />
+      )}
+      <div className="admin-table-wrap"><table className={`admin-table${allowSelection ? ' has-select-col' : ''}`}><thead><tr>
+        {allowSelection && (
+          <th className="table-select-col">
+            <SelectAllCheckbox
+              checked={selection.allPageSelected}
+              indeterminate={selection.somePageSelected}
+              disabled={busy}
+              onChange={selection.togglePage}
+              ariaLabel="Select all events on this page"
+            />
+          </th>
+        )}
+        {onSort ? (
+          <>
+            <SortableTh label="EVENT" sortKey="event" sortState={sortState} onSort={onSort} />
+            {showOrganizer && <SortableTh label="ORGANIZER" sortKey="organizer" sortState={sortState} onSort={onSort} />}
+            <SortableTh label="LOCATION" sortKey="location" sortState={sortState} onSort={onSort} />
+            <SortableTh label="DATE" sortKey="date" sortState={sortState} onSort={onSort} />
+            <SortableTh label="BOOKING STATE" sortKey="state" sortState={sortState} onSort={onSort} />
+          </>
+        ) : (
+          <>
+            <th>EVENT</th>{showOrganizer && <th>ORGANIZER</th>}<th>LOCATION</th><th>DATE</th><th>BOOKING STATE</th>
+          </>
+        )}
+        <th className="table-actions-col">ACTIONS</th>
       </tr></thead><tbody>{events.map((event) => {
-        const isSelected = event.id != null && selection.selectedSet.has(event.id)
+        const isSelected = allowSelection && event.id != null && selection.selectedSet.has(event.id)
         const meta = getEventStateMeta(event)
         const secondaryNote = getEventSecondaryStateNote(event, meta)
-        const quickAction = onQuickToggle ? getQuickBookingAction(event) : null
+        const rawQuickAction = onQuickToggle ? getQuickBookingAction(event) : null
+        const quickAction = rawQuickAction && (rawQuickAction.tone !== 'publish' || canPublish)
+          ? rawQuickAction
+          : null
         return <tr key={event.id} className={isSelected ? 'is-selected' : ''}>
-          <td className="table-select-col">
-            <input
-              type="checkbox"
-              className="admin-table-checkbox"
-              checked={isSelected}
-              disabled={busy || event.id == null}
-              onChange={() => selection.toggleOne(event.id)}
-              aria-label={`Select event ${event.name}`}
-            />
-          </td>
-          <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.description || 'No description added'}</span></td>
+          {allowSelection && (
+            <td className="table-select-col">
+              <input
+                type="checkbox"
+                className="admin-table-checkbox"
+                checked={isSelected}
+                disabled={busy || event.id == null}
+                onChange={() => selection.toggleOne(event.id)}
+                aria-label={`Select event ${event.name}`}
+              />
+            </td>
+          )}
+          <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.publicId ? `${event.publicId} · ` : ''}{event.description || 'No description added'}</span></td>
+          {showOrganizer && (
+            <td>
+              <strong className="table-primary">{event.organizer?.name || 'Unassigned'}</strong>
+              <span className="table-secondary">{event.organizer?.publicId ? `${event.organizer.publicId} · ` : ''}{event.organizer?.email || (event.organizerId ? `User #${event.organizerId}` : 'Platform')}</span>
+            </td>
+          )}
           <td><span className="table-location"><Icon name="pin" />{event.location || 'Not set'}</span></td>
           <td><span className="table-date">{formatDate(event.startDate)}</span><span className="table-secondary">Ends {formatDate(event.endDate)}</span></td>
           <td>
-            <span className={`admin-status is-${meta.tone}`}><i />{meta.label}</span>
+            <span className={`admin-status is-${meta.eventPhase === 'ongoing' && meta.bookingState === 'active' ? 'ongoing' : meta.tone}`}>{meta.label}</span>
             <span className="table-secondary">{secondaryNote}</span>
           </td>
           <td className="event-table-actions">
@@ -1908,10 +2623,12 @@ function EventTable({ events, allEvents = events, onEdit, onView, onQuickToggle,
   )
 }
 
-function RegistrationTable({ registrations, allRegistrations = registrations, onView, onDelete, onBulkDelete, busy, filteredEmpty = false }) {
+function RegistrationTable({ registrations, allRegistrations = registrations, onView, onDelete, onBulkDelete, sortState = EMPTY_SORT, onSort, busy, filteredEmpty = false }) {
   const selection = useTableSelection(allRegistrations, registrations)
+  const allowSelection = Boolean(onBulkDelete)
 
   async function handleDelete(registration) {
+    if (!onDelete) return
     const attendee = registration.attendeeName || 'this visitor'
     if (!window.confirm(`Move ${attendee}'s registration to trash? You can restore it later.`)) return
     const deleted = await onDelete(registration.id)
@@ -1938,51 +2655,74 @@ function RegistrationTable({ registrations, allRegistrations = registrations, on
   }
   return (
     <>
-      <BulkActionBar
-        selectedCount={selection.selectedCount}
-        totalCount={selection.totalCount}
-        allPageSelected={selection.allPageSelected}
-        onSelectAll={selection.selectAll}
-        onClear={selection.clear}
-        onDelete={handleBulkDelete}
-        deleteLabel="Delete selected"
-        busy={busy}
-      />
-      <div className="admin-table-wrap"><table className="admin-table registration-table has-select-col"><thead><tr>
-        <th className="table-select-col">
-          <SelectAllCheckbox
-            checked={selection.allPageSelected}
-            indeterminate={selection.somePageSelected}
-            disabled={busy}
-            onChange={selection.togglePage}
-            ariaLabel="Select all registrations on this page"
-          />
-        </th>
-        <th>ATTENDEE</th><th>EVENT & PASS</th><th>REGISTERED</th><th>VISIT DATE</th><th>PEOPLE</th><th>AMOUNT</th><th>STATUS</th><th className="table-actions-col">ACTIONS</th>
-      </tr></thead><tbody>{registrations.map((registration, index) => {
-        const isSelected = registration.id != null && selection.selectedSet.has(registration.id)
-        return <tr key={registration.id || `${registration.email}-${index}`} className={isSelected ? 'is-selected' : ''}>
-          <td className="table-select-col">
-            <input
-              type="checkbox"
-              className="admin-table-checkbox"
-              checked={isSelected}
-              disabled={busy || registration.id == null}
-              onChange={() => selection.toggleOne(registration.id)}
-              aria-label={`Select registration ${registration.id || index + 1}`}
+      {allowSelection && (
+        <BulkActionBar
+          selectedCount={selection.selectedCount}
+          totalCount={selection.totalCount}
+          allPageSelected={selection.allPageSelected}
+          onSelectAll={selection.selectAll}
+          onClear={selection.clear}
+          onDelete={handleBulkDelete}
+          deleteLabel="Delete selected"
+          busy={busy}
+        />
+      )}
+      <div className="admin-table-wrap"><table className={`admin-table registration-table${allowSelection ? ' has-select-col' : ''}`}><thead><tr>
+        {allowSelection && (
+          <th className="table-select-col">
+            <SelectAllCheckbox
+              checked={selection.allPageSelected}
+              indeterminate={selection.somePageSelected}
+              disabled={busy}
+              onChange={selection.togglePage}
+              ariaLabel="Select all registrations on this page"
             />
-          </td>
-          <td><strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong><span className="table-secondary">{registration.email || 'No email provided'}</span></td>
+          </th>
+        )}
+        {onSort ? (
+          <>
+            <SortableTh label="ATTENDEE" sortKey="attendee" sortState={sortState} onSort={onSort} />
+            <SortableTh label="EVENT & PASS" sortKey="eventPass" sortState={sortState} onSort={onSort} />
+            <SortableTh label="REGISTERED" sortKey="registered" sortState={sortState} onSort={onSort} />
+            <SortableTh label="VISIT DATE" sortKey="visitDate" sortState={sortState} onSort={onSort} />
+            <SortableTh label="PEOPLE" sortKey="people" sortState={sortState} onSort={onSort} />
+            <SortableTh label="AMOUNT" sortKey="amount" sortState={sortState} onSort={onSort} />
+            <SortableTh label="STATUS" sortKey="status" sortState={sortState} onSort={onSort} />
+          </>
+        ) : (
+          <>
+            <th>ATTENDEE</th><th>EVENT & PASS</th><th>REGISTERED</th><th>VISIT DATE</th><th>PEOPLE</th><th>AMOUNT</th><th>STATUS</th>
+          </>
+        )}
+        <th className="table-actions-col">ACTIONS</th>
+      </tr></thead><tbody>{registrations.map((registration, index) => {
+        const isSelected = allowSelection && registration.id != null && selection.selectedSet.has(registration.id)
+        return <tr key={registration.id || `${registration.email}-${index}`} className={isSelected ? 'is-selected' : ''}>
+          {allowSelection && (
+            <td className="table-select-col">
+              <input
+                type="checkbox"
+                className="admin-table-checkbox"
+                checked={isSelected}
+                disabled={busy || registration.id == null}
+                onChange={() => selection.toggleOne(registration.id)}
+                aria-label={`Select registration ${registration.id || index + 1}`}
+              />
+            </td>
+          )}
+          <td><strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong><span className="table-secondary">{registration.publicId ? `${registration.publicId} · ` : ''}{registration.email || 'No email provided'}</span></td>
           <td><strong className="table-primary">{registrationEventName(registration)}</strong><span className="table-secondary">{registrationPassName(registration)}{registrationPassPrice(registration) != null && ` · ${formatMoney(registrationPassPrice(registration))} per person`}</span></td>
           <td><span className="table-date">{formatDate(registration.createdAt, true)}</span></td>
           <td><span className="table-date">{formatDate(registration.selectedDate)}</span></td>
           <td><span className="people-count">{registration.quantity ?? 1}</span></td>
           <td><strong className="amount-cell">{formatMoney(registration.amount)}</strong></td>
-          <td><span className={`payment-status ${registration.status}`}><i />{registration.status}</span></td>
+          <td><span className={`payment-status ${registration.status}`}>{registration.status}</span></td>
           <td className="registration-actions">
             <div className="table-action-group">
-              <button type="button" className="admin-secondary-button row-edit-button registration-view-button" onClick={() => onView(registration.id)} aria-label={`View registration ${registration.id}`}><Icon name="eye" /> View</button>
-              <button type="button" className="admin-secondary-button row-edit-button registration-delete-button" onClick={() => handleDelete(registration)} disabled={busy} aria-label={`Move registration ${registration.id} to trash`}><Icon name="trash" /> Delete</button>
+              <button type="button" className="admin-secondary-button row-edit-button registration-view-button" onClick={() => onView(registration)} aria-label={`View registration ${formatEntityRef(registration.publicId, registration.id)}`}><Icon name="eye" /> View</button>
+              {onDelete && (
+                <button type="button" className="admin-secondary-button row-edit-button registration-delete-button" onClick={() => handleDelete(registration)} disabled={busy} aria-label={`Move registration ${registration.id} to trash`}><Icon name="trash" /> Delete</button>
+              )}
             </div>
           </td>
         </tr>
@@ -1995,22 +2735,35 @@ function RegistrationDetail({ registrationId, admin, onBack }) {
   const [registration, setRegistration] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const { getRegistration } = admin
+  const loadedPublicIdRef = useRef('')
+  const { getRegistration, canonicalizeRegistration } = admin
 
   async function handleDelete() {
+    const deleteId = registration?.publicId || registration?.id || registrationId
+    if (!deleteId) return
     if (!window.confirm('Move this registration to trash? You can restore it later.')) return
-    const deleted = await admin.removeRegistration(registrationId)
+    const deleted = await admin.removeRegistration(deleteId)
     if (deleted) onBack()
   }
 
   useEffect(() => {
+    if (loadedPublicIdRef.current && loadedPublicIdRef.current === registrationId) {
+      return undefined
+    }
     let active = true
     getRegistration(registrationId)
       .then((result) => {
-        if (active) setRegistration(result)
+        if (!active) return
+        setRegistration(result)
+        loadedPublicIdRef.current = result?.publicId || ''
+        if (result?.publicId && result.publicId !== registrationId) {
+          canonicalizeRegistration(result.publicId)
+        }
       })
       .catch((requestError) => {
-        if (active) setError(requestError.message || 'Unable to load registration details.')
+        if (!active) return
+        loadedPublicIdRef.current = ''
+        setError(requestError.message || 'Unable to load registration details.')
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -2018,15 +2771,19 @@ function RegistrationDetail({ registrationId, admin, onBack }) {
     return () => {
       active = false
     }
-  }, [getRegistration, registrationId])
+  }, [getRegistration, registrationId, canonicalizeRegistration])
+
+  const displayRef = formatEntityRef(registration?.publicId, registration?.id ?? registrationId)
 
   return (
     <section className="registration-detail">
       <div className="admin-page-title registration-detail-heading">
-        <div><span className="admin-kicker">REGISTRATION DETAILS</span><h1>Registration #{registrationId}</h1><p>Complete attendee and reservation information.</p></div>
+        <div><span className="admin-kicker">REGISTRATION DETAILS</span><h1>Registration {displayRef}</h1><p>Complete attendee and reservation information.</p></div>
         <div className="registration-detail-actions">
-          <button className="admin-danger-text" onClick={handleDelete} disabled={admin.busy}><Icon name="trash" /> Move to trash</button>
-          <button className="admin-secondary-button" onClick={onBack}><Icon name="arrow" className="back-arrow" /> Back to registrations</button>
+          {admin.canDeleteRecords && (
+            <button className="admin-secondary-button compact-button event-header-delete-btn" onClick={handleDelete} disabled={admin.busy || !registration?.id}><Icon name="trash" /> Move to trash</button>
+          )}
+          <button className="admin-secondary-button compact-button" onClick={onBack}><Icon name="arrow" className="back-arrow" /> Back to registrations</button>
         </div>
       </div>
       {loading ? <AdminLoading /> : error ? <div className="admin-alert" role="alert">{error}</div> : registration ? <>
@@ -2037,13 +2794,14 @@ function RegistrationDetail({ registrationId, admin, onBack }) {
             <dl className="registration-detail-list">
               <div><dt>Email</dt><dd>{registration.email || 'Not provided'}</dd></div>
               <div><dt>Phone</dt><dd>{registration.phone || 'Not provided'}</dd></div>
-              <div><dt>User ID</dt><dd>{registration.userId ?? 'Not available'}</dd></div>
+              <div><dt>User ID</dt><dd>{registration.userPublicId || registration.userId || 'Not available'}</dd></div>
             </dl>
           </article>
           <article className="registration-detail-card">
             <span className="admin-kicker">RESERVATION</span>
             <h2>{registrationEventName(registration)}</h2>
             <dl className="registration-detail-list">
+              <div><dt>Booking ID</dt><dd>{displayRef}</dd></div>
               <div><dt>Pass</dt><dd>{registrationPassName(registration)}</dd></div>
               {registrationPassPrice(registration) != null && <div><dt>Pass price</dt><dd>{formatMoney(registrationPassPrice(registration))} per person</dd></div>}
               <div><dt>Visit date</dt><dd>{formatDate(registration.selectedDate)}</dd></div>
@@ -2051,7 +2809,7 @@ function RegistrationDetail({ registrationId, admin, onBack }) {
               <div><dt>Registered</dt><dd>{formatDate(registration.createdAt, true)}</dd></div>
               <div><dt>Quantity</dt><dd>{registration.quantity ?? 1}</dd></div>
               <div><dt>Amount</dt><dd>{formatMoney(registration.amount)}</dd></div>
-              <div><dt>Payment status</dt><dd><span className={`payment-status ${registration.status || ''}`}>{registration.status || 'Unknown'}</span></dd></div>
+              <div><dt>Payment status</dt><dd><span className={`payment-status ${String(registration.status || '').toLowerCase()}`}>{registration.status || 'Unknown'}</span></dd></div>
             </dl>
           </article>
         </div>
@@ -2084,56 +2842,93 @@ function TrashSection({ admin }) {
   const [passPage, setPassPage] = useState(1)
   const [registrationPage, setRegistrationPage] = useState(1)
   const [scanPage, setScanPage] = useState(1)
+  const [eventSort, setEventSort] = useState(EMPTY_SORT)
+  const [passSort, setPassSort] = useState(EMPTY_SORT)
+  const [registrationSort, setRegistrationSort] = useState(EMPTY_SORT)
+  const [scanSort, setScanSort] = useState(EMPTY_SORT)
   const [busyAction, setBusyAction] = useState('')
 
   const query = search.trim().toLowerCase()
 
   const filteredDeletedEvents = useMemo(
-    () => admin.deletedEvents.filter((event) => {
-      if (!matchesDateFilter(event.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
-      if (query) {
-        const haystack = `${event.name || ''} ${event.description || ''} ${event.location || ''}`.toLowerCase()
-        if (!haystack.includes(query)) return false
-      }
-      return true
-    }),
-    [admin.deletedEvents, query, dateFilterMode, specificDate, todayKey, browserTimeZone],
+    () => sortItems(
+      admin.deletedEvents.filter((event) => {
+        if (!matchesDateFilter(event.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
+        if (query) {
+          const haystack = `${event.publicId || ''} ${event.name || ''} ${event.description || ''} ${event.location || ''}`.toLowerCase()
+          if (!haystack.includes(query)) return false
+        }
+        return true
+      }),
+      eventSort,
+      {
+        event: (event) => event.name || '',
+        location: (event) => event.location || '',
+        deleted: (event) => toTimestamp(event.deletedAt),
+      },
+    ),
+    [admin.deletedEvents, query, dateFilterMode, specificDate, todayKey, browserTimeZone, eventSort],
   )
 
   const filteredDeletedPasses = useMemo(
-    () => admin.deletedPasses.filter((pass) => {
-      if (!matchesDateFilter(pass.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
-      if (query) {
-        const haystack = `${pass.name || ''} ${pass.eventName || ''} ${pass.description || ''}`.toLowerCase()
-        if (!haystack.includes(query)) return false
-      }
-      return true
-    }),
-    [admin.deletedPasses, query, dateFilterMode, specificDate, todayKey, browserTimeZone],
+    () => sortItems(
+      admin.deletedPasses.filter((pass) => {
+        if (!matchesDateFilter(pass.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
+        if (query) {
+          const haystack = `${pass.publicId || ''} ${pass.name || ''} ${pass.eventName || ''} ${pass.description || ''}`.toLowerCase()
+          if (!haystack.includes(query)) return false
+        }
+        return true
+      }),
+      passSort,
+      {
+        pass: (pass) => pass.name || '',
+        event: (pass) => pass.eventName || '',
+        deleted: (pass) => toTimestamp(pass.deletedAt),
+      },
+    ),
+    [admin.deletedPasses, query, dateFilterMode, specificDate, todayKey, browserTimeZone, passSort],
   )
 
   const filteredDeletedRegistrations = useMemo(
-    () => admin.deletedRegistrations.filter((registration) => {
-      if (!matchesDateFilter(registration.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
-      if (query) {
-        const haystack = `${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registration.eventName || registration.eventNameSnapshot || ''} ${registration.passName || registration.passNameSnapshot || ''} ${registration.id || ''}`.toLowerCase()
-        if (!haystack.includes(query)) return false
-      }
-      return true
-    }),
-    [admin.deletedRegistrations, query, dateFilterMode, specificDate, todayKey, browserTimeZone],
+    () => sortItems(
+      admin.deletedRegistrations.filter((registration) => {
+        if (!matchesDateFilter(registration.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
+        if (query) {
+          const haystack = `${registration.publicId || ''} ${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registration.eventName || registration.eventNameSnapshot || ''} ${registration.passName || registration.passNameSnapshot || ''} ${registration.id || ''}`.toLowerCase()
+          if (!haystack.includes(query)) return false
+        }
+        return true
+      }),
+      registrationSort,
+      {
+        attendee: (registration) => registration.attendeeName || '',
+        eventPass: (registration) => `${registration.eventName || registration.eventNameSnapshot || ''} ${registration.passName || registration.passNameSnapshot || ''}`,
+        deleted: (registration) => toTimestamp(registration.deletedAt),
+      },
+    ),
+    [admin.deletedRegistrations, query, dateFilterMode, specificDate, todayKey, browserTimeZone, registrationSort],
   )
 
   const filteredDeletedScans = useMemo(
-    () => admin.deletedScanHistory.filter((scan) => {
-      if (!matchesDateFilter(scan.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
-      if (query) {
-        const haystack = `${scan.attendeeName || ''} ${scan.email || ''} ${scan.phone || ''} ${scan.eventName || ''} ${scan.passName || ''} ${scan.registrationId || ''} ${scan.scanResult || ''}`.toLowerCase()
-        if (!haystack.includes(query)) return false
-      }
-      return true
-    }),
-    [admin.deletedScanHistory, query, dateFilterMode, specificDate, todayKey, browserTimeZone],
+    () => sortItems(
+      admin.deletedScanHistory.filter((scan) => {
+        if (!matchesDateFilter(scan.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
+        if (query) {
+          const haystack = `${scan.publicId || ''} ${scan.registrationPublicId || ''} ${scan.attendeeName || ''} ${scan.email || ''} ${scan.phone || ''} ${scan.eventName || ''} ${scan.passName || ''} ${scan.registrationId || ''} ${scan.scanResult || ''}`.toLowerCase()
+          if (!haystack.includes(query)) return false
+        }
+        return true
+      }),
+      scanSort,
+      {
+        attendee: (scan) => scan.attendeeName || '',
+        eventPass: (scan) => `${scan.eventName || ''} ${scan.passName || ''}`,
+        scannedAt: (scan) => toTimestamp(scan.scannedAt),
+        deleted: (scan) => toTimestamp(scan.deletedAt),
+      },
+    ),
+    [admin.deletedScanHistory, query, dateFilterMode, specificDate, todayKey, browserTimeZone, scanSort],
   )
 
   const pagedEvents = getPageItems(filteredDeletedEvents, eventPage)
@@ -2155,7 +2950,8 @@ function TrashSection({ admin }) {
   const showEvents = typeFilter === 'all' || typeFilter === 'events'
   const showPasses = typeFilter === 'all' || typeFilter === 'passes'
   const showRegistrations = typeFilter === 'all' || typeFilter === 'registrations'
-  const showScans = typeFilter === 'all' || typeFilter === 'scan-history'
+  const showScans = (admin.canDeleteScanHistory || admin.isSuperAdmin)
+    && (typeFilter === 'all' || typeFilter === 'scan-history')
 
   const totalMatchingTrash = (showEvents ? filteredDeletedEvents.length : 0)
     + (showPasses ? filteredDeletedPasses.length : 0)
@@ -2395,7 +3191,9 @@ function TrashSection({ admin }) {
             <option value="events">Deleted events</option>
             <option value="passes">Deleted passes</option>
             <option value="registrations">Deleted registrations</option>
-            <option value="scan-history">Deleted scan history</option>
+            {(admin.canDeleteScanHistory || admin.isSuperAdmin) && (
+              <option value="scan-history">Deleted scan history</option>
+            )}
           </select>
 
           <select
@@ -2453,7 +3251,7 @@ function TrashSection({ admin }) {
                   onClear={eventSelection.clear}
                   onRestore={restoreSelectedEvents}
                   restoreLabel="Restore selected"
-                  onDelete={permanentlyDeleteSelectedEvents}
+                  onDelete={admin.canPermanentlyDelete ? permanentlyDeleteSelectedEvents : undefined}
                   deleteLabel="Delete forever"
                   busy={admin.busy}
                   busyAction={busyAction}
@@ -2468,7 +3266,10 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted events on this page"
                     />
                   </th>
-                  <th>EVENT</th><th>LOCATION</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
+                  <SortableTh label="EVENT" sortKey="event" sortState={eventSort} onSort={(key) => { setEventSort((prev) => nextSortState(prev, key)); setEventPage(1) }} />
+                  <SortableTh label="LOCATION" sortKey="location" sortState={eventSort} onSort={(key) => { setEventSort((prev) => nextSortState(prev, key)); setEventPage(1) }} />
+                  <SortableTh label="DELETED" sortKey="deleted" sortState={eventSort} onSort={(key) => { setEventSort((prev) => nextSortState(prev, key)); setEventPage(1) }} />
+                  <th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedEvents.items.map((event) => {
                   const isSelected = eventSelection.selectedSet.has(event.id)
                   return <tr key={event.id} className={isSelected ? 'is-selected' : ''}>
@@ -2482,9 +3283,9 @@ function TrashSection({ admin }) {
                         aria-label={`Select deleted event ${event.name}`}
                       />
                     </td>
-                    <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.description || 'No description added'}</span></td>
+                    <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.publicId ? `${event.publicId} · ` : ''}{event.description || 'No description added'}</span></td>
                     <td>{event.location || 'Not set'}</td><td>{formatDate(event.deletedAt, true)}</td>
-                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreEvent(event))}{actionButton('Delete forever', () => permanentlyDeleteEvent(event))}</div></td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreEvent(event))}{admin.canPermanentlyDelete && actionButton('Delete forever', () => permanentlyDeleteEvent(event))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedEvents.length} page={pagedEvents.currentPage} onPageChange={setEventPage} />
@@ -2506,7 +3307,7 @@ function TrashSection({ admin }) {
                   restoreCount={restorableSelectedPasses.length}
                   restoreDisabled={restorableSelectedPasses.length === 0}
                   restoreTitle={restorableSelectedPasses.length === 0 ? 'Passes deleted with an event can only be restored by restoring the event' : undefined}
-                  onDelete={permanentlyDeleteSelectedPasses}
+                  onDelete={admin.canPermanentlyDelete ? permanentlyDeleteSelectedPasses : undefined}
                   deleteLabel="Delete forever"
                   busy={admin.busy}
                   busyAction={busyAction}
@@ -2521,7 +3322,10 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted passes on this page"
                     />
                   </th>
-                  <th>PASS</th><th>EVENT</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
+                  <SortableTh label="PASS" sortKey="pass" sortState={passSort} onSort={(key) => { setPassSort((prev) => nextSortState(prev, key)); setPassPage(1) }} />
+                  <SortableTh label="EVENT" sortKey="event" sortState={passSort} onSort={(key) => { setPassSort((prev) => nextSortState(prev, key)); setPassPage(1) }} />
+                  <SortableTh label="DELETED" sortKey="deleted" sortState={passSort} onSort={(key) => { setPassSort((prev) => nextSortState(prev, key)); setPassPage(1) }} />
+                  <th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedPasses.items.map((pass) => {
                   const isSelected = passSelection.selectedSet.has(pass.id)
                   return <tr key={pass.id} className={isSelected ? 'is-selected' : ''}>
@@ -2535,9 +3339,9 @@ function TrashSection({ admin }) {
                         aria-label={`Select deleted pass ${pass.name}`}
                       />
                     </td>
-                    <td><strong className="table-primary">{pass.name}</strong><span className="table-secondary">{formatMoney(pass.price)} · {pass.totalSlots} slots</span></td>
+                    <td><strong className="table-primary">{pass.name}</strong><span className="table-secondary">{pass.publicId ? `${pass.publicId} · ` : ''}{formatMoney(pass.price)} · {pass.totalSlots} slots</span></td>
                     <td>{pass.eventName}{pass.deletedWithEvent && <span className="table-secondary">Deleted with event</span>}</td><td>{formatDate(pass.deletedAt, true)}</td>
-                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restorePass(pass), pass.deletedWithEvent)}{actionButton('Delete forever', () => permanentlyDeletePass(pass))}</div></td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restorePass(pass), pass.deletedWithEvent)}{admin.canPermanentlyDelete && actionButton('Delete forever', () => permanentlyDeletePass(pass))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedPasses.length} page={pagedPasses.currentPage} onPageChange={setPassPage} />
@@ -2556,7 +3360,7 @@ function TrashSection({ admin }) {
                   onClear={registrationSelection.clear}
                   onRestore={restoreSelectedRegistrations}
                   restoreLabel="Restore selected"
-                  onDelete={permanentlyDeleteSelectedRegistrations}
+                  onDelete={admin.canPermanentlyDelete ? permanentlyDeleteSelectedRegistrations : undefined}
                   deleteLabel="Delete forever"
                   busy={admin.busy}
                   busyAction={busyAction}
@@ -2571,7 +3375,10 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted registrations on this page"
                     />
                   </th>
-                  <th>ATTENDEE</th><th>EVENT & PASS</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
+                  <SortableTh label="ATTENDEE" sortKey="attendee" sortState={registrationSort} onSort={(key) => { setRegistrationSort((prev) => nextSortState(prev, key)); setRegistrationPage(1) }} />
+                  <SortableTh label="EVENT & PASS" sortKey="eventPass" sortState={registrationSort} onSort={(key) => { setRegistrationSort((prev) => nextSortState(prev, key)); setRegistrationPage(1) }} />
+                  <SortableTh label="DELETED" sortKey="deleted" sortState={registrationSort} onSort={(key) => { setRegistrationSort((prev) => nextSortState(prev, key)); setRegistrationPage(1) }} />
+                  <th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedRegistrations.items.map((registration) => {
                   const isSelected = registrationSelection.selectedSet.has(registration.id)
                   return <tr key={registration.id} className={isSelected ? 'is-selected' : ''}>
@@ -2585,10 +3392,10 @@ function TrashSection({ admin }) {
                         aria-label={`Select deleted registration ${registration.id}`}
                       />
                     </td>
-                    <td><strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong><span className="table-secondary">Registration #{registration.id}</span></td>
+                    <td><strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong><span className="table-secondary">{registration.publicId || `Registration #${registration.id}`}</span></td>
                     <td><strong className="table-primary">{registration.eventName || registration.eventNameSnapshot || 'Deleted event'}</strong><span className="table-secondary">{registration.passName || registration.passNameSnapshot || 'Deleted pass'}{registration.passPrice != null && ` · ${formatMoney(registration.passPrice)} per person`} · {registration.quantity} {Number(registration.quantity) === 1 ? 'person' : 'people'} · {formatMoney(registration.amount)} total</span></td>
                     <td>{formatDate(registration.deletedAt, true)}</td>
-                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreRegistration(registration))}{actionButton('Delete forever', () => permanentlyDeleteRegistration(registration))}</div></td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreRegistration(registration))}{admin.canPermanentlyDelete && actionButton('Delete forever', () => permanentlyDeleteRegistration(registration))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedRegistrations.length} page={pagedRegistrations.currentPage} onPageChange={setRegistrationPage} />
@@ -2607,7 +3414,7 @@ function TrashSection({ admin }) {
                   onClear={scanSelection.clear}
                   onRestore={restoreSelectedScanRecords}
                   restoreLabel="Restore selected"
-                  onDelete={permanentlyDeleteSelectedScanRecords}
+                  onDelete={admin.canPermanentlyDelete ? permanentlyDeleteSelectedScanRecords : undefined}
                   deleteLabel="Delete forever"
                   busy={admin.busy}
                   busyAction={busyAction}
@@ -2622,10 +3429,14 @@ function TrashSection({ admin }) {
                       ariaLabel="Select all deleted scan records on this page"
                     />
                   </th>
-                  <th>ATTENDEE</th><th>EVENT & PASS</th><th>SCANNED AT</th><th>DELETED</th><th className="table-actions-col">ACTIONS</th>
+                  <SortableTh label="ATTENDEE" sortKey="attendee" sortState={scanSort} onSort={(key) => { setScanSort((prev) => nextSortState(prev, key)); setScanPage(1) }} />
+                  <SortableTh label="EVENT & PASS" sortKey="eventPass" sortState={scanSort} onSort={(key) => { setScanSort((prev) => nextSortState(prev, key)); setScanPage(1) }} />
+                  <SortableTh label="SCANNED AT" sortKey="scannedAt" sortState={scanSort} onSort={(key) => { setScanSort((prev) => nextSortState(prev, key)); setScanPage(1) }} />
+                  <SortableTh label="DELETED" sortKey="deleted" sortState={scanSort} onSort={(key) => { setScanSort((prev) => nextSortState(prev, key)); setScanPage(1) }} />
+                  <th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedScans.items.map((scan) => {
                   const isSelected = scanSelection.selectedSet.has(scan.id)
-                  const contact = [scan.phone, scan.email].filter(Boolean).join(' · ') || `Scan #${scan.id}`
+                  const contact = [scan.publicId, scan.phone, scan.email].filter(Boolean).join(' · ') || `Scan #${scan.id}`
                   return <tr key={scan.id} className={isSelected ? 'is-selected' : ''}>
                     <td className="table-select-col">
                       <input
@@ -2634,14 +3445,14 @@ function TrashSection({ admin }) {
                         checked={isSelected}
                         disabled={admin.busy}
                         onChange={() => scanSelection.toggleOne(scan.id)}
-                        aria-label={`Select deleted scan record ${scan.id}`}
+                        aria-label={`Select deleted scan record ${scan.publicId || scan.id}`}
                       />
                     </td>
                     <td><strong className="table-primary">{scan.attendeeName || 'Visitor'}</strong><span className="table-secondary">{contact}</span></td>
-                    <td><strong className="table-primary">{scan.eventName || 'Deleted event'}</strong><span className="table-secondary">{scan.passName || 'Deleted pass'} · Scan #{scan.scanNumber ?? 1} · {scan.scanResult === 'repeated' ? 'Repeated' : 'Allowed'}</span></td>
+                    <td><strong className="table-primary">{scan.eventName || 'Deleted event'}</strong><span className="table-secondary">{scan.passName || 'Deleted pass'}{scan.registrationPublicId ? ` · ${scan.registrationPublicId}` : ''} · Scan #{scan.scanNumber ?? 1} · {scan.scanResult === 'repeated' ? 'Repeated' : 'Allowed'}</span></td>
                     <td>{formatDate(scan.scannedAt, true)}</td>
                     <td>{formatDate(scan.deletedAt, true)}</td>
-                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreScanRecord(scan))}{actionButton('Delete forever', () => permanentlyDeleteScanRecord(scan))}</div></td>
+                    <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreScanRecord(scan))}{admin.canPermanentlyDelete && actionButton('Delete forever', () => permanentlyDeleteScanRecord(scan))}</div></td>
                   </tr>
                 })}</tbody></table></div>
                 <Pagination total={filteredDeletedScans.length} page={pagedScans.currentPage} onPageChange={setScanPage} />
@@ -2654,77 +3465,203 @@ function TrashSection({ admin }) {
   )
 }
 
+const SCAN_FAILURE_LABELS = {
+  wrong_event: 'Wrong Event',
+  future_date: 'Future Date',
+  too_early: 'Too Early',
+  expired: 'Expired',
+  event_ended: 'Event Ended',
+  unconfirmed: 'Unconfirmed',
+  cancelled: 'Cancelled',
+  invalid_token: 'Invalid Code',
+  unauthorized_event: 'Unauthorized',
+}
+
+const SCAN_METHOD_LABELS = {
+  camera: 'Camera',
+  manual_token: 'Token',
+  booking_code: 'Booking ID',
+}
+
 function ScanHistorySection({ admin }) {
   const browserTimeZone = getBrowserTimeZone()
   const todayKey = getDateTimeParts(new Date(), browserTimeZone).date
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [eventFilter, setEventFilter] = useState('all')
+  const [organizerFilter, setOrganizerFilter] = useState('all')
+  const [scannerFilter, setScannerFilter] = useState('all')
   const [resultFilter, setResultFilter] = useState('all')
+  const [methodFilter, setMethodFilter] = useState('all')
   const [dateFilterMode, setDateFilterMode] = useState('all')
   const [specificDate, setSpecificDate] = useState(todayKey)
+  const [fromDate, setFromDate] = useState(todayKey)
+  const [toDate, setToDate] = useState(todayKey)
   const [page, setPage] = useState(1)
+  const [sortState, setSortState] = useState(EMPTY_SORT)
+  const [loadedQueryKey, setLoadedQueryKey] = useState('')
+  const [exporting, setExporting] = useState(false)
+  const PAGE_LIMIT = 20
 
-  const eventOptions = useMemo(() => {
-    const names = new Set()
-    admin.events.forEach((event) => {
-      if (event?.name) names.add(event.name)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim())
+    }, 260)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  const buildQueryFilters = useMemo(() => {
+    const filters = {
+      timeZone: browserTimeZone,
+      page,
+      limit: PAGE_LIMIT,
+    }
+    if (debouncedSearch) filters.search = debouncedSearch
+    if (eventFilter !== 'all') filters.eventId = eventFilter
+    if (admin.isSuperAdmin && organizerFilter !== 'all') filters.organizerId = organizerFilter
+    if (scannerFilter !== 'all') filters.scannedByAdminId = scannerFilter
+    if (resultFilter !== 'all') filters.result = resultFilter
+    if (methodFilter !== 'all') filters.method = methodFilter
+    if (dateFilterMode === 'today') {
+      filters.date = todayKey
+    } else if (dateFilterMode === 'date' && specificDate) {
+      filters.date = specificDate
+    } else if (dateFilterMode === 'range') {
+      if (fromDate) filters.fromDate = fromDate
+      if (toDate) filters.toDate = toDate
+    }
+    if (sortState.key && sortState.direction) {
+      filters.sortBy = sortState.key
+      filters.sortDir = sortState.direction.toUpperCase()
+    }
+    return filters
+  }, [
+    browserTimeZone,
+    page,
+    debouncedSearch,
+    eventFilter,
+    admin.isSuperAdmin,
+    organizerFilter,
+    scannerFilter,
+    resultFilter,
+    methodFilter,
+    dateFilterMode,
+    todayKey,
+    specificDate,
+    fromDate,
+    toDate,
+    sortState.key,
+    sortState.direction,
+  ])
+
+  const { loadScanHistory, loadCheckInProgress } = admin
+  const currentQueryKey = `${JSON.stringify(buildQueryFilters)}:${admin.detailRefreshKey}`
+  const tableLoading = loadedQueryKey !== currentQueryKey
+
+  useEffect(() => {
+    let active = true
+    loadScanHistory(buildQueryFilters)
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadedQueryKey(currentQueryKey)
+      })
+    return () => { active = false }
+  }, [buildQueryFilters, currentQueryKey, loadScanHistory])
+
+  useEffect(() => {
+    void loadCheckInProgress({
+      ...(eventFilter !== 'all' ? { eventId: eventFilter } : {}),
+      ...(dateFilterMode === 'today' ? { date: todayKey } : dateFilterMode === 'date' && specificDate ? { date: specificDate } : {}),
     })
-    admin.scanHistory.forEach((scan) => {
-      if (scan?.eventName) names.add(scan.eventName)
-    })
-    return [...names].sort((left, right) => left.localeCompare(right))
-  }, [admin.events, admin.scanHistory])
+  }, [eventFilter, dateFilterMode, todayKey, specificDate, loadCheckInProgress, admin.detailRefreshKey])
 
-  const filteredScans = useMemo(() => {
-    const query = search.trim().toLowerCase()
-    return admin.scanHistory.filter((scan) => {
-      if (eventFilter !== 'all' && scan.eventName !== eventFilter) return false
-      if (resultFilter !== 'all' && scan.scanResult !== resultFilter) return false
+  function handleSort(key) {
+    setSortState((prev) => nextSortState(prev, key))
+    setPage(1)
+  }
 
-      if (dateFilterMode === 'today' || (dateFilterMode === 'date' && specificDate)) {
-        const targetDate = dateFilterMode === 'today' ? todayKey : specificDate
-        let scanDateKey
-        try {
-          scanDateKey = scan.scannedAt ? getDateTimeParts(scan.scannedAt, browserTimeZone).date : ''
-        } catch {
-          scanDateKey = ''
-        }
-        if (scanDateKey !== targetDate) return false
-      }
-
-      if (query) {
-        const haystack = `${scan.attendeeName || ''} ${scan.email || ''} ${scan.phone || ''} ${scan.eventName || ''} ${scan.passName || ''} ${scan.registrationId || ''}`.toLowerCase()
-        if (!haystack.includes(query)) return false
-      }
-
-      return true
-    })
-  }, [admin.scanHistory, search, eventFilter, resultFilter, dateFilterMode, specificDate, todayKey, browserTimeZone])
-
-  const pagedScans = getPageItems(filteredScans, page)
-  const selection = useTableSelection(filteredScans, pagedScans.items)
+  const rows = admin.scanHistory
+  const meta = admin.scanHistoryMeta || {}
+  const pagination = meta.pagination || { page: 1, limit: PAGE_LIMIT, total: rows.length, pageCount: 1 }
+  const facets = meta.facets || { scanners: [], organizers: [] }
   const stats = admin.totalScanCount || {}
+  const progress = admin.checkInProgress
+
+  const organizerOptions = useMemo(() => {
+    const map = new Map()
+    for (const org of admin.organizers || []) {
+      map.set(String(org.publicId || org.id), {
+        value: org.publicId || String(org.id),
+        label: org.name || org.email,
+      })
+    }
+    for (const org of facets.organizers || []) {
+      const key = String(org.publicId || org.id)
+      if (!map.has(key)) {
+        map.set(key, { value: key, label: org.name })
+      }
+    }
+    return [...map.values()].sort((a, b) => a.label.localeCompare(b.label))
+  }, [admin.organizers, facets.organizers])
+
+  const scannerOptions = useMemo(() => {
+    const map = new Map()
+    for (const sc of facets.scanners || []) {
+      const key = String(sc.publicId || sc.id)
+      map.set(key, {
+        value: key,
+        label: `${sc.name}${sc.role ? ` (${getRoleLabel(sc.role)})` : ''}`,
+      })
+    }
+    return [...map.values()].sort((a, b) => a.label.localeCompare(b.label))
+  }, [facets.scanners])
+
+  const selection = useTableSelection(rows, rows)
   const hasActiveFilters = Boolean(
     search.trim()
     || eventFilter !== 'all'
+    || (admin.isSuperAdmin && organizerFilter !== 'all')
+    || scannerFilter !== 'all'
     || resultFilter !== 'all'
+    || methodFilter !== 'all'
     || dateFilterMode !== 'all',
   )
 
   function clearFilters() {
     setSearch('')
+    setDebouncedSearch('')
     setEventFilter('all')
+    setOrganizerFilter('all')
+    setScannerFilter('all')
     setResultFilter('all')
+    setMethodFilter('all')
     setDateFilterMode('all')
     setSpecificDate(todayKey)
+    setFromDate(todayKey)
+    setToDate(todayKey)
     setPage(1)
+  }
+
+  async function handleExportCsv() {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const exportRows = await admin.fetchScanHistoryExport(buildQueryFilters)
+      downloadScanHistoryCsv(exportRows, { includeOrganizer: admin.isSuperAdmin })
+    } finally {
+      setExporting(false)
+    }
   }
 
   async function handleDeleteOne(scan) {
     const attendee = scan.attendeeName || 'this visitor'
-    if (!window.confirm(`Move scan record #${scan.id} for ${attendee} to trash? You can restore it later.`)) return
-    const deleted = await admin.removeScanRecord(scan.id)
-    if (deleted) selection.removeIds([scan.id])
+    const scanRef = formatEntityRef(scan.publicId, scan.id)
+    if (!window.confirm(`Move scan record ${scanRef} for ${attendee} to trash? You can restore it later.`)) return
+    const deleted = await admin.removeScanRecord(scan.publicId || scan.id)
+    if (deleted) {
+      selection.removeIds([scan.id])
+      await loadScanHistory(buildQueryFilters)
+    }
   }
 
   async function handleBulkDelete() {
@@ -2733,28 +3670,86 @@ function ScanHistorySection({ admin }) {
     const label = count === 1 ? 'scan record' : 'scan records'
     if (!window.confirm(`Move ${count} selected ${label} to trash? You can restore them later.`)) return
     const { deletedIds } = await admin.removeScanRecords(selection.selectedIds)
-    if (deletedIds.length > 0) selection.removeIds(deletedIds)
+    if (deletedIds.length > 0) {
+      selection.removeIds(deletedIds)
+      await loadScanHistory(buildQueryFilters)
+    }
   }
+
+  const checkInPct = Number(progress?.checkInPercent ?? 0)
+  const showDeleteControls = admin.canDeleteScanHistory
+  const selectedEventObj = admin.events.find(
+    (item) => String(item.publicId || item.id) === String(eventFilter),
+  )
 
   return (
     <>
       <div className="admin-page-title">
         <div>
-          <span className="admin-kicker">ENTRY TRACKING</span>
+          <span className="admin-kicker">
+            {admin.isSuperAdmin
+              ? 'PLATFORM ENTRY AUDIT'
+              : admin.isGateStaff
+                ? 'GATE CHECK-IN LOG'
+                : 'ENTRY TRACKING'}
+          </span>
           <h1>Scan History</h1>
-          <p>Track scanned visitor records and entry counts. History persists even if registrations are deleted.</p>
+          <p>
+            {admin.isSuperAdmin
+              ? 'Audit every allowed, repeated, and rejected check-in across all organizers and gate staff.'
+              : 'Monitor live check-in progress and verify entry attempts across your events.'}
+          </p>
         </div>
-        <button type="button" className="admin-primary-button" onClick={() => admin.selectSection('scanner')}>
-          <Icon name="qr" /> Scan QR
-        </button>
+        <div className="scan-history-header-actions">
+          <button
+            type="button"
+            className="admin-secondary-button"
+            onClick={handleExportCsv}
+            disabled={exporting || pagination.total === 0}
+          >
+            <Icon name="download" /> {exporting ? 'Exporting…' : 'Export CSV'}
+          </button>
+          {admin.canScanQr && (
+            <button type="button" className="admin-primary-button" onClick={() => admin.selectSection('scanner')}>
+              <Icon name="qr" /> Scan QR
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="admin-metrics">
-        <Metric label="Total scans" value={stats.totalScanCount ?? admin.scanHistory.length} note="All-time recorded QR scans" icon="history" accent="green" />
-        <Metric label="Today's scans" value={stats.todayScanCount ?? 0} note={`Scanned today (${browserTimeZone})`} icon="events" accent="coral" />
-        <Metric label="Allowed entries" value={stats.allowedScanCount ?? 0} note="First-time verified check-ins" icon="registrations" accent="blue" />
-        <Metric label="Repeat scans" value={stats.repeatedScanCount ?? 0} note="Already checked-in scans" icon="overview" accent="gold" />
+      <div className="admin-metrics scan-metrics-5">
+        <Metric label="Total scans" value={stats.totalScanCount ?? 0} note="All recorded attempts" icon="history" accent="blue" />
+        <Metric label="Today's scans" value={stats.todayScanCount ?? 0} note={`Today (${browserTimeZone})`} icon="events" accent="teal" />
+        <Metric label="Allowed entries" value={stats.allowedScanCount ?? 0} note="First-time verified check-ins" icon="registrations" accent="green" />
+        <Metric label="Repeat scans" value={stats.repeatedScanCount ?? 0} note="Already checked-in scans" icon="overview" accent="amber" />
+        <Metric label="Rejected scans" value={stats.rejectedScanCount ?? 0} note="Blocked / expired attempts" icon="shield" accent="red" />
       </div>
+
+      {progress && (
+        <div className="scan-progress-banner" role="region" aria-label="Check-in attendance progress">
+          <div className="scan-progress-banner-copy">
+            <div>
+              <span className="admin-kicker">CHECK-IN PROGRESS</span>
+              <strong>
+                {selectedEventObj ? selectedEventObj.name : 'All scoped events'}
+                {': '}
+                {progress.checkedInAttendees} / {progress.totalExpectedAttendees} attendees ({checkInPct}%)
+              </strong>
+              <small>
+                {progress.checkedInRegistrations} of {progress.totalConfirmedRegistrations} confirmed bookings checked in
+              </small>
+            </div>
+            {!showDeleteControls && !admin.isGateStaff && (
+              <span className="scan-audit-protected-badge" title="Scan logs are protected from deletion by platform audit policy">
+                🔒 Audit log protected
+              </span>
+            )}
+          </div>
+          <div className="scan-progress-banner-track" aria-hidden="true">
+            <span style={{ width: `${Math.min(100, Math.max(0, checkInPct))}%` }} />
+          </div>
+        </div>
+      )}
 
       <div className="admin-toolbar scan-filters-bar">
         <label className="admin-search">
@@ -2765,7 +3760,7 @@ function ScanHistorySection({ admin }) {
               setSearch(event.target.value)
               setPage(1)
             }}
-            placeholder="Search attendee, phone, email, event, or pass"
+            placeholder="Search attendee, booking/scan ID, phone, event, reason, or scanner"
           />
         </label>
 
@@ -2780,10 +3775,46 @@ function ScanHistorySection({ admin }) {
             }}
           >
             <option value="all">All events</option>
-            {eventOptions.map((eventName) => (
-              <option key={eventName} value={eventName}>{eventName}</option>
+            {admin.events.map((evt) => (
+              <option key={evt.id} value={evt.publicId || String(evt.id)}>
+                {evt.name}
+              </option>
             ))}
           </select>
+
+          {admin.isSuperAdmin && organizerOptions.length > 0 && (
+            <select
+              className="admin-filter-select"
+              aria-label="Filter by organizer"
+              value={organizerFilter}
+              onChange={(event) => {
+                setOrganizerFilter(event.target.value)
+                setPage(1)
+              }}
+            >
+              <option value="all">All organizers</option>
+              {organizerOptions.map((org) => (
+                <option key={org.value} value={org.value}>{org.label}</option>
+              ))}
+            </select>
+          )}
+
+          {scannerOptions.length > 0 && (
+            <select
+              className="admin-filter-select"
+              aria-label="Filter by staff scanner"
+              value={scannerFilter}
+              onChange={(event) => {
+                setScannerFilter(event.target.value)
+                setPage(1)
+              }}
+            >
+              <option value="all">All scanners</option>
+              {scannerOptions.map((sc) => (
+                <option key={sc.value} value={sc.value}>{sc.label}</option>
+              ))}
+            </select>
+          )}
 
           <select
             className="admin-filter-select"
@@ -2797,6 +3828,22 @@ function ScanHistorySection({ admin }) {
             <option value="all">All results</option>
             <option value="allowed">Entry allowed</option>
             <option value="repeated">Repeated scan</option>
+            <option value="rejected">Rejected / blocked</option>
+          </select>
+
+          <select
+            className="admin-filter-select"
+            aria-label="Filter by verification method"
+            value={methodFilter}
+            onChange={(event) => {
+              setMethodFilter(event.target.value)
+              setPage(1)
+            }}
+          >
+            <option value="all">All methods</option>
+            <option value="camera">Camera QR</option>
+            <option value="manual_token">Manual Token</option>
+            <option value="booking_code">Booking ID</option>
           </select>
 
           <select
@@ -2811,6 +3858,7 @@ function ScanHistorySection({ admin }) {
             <option value="all">All dates</option>
             <option value="today">Today</option>
             <option value="date">Specific date</option>
+            <option value="range">Date range</option>
           </select>
 
           {dateFilterMode === 'date' && (
@@ -2828,6 +3876,38 @@ function ScanHistorySection({ admin }) {
             </div>
           )}
 
+          {dateFilterMode === 'range' && (
+            <div className="scan-date-range-group">
+              <div className="scan-date-filter-picker">
+                <DateTimePicker
+                  type="date"
+                  label="From date"
+                  value={fromDate}
+                  max={toDate || undefined}
+                  onChange={(nextDate) => {
+                    setFromDate(nextDate)
+                    setPage(1)
+                  }}
+                  placeholder="From"
+                />
+              </div>
+              <span className="scan-date-range-sep">to</span>
+              <div className="scan-date-filter-picker">
+                <DateTimePicker
+                  type="date"
+                  label="To date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  onChange={(nextDate) => {
+                    setToDate(nextDate)
+                    setPage(1)
+                  }}
+                  placeholder="To"
+                />
+              </div>
+            </div>
+          )}
+
           {hasActiveFilters && (
             <button type="button" className="admin-secondary-button compact-button" onClick={clearFilters}>
               Clear filters
@@ -2836,121 +3916,223 @@ function ScanHistorySection({ admin }) {
         </div>
 
         <span className="admin-results-count">
-          {filteredScans.length} {filteredScans.length === 1 ? 'scan' : 'scans'}
+          {pagination.total} {pagination.total === 1 ? 'scan' : 'scans'}
         </span>
       </div>
 
-      {admin.loading ? (
+      {admin.loading || tableLoading ? (
         <AdminLoading />
-      ) : filteredScans.length ? (
+      ) : rows.length ? (
         <>
-          <BulkActionBar
-            selectedCount={selection.selectedCount}
-            totalCount={selection.totalCount}
-            allPageSelected={selection.allPageSelected}
-            onSelectAll={selection.selectAll}
-            onClear={selection.clear}
-            onDelete={handleBulkDelete}
-            deleteLabel="Delete selected"
-            busy={admin.busy}
-          />
+          {showDeleteControls && (
+            <BulkActionBar
+              selectedCount={selection.selectedCount}
+              totalCount={selection.totalCount}
+              allPageSelected={selection.allPageSelected}
+              onSelectAll={selection.selectAll}
+              onClear={selection.clear}
+              onDelete={handleBulkDelete}
+              deleteLabel="Delete selected"
+              busy={admin.busy}
+            />
+          )}
           <div className="admin-table-wrap">
-            <table className="admin-table registration-table has-select-col">
+            <table className={`admin-table registration-table scan-history-table${showDeleteControls ? ' has-select-col' : ''}`}>
               <thead>
                 <tr>
-                  <th className="table-select-col">
-                    <SelectAllCheckbox
-                      checked={selection.allPageSelected}
-                      indeterminate={selection.somePageSelected}
-                      disabled={admin.busy}
-                      onChange={selection.togglePage}
-                      ariaLabel="Select all scan records on this page"
-                    />
-                  </th>
-                  <th>ATTENDEE</th>
-                  <th>EVENT & PASS</th>
-                  <th>SCANNED AT</th>
-                  <th>VISIT DATE</th>
-                  <th>PEOPLE</th>
-                  <th>SCAN #</th>
-                  <th>RESULT</th>
-                  <th className="table-actions-col">ACTIONS</th>
+                  {showDeleteControls && (
+                    <th className="table-select-col">
+                      <SelectAllCheckbox
+                        checked={selection.allPageSelected}
+                        indeterminate={selection.somePageSelected}
+                        disabled={admin.busy}
+                        onChange={selection.togglePage}
+                        ariaLabel="Select all scan records on this page"
+                      />
+                    </th>
+                  )}
+                  <SortableTh label="ATTENDEE" sortKey="attendee" sortState={sortState} onSort={handleSort} />
+                  <SortableTh label="EVENT & PASS" sortKey="eventPass" sortState={sortState} onSort={handleSort} />
+                  {admin.isSuperAdmin && (
+                    <SortableTh label="ORGANIZER" sortKey="organizer" sortState={sortState} onSort={handleSort} />
+                  )}
+                  <SortableTh label="SCANNED BY" sortKey="scanner" sortState={sortState} onSort={handleSort} />
+                  <SortableTh label="SCANNED AT" sortKey="scannedAt" sortState={sortState} onSort={handleSort} />
+                  <SortableTh label="VISIT DATE" sortKey="visitDate" sortState={sortState} onSort={handleSort} />
+                  <SortableTh label="PEOPLE" sortKey="people" sortState={sortState} onSort={handleSort} />
+                  <SortableTh label="RESULT" sortKey="result" sortState={sortState} onSort={handleSort} />
+                  {(!admin.isGateStaff || showDeleteControls) && (
+                    <th className="table-actions-col">ACTIONS</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {pagedScans.items.map((scan) => {
-                  const isSelected = selection.selectedSet.has(scan.id)
-                  const contact = [scan.phone, scan.email].filter(Boolean).join(' · ') || 'No contact provided'
+                {rows.map((scan) => {
+                  const isSelected = showDeleteControls && selection.selectedSet.has(scan.id)
+                  const contact = [scan.phone, scan.email].filter(Boolean).join(' · ')
+                    || (scan.inputTokenPreview ? `Input: ${scan.inputTokenPreview}` : 'No contact provided')
+                  const methodLabel = SCAN_METHOD_LABELS[scan.verificationMethod] || 'Camera'
+                  const failureLabel = scan.failureReason
+                    ? SCAN_FAILURE_LABELS[scan.failureReason] || scan.failureReason
+                    : null
+                  const isExpiredRejection =
+                    scan.scanResult === 'rejected'
+                    && (scan.failureReason === 'expired' || scan.failureReason === 'event_ended')
+                  const resultClass = scan.scanResult === 'allowed'
+                    ? 'is-allowed'
+                    : scan.scanResult === 'repeated'
+                      ? 'is-repeated'
+                      : isExpiredRejection
+                        ? 'is-expired'
+                        : 'is-rejected'
+                  const resultLabel = scan.scanResult === 'allowed'
+                    ? 'Allowed'
+                    : scan.scanResult === 'repeated'
+                      ? `Repeated (#${scan.scanNumber ?? 2})`
+                      : isExpiredRejection
+                        ? 'Expired'
+                        : 'Rejected'
+
                   return (
                     <tr key={scan.id} className={isSelected ? 'is-selected' : ''}>
-                      <td className="table-select-col">
-                        <input
-                          type="checkbox"
-                          className="admin-table-checkbox"
-                          checked={isSelected}
-                          disabled={admin.busy}
-                          onChange={() => selection.toggleOne(scan.id)}
-                          aria-label={`Select scan record ${scan.id}`}
-                        />
-                      </td>
+                      {showDeleteControls && (
+                        <td className="table-select-col">
+                          <input
+                            type="checkbox"
+                            className="admin-table-checkbox"
+                            checked={isSelected}
+                            disabled={admin.busy}
+                            onChange={() => selection.toggleOne(scan.id)}
+                            aria-label={`Select scan record ${scan.publicId || scan.id}`}
+                          />
+                        </td>
+                      )}
                       <td>
-                        <strong className="table-primary">{scan.attendeeName || 'Visitor'}</strong>
+                        <strong className="table-primary">{scan.attendeeName || 'Unknown'}</strong>
                         <span className="table-secondary">{contact}</span>
                       </td>
                       <td>
-                        <strong className="table-primary">{scan.eventName || 'Deleted event'}</strong>
-                        <span className="table-secondary">{scan.passName || 'Deleted pass'}{scan.registrationId ? ` · Reg #${scan.registrationId}` : ' · Registration removed'}</span>
-                      </td>
-                      <td><span className="table-date">{formatDate(scan.scannedAt, true)}</span></td>
-                      <td>
-                        <span className="table-date">{formatDate(scan.selectedDate)}</span>
-                        {scan.slotStartTime && (
-                          <span className="table-secondary">{String(scan.slotStartTime).slice(0, 5)}–{String(scan.slotEndTime || '').slice(0, 5)}</span>
-                        )}
-                      </td>
-                      <td><span className="people-count">{scan.quantity ?? 1}</span></td>
-                      <td><span className="people-count">#{scan.scanNumber ?? 1}</span></td>
-                      <td>
-                        <span className={`payment-status ${scan.scanResult === 'repeated' ? 'pending' : 'confirmed'}`}>
-                          {scan.scanResult === 'repeated' ? 'Repeated' : 'Allowed'}
+                        <strong className="table-primary">{scan.eventName || 'Unknown event'}</strong>
+                        <span className="table-secondary">
+                          {scan.passName || 'Unknown pass'}
+                          {scan.publicId ? ` · ${scan.publicId}` : ''}
+                          {scan.registrationPublicId
+                            ? ` · ${scan.registrationPublicId}`
+                            : scan.registrationId
+                              ? ` · Reg #${scan.registrationId}`
+                              : ''}
                         </span>
                       </td>
-                      <td className="registration-actions">
-                        <div className="table-action-group">
-                          <button
-                            type="button"
-                            className="admin-secondary-button row-edit-button registration-view-button"
-                            onClick={() => admin.viewRegistration(scan.registrationId)}
-                            disabled={!scan.registrationActive || !scan.registrationId}
-                            title={!scan.registrationActive || !scan.registrationId ? 'Registration was moved to trash or deleted' : `View registration #${scan.registrationId}`}
-                            aria-label={`View registration ${scan.registrationId || scan.id}`}
-                          >
-                            <Icon name="eye" /> View
-                          </button>
-                          <button
-                            type="button"
-                            className="admin-secondary-button row-edit-button registration-delete-button"
-                            onClick={() => handleDeleteOne(scan)}
-                            disabled={admin.busy}
-                            aria-label={`Delete scan record ${scan.id}`}
-                          >
-                            <Icon name="trash" /> Delete
-                          </button>
+                      {admin.isSuperAdmin && (
+                        <td>
+                          <strong className="table-primary">{scan.organizerName || 'Platform'}</strong>
+                          <span className="table-secondary">{scan.organizerPublicId || '—'}</span>
+                        </td>
+                      )}
+                      <td>
+                        <strong className="table-primary">{scan.scannedByName || 'Staff'}</strong>
+                        <span className="table-secondary">
+                          {scan.scannedByRole ? getRoleLabel(scan.scannedByRole) : 'Admin'}
+                          {scan.scannedByPublicId ? ` · ${scan.scannedByPublicId}` : ''}
+                        </span>
+                      </td>
+                      <td>
+                        <span className="table-date">{formatDate(scan.scannedAt, true)}</span>
+                        <span className="table-secondary">
+                          <span className="scan-method-tag">{methodLabel}</span>
+                        </span>
+                      </td>
+                      <td>
+                        <span className="table-date">{scan.selectedDate ? formatDate(scan.selectedDate) : '—'}</span>
+                        {scan.slotStartTime && (
+                          <span className="table-secondary">
+                            {String(scan.slotStartTime).slice(0, 5)}–{String(scan.slotEndTime || '').slice(0, 5)}
+                          </span>
+                        )}
+                      </td>
+                      <td><span className="people-count">{scan.quantity ?? 0}</span></td>
+                      <td className="scan-result-col">
+                        <div className="scan-result-cell">
+                          <span className={`payment-status ${resultClass}`}>
+                            {resultLabel}
+                          </span>
+                          {failureLabel && !isExpiredRejection && (
+                            <span className="table-secondary scan-failure-note">{failureLabel}</span>
+                          )}
+                          {isExpiredRejection && scan.failureReason === 'event_ended' && (
+                            <span className="table-secondary scan-failure-note is-expired">Event ended</span>
+                          )}
                         </div>
                       </td>
+                      {(!admin.isGateStaff || showDeleteControls) && (
+                        <td className="registration-actions">
+                          <div className="table-action-group">
+                            {!admin.isGateStaff && (
+                              <button
+                                type="button"
+                                className="admin-secondary-button row-edit-button registration-view-button"
+                                onClick={() => admin.viewRegistration(scan.registrationPublicId || scan.registrationId)}
+                                disabled={!scan.registrationActive || (!scan.registrationPublicId && !scan.registrationId)}
+                                title={!scan.registrationActive || (!scan.registrationPublicId && !scan.registrationId) ? 'No active registration linked to this scan' : `View registration ${formatEntityRef(scan.registrationPublicId, scan.registrationId)}`}
+                                aria-label={`View registration ${formatEntityRef(scan.registrationPublicId, scan.registrationId || scan.id)}`}
+                              >
+                                <Icon name="eye" /> View
+                              </button>
+                            )}
+                            {showDeleteControls && (
+                              <button
+                                type="button"
+                                className="admin-secondary-button row-edit-button registration-delete-button"
+                                onClick={() => handleDeleteOne(scan)}
+                                disabled={admin.busy}
+                                aria-label={`Delete scan record ${scan.publicId || scan.id}`}
+                              >
+                                <Icon name="trash" /> Delete
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   )
                 })}
               </tbody>
             </table>
           </div>
-          <Pagination total={filteredScans.length} page={pagedScans.currentPage} onPageChange={setPage} />
+          {pagination.pageCount > 1 && (
+            <nav className="admin-pagination" aria-label="Scan history pagination">
+              <span>
+                Showing {(pagination.page - 1) * pagination.limit + 1}–{Math.min(pagination.page * pagination.limit, pagination.total)} of {pagination.total}
+              </span>
+              <div>
+                <button
+                  type="button"
+                  className="admin-secondary-button"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={pagination.page <= 1}
+                >
+                  Previous
+                </button>
+                <span className="admin-pagination-page">
+                  Page {pagination.page} of {pagination.pageCount}
+                </span>
+                <button
+                  type="button"
+                  className="admin-secondary-button"
+                  onClick={() => setPage((p) => Math.min(pagination.pageCount, p + 1))}
+                  disabled={pagination.page >= pagination.pageCount}
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
+          )}
         </>
       ) : (
         <div className="admin-empty compact-empty">
           <span className="empty-calendar"><Icon name="history" /></span>
           <h3>{hasActiveFilters ? 'No matching scan records' : 'No QR scans recorded yet'}</h3>
-          <p>{hasActiveFilters ? 'Try adjusting or clearing your filters.' : 'Verified QR scans will appear here automatically.'}</p>
+          <p>{hasActiveFilters ? 'Try adjusting or clearing your filters.' : 'Verified and rejected QR scans will appear here automatically.'}</p>
         </div>
       )}
     </>
