@@ -7,7 +7,7 @@ import {
   CreateDateColumn,
   UpdateDateColumn
 } from 'typeorm';
-import type { OrganizerPermissions, UserRole } from '../auth/rbac.js';
+import type { OrganizerPermissions, UserRole, UserRoleHistory } from '../auth/rbac.js';
 import { generatePublicId, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
 @Entity()
@@ -41,8 +41,8 @@ export class User {
   @Column({ nullable: true })
   city: string;
 
-  @Column({ nullable: true })
-  company: string;
+  @Column({ type: 'varchar', nullable: true })
+  company: string | null;
 
   @Column({ name: 'email_verified', default: false })
   emailVerified: boolean;
@@ -58,6 +58,9 @@ export class User {
 
   @Column({ type: 'jsonb', nullable: true })
   permissions: OrganizerPermissions | null;
+
+  @Column({ name: 'role_history', type: 'jsonb', nullable: true })
+  roleHistory: UserRoleHistory | null;
 
   @Column({ name: 'managed_by_admin_id', type: 'int', nullable: true })
   managedByAdminId: number | null;

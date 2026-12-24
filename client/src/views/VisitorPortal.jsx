@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import NameInput from './NameInput.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
 import EventImage from './EventImage.jsx'
@@ -7,6 +8,11 @@ import { formatDateKey, getBrowserTimeZone, getDateTimeParts } from '../utils/ev
 import { formatEventTimestamp, getEventStateMeta } from '../utils/eventState.js'
 import { downloadEventTicket } from '../utils/ticketDownload.js'
 import { formatEntityRef } from '../utils/publicId.js'
+import { resolveMediaUrl } from '../models/visitorModel.js'
+import {
+  getHighlightCategoryMeta,
+  getHighlightInitials,
+} from '../utils/highlights.js'
 import { QRCodeSVG } from 'qrcode.react'
 
 function getOrganizerInitials(organizer) {
@@ -324,6 +330,253 @@ function EventCard({ event, index, onOpen }) {
   )
 }
 
+function HighlightProfileModal({ item, onClose }) {
+  useEffect(() => {
+    function onKeyDown(event) {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  if (!item) return null
+  const isSponsor = item.category === 'sponsor'
+  const catMeta = getHighlightCategoryMeta(item.category)
+  const imgSrc = resolveMediaUrl(item.imageUrl)
+  const desc = (item.description || '').trim()
+
+  return createPortal(
+    <div
+      className="visitor-spotlight-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <section
+        className="visitor-spotlight-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="visitor-spotlight-title"
+      >
+        <button
+          type="button"
+          className="visitor-spotlight-close"
+          onClick={onClose}
+          aria-label="Close details"
+        >
+          ×
+        </button>
+
+        <div className="visitor-spotlight-header">
+          {isSponsor ? (
+            <div className={`visitor-spotlight-logo${imgSrc ? ' has-image' : ''}`}>
+              {imgSrc ? (
+                <img src={imgSrc} alt={item.name} />
+              ) : (
+                <span className="visitor-avatar-monogram tone-sponsor">
+                  {getHighlightInitials(item.name)}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="visitor-spotlight-avatar">
+              {imgSrc ? (
+                <img src={imgSrc} alt={item.name} />
+              ) : (
+                <span className={`visitor-avatar-monogram tone-${catMeta.tone}`}>
+                  {getHighlightInitials(item.name)}
+                </span>
+              )}
+            </div>
+          )}
+
+          <span className={`visitor-spotlight-kicker tone-${catMeta.tone}`}>
+            {isSponsor ? (item.roleTitle || 'Official Sponsor') : catMeta.label}
+          </span>
+          <h2 id="visitor-spotlight-title">{item.name}</h2>
+          {!isSponsor && item.roleTitle && (
+            <p className="visitor-spotlight-role">{item.roleTitle}</p>
+          )}
+        </div>
+
+        <div className="visitor-spotlight-body">
+          <p className={desc ? 'visitor-spotlight-desc' : 'visitor-spotlight-desc is-muted'}>
+            {desc || (isSponsor
+              ? `${item.name} is an official partner supporting this event.`
+              : `${item.name} is featured as ${catMeta.label} for this event.`)}
+          </p>
+        </div>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+function GuestAvatarItem({ item, onSelect }) {
+  const catMeta = getHighlightCategoryMeta(item.category)
+  const imgSrc = resolveMediaUrl(item.imageUrl)
+  const hasDesc = Boolean((item.description || '').trim())
+
+  return (
+    <button
+      type="button"
+      className="visitor-avatar-item"
+      onClick={() => onSelect(item)}
+      aria-label={`View details for ${item.name}`}
+    >
+      <span className="visitor-avatar-ring">
+        <span className="visitor-avatar-circle">
+          {imgSrc ? (
+            <img src={imgSrc} alt={item.name} loading="lazy" />
+          ) : (
+            <span className={`visitor-avatar-monogram tone-${catMeta.tone}`}>
+              {getHighlightInitials(item.name)}
+            </span>
+          )}
+        </span>
+      </span>
+      <strong className="visitor-avatar-name">{item.name}</strong>
+      {item.roleTitle && <span className="visitor-avatar-role">{item.roleTitle}</span>}
+      {hasDesc && <span className="visitor-avatar-cta">View bio →</span>}
+    </button>
+  )
+}
+
+function SponsorLogoItem({ item, onSelect, duplicate = false }) {
+  const imgSrc = resolveMediaUrl(item.imageUrl)
+  const hasDesc = Boolean((item.description || '').trim())
+
+  return (
+    <button
+      type="button"
+      className="visitor-logo-item"
+      onClick={() => onSelect(item)}
+      tabIndex={duplicate ? -1 : undefined}
+      aria-label={duplicate ? undefined : `View details for sponsor ${item.name}`}
+    >
+      <span className={`visitor-logo-stage${imgSrc ? ' has-image' : ''}`}>
+        {imgSrc ? (
+          <img src={imgSrc} alt={duplicate ? '' : item.name} loading="lazy" />
+        ) : (
+          <span className="visitor-logo-wordmark">
+            {getHighlightInitials(item.name)}
+          </span>
+        )}
+      </span>
+      <strong className="visitor-logo-name">{item.name}</strong>
+      <span className="visitor-logo-tier">
+        {item.roleTitle || (hasDesc ? 'Partner · View details' : 'Official Sponsor')}
+      </span>
+    </button>
+  )
+}
+
+function SponsorMarquee({ items, onSelect, paused = false }) {
+  const repeatPerHalf = items.length >= 6 ? 1 : Math.ceil(6 / items.length)
+  const halfTrack = []
+  for (let r = 0; r < repeatPerHalf; r += 1) {
+    for (let i = 0; i < items.length; i += 1) {
+      halfTrack.push({ item: items[i], key: `${r}-${items[i].id}` })
+    }
+  }
+  const durationSeconds = Math.max(44, Math.round(halfTrack.length * 8.8))
+
+  return (
+    <div
+      className={`visitor-sponsor-marquee${paused ? ' is-paused' : ''}`}
+      style={{ '--sponsor-marquee-duration': `${durationSeconds}s` }}
+      aria-label="Event sponsors carousel"
+    >
+      <div className="visitor-sponsor-marquee-track">
+        <div className="visitor-sponsor-marquee-set">
+          {halfTrack.map(({ item, key }, idx) => (
+            <SponsorLogoItem
+              key={`a-${key}`}
+              item={item}
+              onSelect={onSelect}
+              duplicate={idx >= items.length}
+            />
+          ))}
+        </div>
+        <div className="visitor-sponsor-marquee-set" aria-hidden="true">
+          {halfTrack.map(({ item, key }) => (
+            <SponsorLogoItem
+              key={`b-${key}`}
+              item={item}
+              onSelect={onSelect}
+              duplicate
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const SHOWCASE_CATEGORY_ORDER = [
+  { key: 'chief_guest', heading: 'Chief Guests' },
+  { key: 'celebrity', heading: 'Celebrities' },
+  { key: 'anchor', heading: 'Anchors & Hosts' },
+  { key: 'speaker', heading: 'Speakers' },
+  { key: 'special_guest', heading: 'Special Guests' },
+  { key: 'sponsor', heading: 'Sponsors' },
+]
+
+function EventHighlightsShowcase({ highlights }) {
+  const [activeItem, setActiveItem] = useState(null)
+
+  const ordered = [...highlights].sort(
+    (a, b) => (Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0)) || (Number(a.id ?? 0) - Number(b.id ?? 0)),
+  )
+
+  const groups = SHOWCASE_CATEGORY_ORDER
+    .map((group) => ({
+      ...group,
+      items: ordered.filter((item) => item.category === group.key),
+    }))
+    .filter((group) => group.items.length > 0)
+
+  if (!groups.length) return null
+
+  return (
+    <section className="event-highlights-band" aria-label="Event guests and sponsors">
+      <div className="event-highlights-inner">
+        {groups.map((group) => {
+          const isSponsorGroup = group.key === 'sponsor'
+          return (
+            <ScrollReveal key={group.key} className="event-highlights-group">
+              <div className="event-highlights-group-head">
+                <h2 className="event-highlights-heading">{group.heading}</h2>
+                <span className="event-highlights-hint">
+                  {isSponsorGroup ? 'Select a partner for details' : 'Select a profile to read bio'}
+                </span>
+              </div>
+
+              {isSponsorGroup ? (
+                <SponsorMarquee
+                  items={group.items}
+                  onSelect={setActiveItem}
+                  paused={Boolean(activeItem)}
+                />
+              ) : (
+                <div className="visitor-avatar-grid">
+                  {group.items.map((item) => (
+                    <GuestAvatarItem key={item.id} item={item} onSelect={setActiveItem} />
+                  ))}
+                </div>
+              )}
+            </ScrollReveal>
+          )
+        })}
+      </div>
+
+      {activeItem && (
+        <HighlightProfileModal item={activeItem} onClose={() => setActiveItem(null)} />
+      )}
+    </section>
+  )
+}
+
 function EventDetails({ event, loading, onClose, onReserve }) {
   if (loading) return <section className="event-detail-page"><div className="event-detail-state">Loading event details…</div></section>
   if (!event) return <section className="event-detail-page"><div className="event-detail-state"><h1>Event unavailable</h1><button className="secondary-button" onClick={onClose}>Back to events</button></div></section>
@@ -353,8 +606,12 @@ function EventDetails({ event, loading, onClose, onReserve }) {
     : null
   const canJumpToPasses = meta.canBook && passes.length > 0
 
+  const hasHighlights = Boolean(
+    event.highlightsEnabled && Array.isArray(event.highlights) && event.highlights.length > 0,
+  )
+
   return (
-    <article className={`event-detail-page${ended ? ' is-ended-event' : ''}`}>
+    <article className={`event-detail-page${ended ? ' is-ended-event' : ''}${hasHighlights ? ' has-highlights' : ''}`}>
       <div className="event-detail-toolbar">
         <button type="button" className="event-back-button" onClick={onClose}>← <span>All events</span></button>
         <div className="event-detail-toolbar-badges">
@@ -661,6 +918,13 @@ function EventDetails({ event, loading, onClose, onReserve }) {
           </aside>
         </div>
       </div>
+
+      {hasHighlights && (
+        <EventHighlightsShowcase
+          key={event.publicId || event.id}
+          highlights={event.highlights}
+        />
+      )}
     </article>
   )
 }
@@ -838,7 +1102,7 @@ function AuthDialog({ open, onClose, onSubmit, onRequestCode, onCompleteSignup, 
               </select></label>
               <label>City<input name="city" autoComplete="address-level2" required /></label>
             </div>
-            <label>Company<input name="company" autoComplete="organization" required /></label>
+            <label>Company (optional)<input name="company" autoComplete="organization" maxLength="150" placeholder="Optional" /></label>
             {error && <p className="form-error" role="alert">{error}</p>}
             <button className="primary-button full-button" disabled={submitting}>{submitting ? 'Creating account…' : 'Verify and continue'} <span aria-hidden="true">→</span></button>
           </form>
@@ -1317,12 +1581,7 @@ function RegistrationDetailsPage({ visitor }) {
               <div><dt>Total paid / due</dt><dd>{formatMoney(registration.amount)}</dd></div>
               <div>
                 <dt>Payment status</dt>
-                <dd>
-                  <span className={`visitor-status-pill status-${status}`}>
-                    <i aria-hidden="true" />
-                    {statusLabel}
-                  </span>
-                </dd>
+                <dd><strong>{statusLabel}</strong></dd>
               </div>
             </dl>
 
@@ -1481,6 +1740,214 @@ function RegistrationDetailsPage({ visitor }) {
   )
 }
 
+function ChangePasswordDialog({ open, onSubmit, onClose }) {
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showCurrentPw, setShowCurrentPw] = useState(false)
+  const [showNewPw, setShowNewPw] = useState(false)
+  const [showConfirmPw, setShowConfirmPw] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!open) return undefined
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !saving) onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [open, saving, onClose])
+
+  if (!open) return null
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    setError('')
+
+    if (!currentPassword) {
+      setError('Please enter your current password.')
+      return
+    }
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setError('New password and confirm password do not match.')
+      return
+    }
+    if (newPassword === currentPassword) {
+      setError('New password must be different from your current password.')
+      return
+    }
+
+    setSaving(true)
+    try {
+      const result = await onSubmit({
+        currentPassword,
+        newPassword,
+        confirmPassword,
+      })
+      if (result.ok) {
+        onClose()
+      } else {
+        setError(result.message || 'Unable to update your password.')
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return createPortal(
+    <div
+      className="modal-backdrop modal-top"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !saving) onClose()
+      }}
+    >
+      <section
+        className="dialog password-change-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="change-password-dialog-title"
+      >
+        <button
+          type="button"
+          className="dialog-close"
+          onClick={onClose}
+          disabled={saving}
+          aria-label="Close change password dialog"
+        >
+          ×
+        </button>
+
+        <div className="password-dialog-header">
+          <span className="password-dialog-icon" aria-hidden="true">
+            <Icon name="lock" className="profile-edit-icon" />
+          </span>
+          <div>
+            <p className="eyebrow">ACCOUNT SECURITY</p>
+            <h2 id="change-password-dialog-title">Change password</h2>
+            <p className="password-dialog-subtitle">
+              Verify your current password and choose a new password with at least 8 characters.
+            </p>
+          </div>
+        </div>
+
+        <form className="password-dialog-form" onSubmit={handleSubmit}>
+          <label>
+            Current password
+            <div className="profile-password-wrap">
+              <input
+                type={showCurrentPw ? 'text' : 'password'}
+                name="currentPassword"
+                value={currentPassword}
+                onChange={(event) => {
+                  setCurrentPassword(event.target.value)
+                  if (error) setError('')
+                }}
+                autoComplete="current-password"
+                placeholder="Enter your current password"
+                autoFocus
+                disabled={saving}
+                required
+              />
+              <button
+                type="button"
+                className="profile-password-toggle"
+                onClick={() => setShowCurrentPw((prev) => !prev)}
+                tabIndex={-1}
+              >
+                {showCurrentPw ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </label>
+
+          <label>
+            New password
+            <div className="profile-password-wrap">
+              <input
+                type={showNewPw ? 'text' : 'password'}
+                name="newPassword"
+                value={newPassword}
+                onChange={(event) => {
+                  setNewPassword(event.target.value)
+                  if (error) setError('')
+                }}
+                autoComplete="new-password"
+                minLength="8"
+                maxLength="100"
+                placeholder="At least 8 characters"
+                disabled={saving}
+                required
+              />
+              <button
+                type="button"
+                className="profile-password-toggle"
+                onClick={() => setShowNewPw((prev) => !prev)}
+                tabIndex={-1}
+              >
+                {showNewPw ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </label>
+
+          <label>
+            Confirm new password
+            <div className="profile-password-wrap">
+              <input
+                type={showConfirmPw ? 'text' : 'password'}
+                name="confirmPassword"
+                value={confirmPassword}
+                onChange={(event) => {
+                  setConfirmPassword(event.target.value)
+                  if (error) setError('')
+                }}
+                autoComplete="new-password"
+                minLength="8"
+                maxLength="100"
+                placeholder="Re-enter new password"
+                disabled={saving}
+                required
+              />
+              <button
+                type="button"
+                className="profile-password-toggle"
+                onClick={() => setShowConfirmPw((prev) => !prev)}
+                tabIndex={-1}
+              >
+                {showConfirmPw ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </label>
+
+          {error && <p className="form-error" role="alert">{error}</p>}
+
+          <div className="password-dialog-actions">
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={onClose}
+              disabled={saving}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="primary-button password-dialog-submit"
+              disabled={!currentPassword || !newPassword || !confirmPassword || saving}
+            >
+              {saving ? 'Updating…' : 'Update password'} <span aria-hidden="true">→</span>
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
 function ProfilePage({ visitor }) {
   const profile = visitor.profile
   const savedDetails = {
@@ -1494,6 +1961,8 @@ function ProfilePage({ visitor }) {
     profile,
     details: savedDetails,
   }))
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false)
+
   const draftDetails = profileDraft.profile === profile
     ? profileDraft.details
     : savedDetails
@@ -1529,6 +1998,7 @@ function ProfilePage({ visitor }) {
       ...draftDetails,
       firstName: sanitizeName(draftDetails.firstName),
       lastName: sanitizeName(draftDetails.lastName),
+      company: draftDetails.company.trim(),
     })
   }
 
@@ -1538,7 +2008,7 @@ function ProfilePage({ visitor }) {
         <div>
           <p className="eyebrow"><span className="eyebrow-dot" /> YOUR GATHER ACCOUNT</p>
           <h1>Profile</h1>
-          <p>Keep your visitor details up to date.</p>
+          <p>Keep your account details and security settings up to date.</p>
         </div>
       </ScrollReveal>
       <ScrollReveal className="profile-layout">
@@ -1562,10 +2032,23 @@ function ProfilePage({ visitor }) {
               {profile.company && <div><span>Company</span><strong>{profile.company}</strong></div>}
             </div>
           )}
+          <div className="profile-identity-security">
+            <button
+              type="button"
+              className="profile-change-pw-button"
+              onClick={() => setPasswordModalOpen(true)}
+            >
+              <span className="profile-change-pw-left">
+                <Icon name="lock" className="profile-badge-icon" />
+                <span>Change password</span>
+              </span>
+              <span className="profile-change-pw-arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
         </aside>
         <form className="profile-form" onSubmit={handleSubmit}>
           <div className="profile-form-heading">
-            <div><h2>Personal details</h2><p>Email and phone are verified account identifiers.</p></div>
+            <div><h2>Personal details</h2><p>Email and phone are verified account identifiers and cannot be edited.</p></div>
             <span className={`edit-mark${hasChanges ? ' is-dirty' : ''}`}>
               <Icon name="edit" className="profile-edit-icon" />
               {hasChanges ? 'Unsaved changes' : 'Editable'}
@@ -1574,8 +2057,8 @@ function ProfilePage({ visitor }) {
           <div className="profile-field-grid">
             <label>First name<NameInput name="firstName" value={draftDetails.firstName} onChange={(event) => updateDraft('firstName', event.target.value)} autoComplete="given-name" required minLength="2" maxLength="50" /></label>
             <label>Last name<NameInput name="lastName" value={draftDetails.lastName} onChange={(event) => updateDraft('lastName', event.target.value)} autoComplete="family-name" required minLength="2" maxLength="50" /></label>
-            <label>Email address<input value={profile.email || ''} readOnly aria-readonly="true" /></label>
-            <label>Phone number<input value={profile.phone || ''} readOnly aria-readonly="true" /></label>
+            <label className="is-locked-field">Email address<input value={profile.email || ''} disabled aria-readonly="true" tabIndex={-1} /></label>
+            <label className="is-locked-field">Phone number<input value={profile.phone || ''} disabled aria-readonly="true" tabIndex={-1} /></label>
             <label>Gender<select name="gender" value={draftDetails.gender} onChange={(event) => updateDraft('gender', event.target.value)} required>
               <option value="" disabled>Select gender</option>
               <option value="Male">Male</option>
@@ -1585,12 +2068,19 @@ function ProfilePage({ visitor }) {
               <option value="Prefer not to say">Prefer not to say</option>
             </select></label>
             <label>City<input name="city" value={draftDetails.city} onChange={(event) => updateDraft('city', event.target.value)} autoComplete="address-level2" required minLength="2" maxLength="100" /></label>
-            <label className="company-field">Company<input name="company" value={draftDetails.company} onChange={(event) => updateDraft('company', event.target.value)} autoComplete="organization" required minLength="2" maxLength="150" /></label>
+            <label className="company-field">Company (optional)<input name="company" value={draftDetails.company} onChange={(event) => updateDraft('company', event.target.value)} autoComplete="organization" maxLength="150" placeholder="Optional — leave blank if not applicable" /></label>
           </div>
           {visitor.profileError && <p className="form-error" role="alert">{visitor.profileError}</p>}
-          <div className="profile-form-actions"><span>Only name, gender, city, and company can be edited.</span><div className="profile-form-buttons">{hasChanges && <button className="secondary-button" type="button" disabled={visitor.profileSaving} onClick={() => setProfileDraft({ profile, details: savedDetails })}>Cancel</button>}<button className="primary-button profile-save-button" disabled={!hasChanges || visitor.profileSaving}>{visitor.profileSaving ? 'Saving…' : 'Save changes'} <span aria-hidden="true">→</span></button></div></div>
+          <div className="profile-form-actions"><span>Only name, gender, city, and optional company can be edited.</span><div className="profile-form-buttons">{hasChanges && <button className="secondary-button" type="button" disabled={visitor.profileSaving} onClick={() => setProfileDraft({ profile, details: savedDetails })}>Cancel</button>}<button className="primary-button profile-save-button" disabled={!hasChanges || visitor.profileSaving}>{visitor.profileSaving ? 'Saving…' : 'Save changes'} <span aria-hidden="true">→</span></button></div></div>
         </form>
       </ScrollReveal>
+      {passwordModalOpen && (
+        <ChangePasswordDialog
+          open
+          onSubmit={visitor.changePassword}
+          onClose={() => setPasswordModalOpen(false)}
+        />
+      )}
     </section>
   )
 }

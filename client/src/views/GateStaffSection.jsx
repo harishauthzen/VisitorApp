@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import NameInput from './NameInput.jsx'
 import SortableTh from './SortableTh.jsx'
+import { useAdminConfirm } from '../controllers/useAdminConfirm.js'
 import { sanitizeName } from '../utils/nameText.js'
 import { EMPTY_SORT, nextSortState, sortItems } from '../utils/tableSort.js'
 
@@ -343,11 +344,376 @@ function EditGateStaffDialog({ staff, admin, onClose }) {
   )
 }
 
-export default function GateStaffSection({ admin }) {
+function generateTempPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$'
+  let out = ''
+  for (let i = 0; i < 12; i += 1) {
+    out += chars[Math.floor(Math.random() * chars.length)]
+  }
+  return out
+}
+
+function formatShortDate(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+function ResetStaffPasswordModal({ staff, admin, onClose }) {
+  const [newPassword, setNewPassword] = useState('')
+  const [organizerPassword, setOrganizerPassword] = useState('')
+  const [showNew, setShowNew] = useState(true)
+  const [showOrg, setShowOrg] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && !admin.busy && !submitting) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [admin.busy, submitting, onClose])
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setError('')
+    if (newPassword.trim().length < 8) {
+      setError('Temporary password must be at least 8 characters.')
+      return
+    }
+    if (!organizerPassword.trim()) {
+      setError('Enter your organizer account password to confirm.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const result = await admin.resetGateStaffPassword(staff.publicId || staff.id, {
+        newPassword: newPassword.trim(),
+        organizerPassword,
+      })
+      if (result?.ok) {
+        onClose()
+      } else {
+        setError(result?.message || 'Unable to reset gate staff password.')
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return createPortal(
+    <div
+      className="admin-modal-backdrop nested-backdrop"
+      onMouseDown={(e) => {
+        e.stopPropagation()
+        if (e.target === e.currentTarget && !admin.busy && !submitting) onClose()
+      }}
+    >
+      <section
+        className="admin-dialog super-admin-verify-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reset-staff-pw-title"
+      >
+        <div className="admin-dialog-heading">
+          <div>
+            <span className="admin-kicker">GATE STAFF · PASSWORD RESET</span>
+            <h2 id="reset-staff-pw-title">Reset password for {staff.name}</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onClose}
+            disabled={admin.busy || submitting}
+            aria-label="Close reset gate staff password dialog"
+          >
+            ×
+          </button>
+        </div>
+
+        <form className="admin-form" onSubmit={handleSubmit}>
+          <p className="sa-verify-desc">
+            Set a new temporary password for <strong>{staff.email}</strong> and share it securely with them.
+          </p>
+
+          <label>
+            <span className="sa-label-with-action">
+              <span>New temporary password</span>
+              <button
+                type="button"
+                className="inline-clear-link"
+                onClick={() => setNewPassword(generateTempPassword())}
+              >
+                Generate strong
+              </button>
+            </span>
+            <div className="sa-password-input-wrap">
+              <input
+                type={showNew ? 'text' : 'password'}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                minLength={8}
+                required
+                placeholder="At least 8 characters"
+                autoComplete="new-password"
+              />
+              <button
+                type="button"
+                className="sa-password-toggle"
+                onClick={() => setShowNew((prev) => !prev)}
+                tabIndex={-1}
+              >
+                {showNew ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </label>
+
+          <label>
+            Your Organizer account password
+            <div className="sa-password-input-wrap">
+              <input
+                type={showOrg ? 'text' : 'password'}
+                value={organizerPassword}
+                onChange={(e) => setOrganizerPassword(e.target.value)}
+                required
+                placeholder="Confirm with your organizer password"
+                autoComplete="current-password"
+              />
+              <button
+                type="button"
+                className="sa-password-toggle"
+                onClick={() => setShowOrg((prev) => !prev)}
+                tabIndex={-1}
+              >
+                {showOrg ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </label>
+
+          {error && <p className="admin-form-error" role="alert">{error}</p>}
+
+          <div className="admin-form-actions">
+            <button
+              type="button"
+              className="admin-secondary-button"
+              onClick={onClose}
+              disabled={admin.busy || submitting}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="admin-primary-button"
+              disabled={admin.busy || submitting}
+            >
+              {submitting || admin.busy ? 'Updating…' : 'Reset password'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+function TransferOwnershipModal({ staff, admin, isTransferBack = false, onSuccess, onClose }) {
+  const [keepSelfAsGateStaff, setKeepSelfAsGateStaff] = useState(isTransferBack)
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  const eventCount = admin.events?.length ?? 0
+  const isCurrentlyGateStaff = staff.role === 'gate_staff'
+  const otherStaffCount = Math.max(
+    0,
+    (admin.gateStaff?.length ?? 0) - (isCurrentlyGateStaff ? 1 : 0),
+  )
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && !admin.busy && !submitting) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [admin.busy, submitting, onClose])
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setError('')
+    if (!password.trim()) {
+      setError('Enter your organizer account password to confirm this transfer.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const result = await admin.transferOrganizership(staff.publicId || staff.id, {
+        password,
+        keepSelfAsGateStaff,
+      })
+      if (result?.ok) {
+        onClose()
+        if (onSuccess) onSuccess(result.data)
+      } else {
+        setError(result?.message || 'Unable to transfer organizership.')
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return createPortal(
+    <div
+      className="admin-modal-backdrop nested-backdrop"
+      onMouseDown={(e) => {
+        e.stopPropagation()
+        if (e.target === e.currentTarget && !admin.busy && !submitting) onClose()
+      }}
+    >
+      <section
+        className="admin-dialog super-admin-verify-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="transfer-ownership-title"
+      >
+        <div className="admin-dialog-heading">
+          <div>
+            <span className="admin-kicker">
+              {isTransferBack ? 'ORGANIZER · RETURN OWNERSHIP' : 'ORGANIZER · OWNERSHIP TRANSFER'}
+            </span>
+            <h2 id="transfer-ownership-title">
+              {isTransferBack
+                ? `Transfer organizership back to ${staff.name}`
+                : `Transfer organizership to ${staff.name}`}
+            </h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onClose}
+            disabled={admin.busy || submitting}
+            aria-label="Close transfer ownership dialog"
+          >
+            ×
+          </button>
+        </div>
+
+        <form className="admin-form" onSubmit={handleSubmit}>
+          <p className="sa-verify-desc">
+            You are transferring full Event Organizer ownership to <strong>{staff.name}</strong> ({staff.email}).
+          </p>
+
+          <div className="sa-cascade-callout is-warning" role="note">
+            <strong>What will transfer immediately</strong>
+            <p>
+              {staff.name} will inherit your organizer permissions, ownership of{' '}
+              <strong>{eventCount} {eventCount === 1 ? 'event' : 'events'}</strong>, and management of{' '}
+              <strong>{otherStaffCount} other gate staff {otherStaffCount === 1 ? 'account' : 'accounts'}</strong>.
+              You will be signed out so your account refreshes with your new role.
+            </p>
+          </div>
+
+          <div className="sa-role-choice-group" role="radiogroup" aria-label="Your account role after transfer">
+            <label className={`sa-role-choice${!keepSelfAsGateStaff ? ' is-selected' : ''}`}>
+              <input
+                type="radio"
+                name="transfer-self-role"
+                checked={!keepSelfAsGateStaff}
+                onChange={() => setKeepSelfAsGateStaff(false)}
+                disabled={admin.busy || submitting}
+              />
+              <span>
+                <strong>Convert my account to a regular Visitor</strong>
+                <small>Removes your /admin workspace access after the transfer completes.</small>
+              </span>
+            </label>
+            <label className={`sa-role-choice${keepSelfAsGateStaff ? ' is-selected' : ''}`}>
+              <input
+                type="radio"
+                name="transfer-self-role"
+                checked={keepSelfAsGateStaff}
+                onChange={() => setKeepSelfAsGateStaff(true)}
+                disabled={admin.busy || submitting}
+              />
+              <span>
+                <strong>Keep my account as Gate Staff under {staff.name}</strong>
+                <small>You will keep QR Scanner &amp; Scan History access managed by {staff.name}.</small>
+              </span>
+            </label>
+          </div>
+
+          <label>
+            Your Organizer account password
+            <div className="sa-password-input-wrap">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value)
+                  if (error) setError('')
+                }}
+                placeholder="Enter your account password"
+                autoComplete="current-password"
+                autoFocus
+                disabled={admin.busy || submitting}
+              />
+              <button
+                type="button"
+                className="sa-password-toggle"
+                onClick={() => setShowPassword((prev) => !prev)}
+                tabIndex={-1}
+              >
+                {showPassword ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </label>
+
+          {error && <p className="admin-form-error" role="alert">{error}</p>}
+
+          <div className="admin-form-actions">
+            <button
+              type="button"
+              className="admin-secondary-button"
+              onClick={onClose}
+              disabled={admin.busy || submitting}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="admin-danger-button"
+              disabled={admin.busy || submitting || !password.trim()}
+            >
+              {submitting || admin.busy ? 'Transferring…' : 'Confirm transfer'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+export default function GateStaffSection({ admin, onOwnershipTransferred }) {
+  const confirmAction = useAdminConfirm()
   const [search, setSearch] = useState('')
   const [sortState, setSortState] = useState(EMPTY_SORT)
   const [showCreate, setShowCreate] = useState(false)
   const [editingStaff, setEditingStaff] = useState(null)
+  const [resetPasswordFor, setResetPasswordFor] = useState(null)
+  const [transferringTo, setTransferringTo] = useState(null)
+
+  const formerTeam = admin.formerGateTeam || { previousOrganizer: null, formerGateStaff: [] }
+  const previousOrganizerVisitor =
+    formerTeam.previousOrganizer && formerTeam.previousOrganizer.role === 'user'
+      ? formerTeam.previousOrganizer
+      : null
+  const formerStaffList = Array.isArray(formerTeam.formerGateStaff)
+    ? formerTeam.formerGateStaff
+    : []
+  const showFormerSection = Boolean(previousOrganizerVisitor || formerStaffList.length > 0)
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -370,9 +736,47 @@ export default function GateStaffSection({ admin }) {
   }
 
   async function handleToggleStatus(staff) {
-    const verb = staff.isActive ? 'suspend' : 'reactivate'
-    if (!window.confirm(`Are you sure you want to ${verb} gate staff member ${staff.name}?`)) return
+    const suspending = staff.isActive
+    const ok = await confirmAction({
+      kicker: 'GATE STAFF ACCESS',
+      title: suspending ? `Suspend ${staff.name}?` : `Reactivate ${staff.name}?`,
+      description: suspending
+        ? `${staff.name} (${staff.email}) will immediately lose access to the QR Scanner and Scan History.`
+        : `${staff.name} (${staff.email}) will regain access to the QR Scanner for their assigned events.`,
+      note: suspending
+        ? 'You can reactivate this gate staff account anytime from this page.'
+        : 'All previously assigned event scopes will remain intact.',
+      confirmLabel: suspending ? 'Suspend staff' : 'Reactivate staff',
+      tone: suspending ? 'danger' : 'primary',
+    })
+    if (!ok) return
     await admin.updateGateStaff(staff.publicId || staff.id, { isActive: !staff.isActive })
+  }
+
+  async function handleDemoteStaff(staff) {
+    const ok = await confirmAction({
+      kicker: 'DEMOTE GATE STAFF',
+      title: `Demote ${staff.name} to regular Visitor?`,
+      description: `${staff.name} (${staff.email}) will lose Gate Staff check-in access and become a regular Visitor.`,
+      note: 'They will remain listed under Former Team below so you can promote them back to Gate Staff anytime.',
+      confirmLabel: 'Demote to Visitor',
+      tone: 'danger',
+    })
+    if (!ok) return
+    await admin.demoteGateStaff(staff.publicId || staff.id)
+  }
+
+  async function handleRestoreStaff(account) {
+    const ok = await confirmAction({
+      kicker: 'PROMOTE BACK TO GATE STAFF',
+      title: `Promote ${account.name} back to Gate Staff?`,
+      description: `${account.name} (${account.email}) will regain Gate Staff QR check-in access under your organizer account.`,
+      note: 'Their previous scan permissions and still-owned event assignments will be restored automatically.',
+      confirmLabel: 'Promote back',
+      tone: 'primary',
+    })
+    if (!ok) return
+    await admin.restoreGateStaff(account.publicId || account.id)
   }
 
   return (
@@ -443,7 +847,12 @@ export default function GateStaffSection({ admin }) {
                           {initials}
                         </span>
                         <div className="organizer-account-text">
-                          <strong className="table-primary">{staff.name}</strong>
+                          <strong className="table-primary">
+                            {staff.name}
+                            {staff.isPreviousOrganizer && (
+                              <span className="gate-prev-org-badge">Previous Organizer</span>
+                            )}
+                          </strong>
                           <span className="table-secondary">
                             {staff.publicId ? `${staff.publicId} · ` : ''}{staff.email}
                           </span>
@@ -497,6 +906,38 @@ export default function GateStaffSection({ admin }) {
                         </button>
                         <button
                           type="button"
+                          className="admin-secondary-button row-edit-button"
+                          onClick={() => setResetPasswordFor(staff)}
+                          disabled={admin.busy}
+                        >
+                          Reset PW
+                        </button>
+                        {admin.isOrganizer && staff.isActive && (
+                          <button
+                            type="button"
+                            className={`admin-secondary-button row-edit-button${staff.isPreviousOrganizer ? ' trash-restore-button' : ''}`}
+                            onClick={() => setTransferringTo({
+                              account: staff,
+                              isTransferBack: Boolean(staff.isPreviousOrganizer),
+                            })}
+                            disabled={admin.busy}
+                            title={staff.isPreviousOrganizer
+                              ? 'Return Event Organizer ownership back to the previous organizer'
+                              : 'Transfer your Event Organizer role and events to this staff member'}
+                          >
+                            {staff.isPreviousOrganizer ? 'Transfer Back' : 'Transfer Role'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="admin-secondary-button row-edit-button"
+                          onClick={() => handleDemoteStaff(staff)}
+                          disabled={admin.busy}
+                        >
+                          Demote
+                        </button>
+                        <button
+                          type="button"
                           className={`admin-secondary-button row-edit-button ${staff.isActive ? 'registration-delete-button' : 'trash-restore-button'}`}
                           onClick={() => handleToggleStatus(staff)}
                           disabled={admin.busy}
@@ -518,6 +959,91 @@ export default function GateStaffSection({ admin }) {
         </div>
       )}
 
+      {showFormerSection && (
+        <section className="event-editor-card gate-former-card">
+          <div className="event-editor-card-head">
+            <div>
+              <span className="admin-kicker">TEAM RECOVERY &amp; PREVIOUS ROLES</span>
+              <h2>Previous Organizer &amp; Former Gate Staff</h2>
+              <p className="sa-section-subtitle">
+                Promote previously demoted team members back to Gate Staff, or return organizership back to the previous organizer.
+              </p>
+            </div>
+          </div>
+
+          <div className="gate-former-list">
+            {previousOrganizerVisitor && (
+              <div className="gate-former-row is-previous-org">
+                <div className="gate-former-info">
+                  <div className="gate-former-title-row">
+                    <strong>{previousOrganizerVisitor.name}</strong>
+                    <span className="gate-prev-org-badge">Previous Organizer · Visitor</span>
+                  </div>
+                  <span>
+                    {previousOrganizerVisitor.publicId ? `${previousOrganizerVisitor.publicId} · ` : ''}
+                    {previousOrganizerVisitor.email}
+                    {previousOrganizerVisitor.transferredAt
+                      ? ` · Transferred on ${formatShortDate(previousOrganizerVisitor.transferredAt)}`
+                      : ''}
+                  </span>
+                </div>
+                <div className="gate-former-actions">
+                  <button
+                    type="button"
+                    className="admin-secondary-button compact-button"
+                    onClick={() => handleRestoreStaff(previousOrganizerVisitor)}
+                    disabled={admin.busy || !previousOrganizerVisitor.isActive}
+                  >
+                    Add as Gate Staff
+                  </button>
+                  <button
+                    type="button"
+                    className="admin-primary-button compact-button"
+                    onClick={() => setTransferringTo({
+                      account: previousOrganizerVisitor,
+                      isTransferBack: true,
+                    })}
+                    disabled={admin.busy || !previousOrganizerVisitor.isActive}
+                  >
+                    Transfer Organizership Back
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {formerStaffList.map((member) => (
+              <div className="gate-former-row" key={member.id}>
+                <div className="gate-former-info">
+                  <div className="gate-former-title-row">
+                    <strong>{member.name}</strong>
+                    <span className="permission-chip is-muted">Former Gate Staff</span>
+                    {!member.isActive && (
+                      <span className="admin-status is-sold-out">Suspended</span>
+                    )}
+                  </div>
+                  <span>
+                    {member.publicId ? `${member.publicId} · ` : ''}
+                    {member.email}
+                    {member.demotedAt ? ` · Demoted on ${formatShortDate(member.demotedAt)}` : ''}
+                  </span>
+                </div>
+                <div className="gate-former-actions">
+                  <button
+                    type="button"
+                    className="admin-secondary-button compact-button trash-restore-button"
+                    onClick={() => handleRestoreStaff(member)}
+                    disabled={admin.busy || !member.isActive}
+                    title={!member.isActive ? 'Suspended accounts cannot be restored to Gate Staff' : undefined}
+                  >
+                    Promote Back to Gate Staff
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {showCreate && (
         <CreateGateStaffDialog admin={admin} onClose={() => setShowCreate(false)} />
       )}
@@ -526,6 +1052,22 @@ export default function GateStaffSection({ admin }) {
           staff={editingStaff}
           admin={admin}
           onClose={() => setEditingStaff(null)}
+        />
+      )}
+      {resetPasswordFor && (
+        <ResetStaffPasswordModal
+          staff={resetPasswordFor}
+          admin={admin}
+          onClose={() => setResetPasswordFor(null)}
+        />
+      )}
+      {transferringTo && (
+        <TransferOwnershipModal
+          staff={transferringTo.account}
+          isTransferBack={transferringTo.isTransferBack}
+          admin={admin}
+          onSuccess={onOwnershipTransferred}
+          onClose={() => setTransferringTo(null)}
         />
       )}
     </>

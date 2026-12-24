@@ -1,7 +1,8 @@
-import {Body, Controller, Get, Param, Patch, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Req, UseGuards } from '@nestjs/common';
 import { UsersService } from './user.service.js';
 import { AuthGuard } from '@nestjs/passport';
 import { CreateUserDto } from './dto/createUser.dto.js';
+import { ChangePasswordDto } from './dto/change-password.dto.js';
 
 @Controller('user')
 @UseGuards(AuthGuard(['user-jwt', 'admin-jwt']))
@@ -18,6 +19,11 @@ export class UsersController {
   @Patch('details')
   addDetails(@Req() req: any , @Body() dto: CreateUserDto){
     return this.usersService.addDetails(req.user.id , dto);
+  }
+
+  @Patch('change-password')
+  changePassword(@Req() req: any, @Body() dto: ChangePasswordDto) {
+    return this.usersService.changePassword(req.user.id, dto);
   }
 
   @Get('registered-events')

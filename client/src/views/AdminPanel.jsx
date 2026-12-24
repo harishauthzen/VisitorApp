@@ -17,12 +17,21 @@ import { getRoleLabel } from '../utils/rbac.js'
 import { resolveMediaUrl } from '../models/visitorModel.js'
 import { EMPTY_SORT, nextSortState, sortItems, toTimestamp } from '../utils/tableSort.js'
 import { formatEntityRef } from '../utils/publicId.js'
-import { downloadScanHistoryCsv } from '../utils/csvExport.js'
+import {
+  downloadEventsCsv,
+  downloadRegistrationsCsv,
+  downloadScanHistoryCsv,
+} from '../utils/csvExport.js'
 import SortableTh from './SortableTh.jsx'
 import GateStaffSection from './GateStaffSection.jsx'
+import EventHighlightsSection, { HighlightsPasswordModal } from './EventHighlightsSection.jsx'
+import { AdminConfirmProvider } from './AdminConfirmModal.jsx'
+import { useAdminConfirm } from '../controllers/useAdminConfirm.js'
 import {
+  AuditLogsSection,
   OrganizersSection,
-  PlatformOverviewSection,
+  PlatformSettingsSection,
+  SuperAdminDashboardBlock,
   UsersDirectorySection,
 } from './SuperAdminSections.jsx'
 
@@ -278,7 +287,10 @@ function Icon({ name, className = '' }) {
     upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5" /><path d="M12 3v12" /></>,
     download: <><path d="M12 3v12m0 0-4-4m4 4 4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></>,
     badge: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="11" r="2.2" /><path d="M6 17c.6-1.8 2-2.8 3-2.8s2.4 1 3 2.8M14.5 10h3.5M14.5 14h2.5" /></>,
+    sparkles: <><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" /><path d="M19 16.5 19.8 18.7 22 19.5l-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z" /></>,
     replace: <><path d="M21 7v6h-6" /><path d="M3 17v-6h6" /><path d="M20.49 13A9 9 0 0 1 5.64 16.36L3 13m.51-2A9 9 0 0 1 18.36 7.64L21 11" /></>,
+    audit: <><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" /><rect x="9" y="3" width="6" height="4" rx="1" /><path d="M9 12h6M9 16h4" /></>,
+    settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></>,
   }
   return <svg className={`admin-icon ${className}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
@@ -340,6 +352,7 @@ function getEventSecondaryStateNote(event, meta) {
 }
 
 function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrations, onCreated }) {
+  const confirmAction = useAdminConfirm()
   const isEditing = Boolean(event?.id)
   const eventTimeZone = event?.timeZone || getBrowserTimeZone()
   const [formError, setFormError] = useState('')
@@ -367,6 +380,10 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
   )
   const [timeSlotsEnabled, setTimeSlotsEnabled] = useState(() => event?.timeSlotsEnabled === true)
   const [dynamicPricingEnabled, setDynamicPricingEnabled] = useState(() => event?.dynamicPricingEnabled === true)
+  const [highlightsEnabled, setHighlightsEnabled] = useState(() => event?.highlightsEnabled === true)
+  const [verifiedHighlightsPassword, setVerifiedHighlightsPassword] = useState('')
+  const [showHighlightsVerifyModal, setShowHighlightsVerifyModal] = useState(false)
+  const [highlightsToggleBusy, setHighlightsToggleBusy] = useState(false)
   const [assignedOrganizerId, setAssignedOrganizerId] = useState(() => (
     event?.organizerId != null ? String(event.organizerId) : ''
   ))
@@ -601,6 +618,12 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
       timeZone: eventTimeZone,
       timeSlotsEnabled,
       dynamicPricingEnabled,
+      ...(!isEditing && admin.isOrganizer && highlightsEnabled && verifiedHighlightsPassword
+        ? {
+          highlightsEnabled: true,
+          highlightsPassword: verifiedHighlightsPassword,
+        }
+        : {}),
       ...(admin.isSuperAdmin && !isEditing && assignedOrganizerId
         ? { organizerId: Number(assignedOrganizerId) }
         : {}),
@@ -694,7 +717,15 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
       else setPendingBannerFile(null)
       return
     }
-    if (!window.confirm(`Remove the ${slot === 'banner' ? 'detail banner' : 'card'} image for this event?`)) return
+    const slotLabel = slot === 'banner' ? 'detail banner' : 'card'
+    const ok = await confirmAction({
+      kicker: 'EVENT MEDIA',
+      title: `Remove ${slotLabel} image?`,
+      description: `This removes the custom ${slotLabel} image from “${event.name}”. The event will fall back to its default cover artwork.`,
+      confirmLabel: 'Remove image',
+      tone: 'warning',
+    })
+    if (!ok) return
     setMediaBusySlot(slot)
     setMediaBusyAction('remove')
     try {
@@ -727,8 +758,88 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
     }
   }
 
+  const isPersistedEventEnded = isEditing && getEventStateMeta(event).bookingState === 'ended'
+  const isHighlightsPermissionLocked = admin.isOrganizer && !admin.canEnableHighlights && !highlightsEnabled
+
+  async function handleToggleHighlightsSwitch(nextEnabled) {
+    setFormError('')
+    if (isPersistedEventEnded) return
+    if (nextEnabled && !admin.canEnableHighlights) return
+    if (nextEnabled) {
+      setShowHighlightsVerifyModal(true)
+      return
+    }
+    if (!isEditing) {
+      setHighlightsEnabled(false)
+      setVerifiedHighlightsPassword('')
+      return
+    }
+    const ok = await confirmAction({
+      kicker: 'SPONSORS & GUESTS',
+      title: 'Turn off Sponsors & Guests?',
+      description: `This hides the Sponsors & Guests showcase from “${event.name}” on the visitor portal.`,
+      note: 'Your saved sponsors and guest entries will remain safely stored if you turn this feature back on later.',
+      confirmLabel: 'Turn off showcase',
+      tone: 'warning',
+    })
+    if (!ok) {
+      return
+    }
+    setHighlightsToggleBusy(true)
+    try {
+      const result = await admin.toggleEventHighlightsFeature(event.publicId || event.id, {
+        enabled: false,
+      })
+      if (result.ok) {
+        setHighlightsEnabled(false)
+        await onReload()
+      } else {
+        setFormError(result.message || 'Unable to disable Sponsors & Guests.')
+      }
+    } finally {
+      setHighlightsToggleBusy(false)
+    }
+  }
+
+  async function handleVerifyHighlightsPassword(password) {
+    if (isEditing) {
+      setHighlightsToggleBusy(true)
+      try {
+        const result = await admin.toggleEventHighlightsFeature(event.publicId || event.id, {
+          enabled: true,
+          password,
+        })
+        if (result.ok) {
+          setHighlightsEnabled(true)
+          setShowHighlightsVerifyModal(false)
+          await onReload()
+        }
+        return result
+      } finally {
+        setHighlightsToggleBusy(false)
+      }
+    }
+
+    const verified = await admin.verifyHighlightsPassword(password)
+    if (verified.ok) {
+      setVerifiedHighlightsPassword(password)
+      setHighlightsEnabled(true)
+      setShowHighlightsVerifyModal(false)
+    }
+    return verified
+  }
+
   async function handleDeleteEvent() {
-    if (!event?.id || !window.confirm(`Move “${event.name}” and its passes to trash? You can restore them later.`)) return
+    if (!event?.id) return
+    const ok = await confirmAction({
+      kicker: 'MOVE TO TRASH',
+      title: `Move “${event.name}” to trash?`,
+      description: 'This event and its passes will be hidden from the visitor portal and moved to Trash.',
+      note: 'You can restore this event and its passes later from the Trash section.',
+      confirmLabel: 'Move to trash',
+      tone: 'danger',
+    })
+    if (!ok) return
     const removed = await admin.removeEvent(event.publicId || event.id)
     if (removed) onBack()
     else setFormError(admin.getLastError() || admin.error || 'Unable to delete event.')
@@ -941,6 +1052,84 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       </small>
                     </span>
                   </label>
+
+                  {admin.isOrganizer ? (
+                    <div className={`highlights-toggle-card${highlightsEnabled ? ' is-enabled' : ''}${isPersistedEventEnded ? ' is-ended' : ''}${isHighlightsPermissionLocked ? ' is-locked' : ''}`}>
+                      <div className="highlights-toggle-main">
+                        <div className="highlights-toggle-copy">
+                          <div className="highlights-toggle-title-row">
+                            <strong>Sponsors, Chief Guests &amp; Celebrities</strong>
+                            <span className={`highlights-lock-badge${isPersistedEventEnded || isHighlightsPermissionLocked ? ' is-ended' : ''}`}>
+                              {isPersistedEventEnded
+                                ? 'Event ended · Locked'
+                                : isHighlightsPermissionLocked
+                                  ? 'Restricted by Super Admin'
+                                  : 'Password verified'}
+                            </span>
+                          </div>
+                          <small>
+                            {isPersistedEventEnded
+                              ? highlightsEnabled
+                                ? 'This event has ended. Saved Sponsors & Guests remain visible in read-only archive mode and can no longer be edited.'
+                                : 'This event has already ended. Sponsors & Guests cannot be enabled on past events.'
+                              : isHighlightsPermissionLocked
+                                ? 'Restricted by Super Admin permissions for your organizer account. Contact the platform administrator to enable this feature.'
+                                : highlightsEnabled
+                                  ? isEditing
+                                    ? 'Enabled for this event. Use the Sponsors & Guests tab in your sidebar to add sponsors, chief guests, anchors, celebrities, and speakers.'
+                                    : 'Verified! After saving this event, open Sponsors & Guests in your sidebar to add entries.'
+                                  : 'Optional showcase for events with sponsors, chief guests, anchors, or celebrities. Turning this on unlocks the Sponsors & Guests tab in your sidebar.'}
+                          </small>
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={highlightsEnabled}
+                          aria-label="Toggle Sponsors, Chief Guests and Celebrities"
+                          className={`highlights-switch${highlightsEnabled ? ' is-on' : ''}`}
+                          disabled={admin.busy || highlightsToggleBusy || isPersistedEventEnded || isHighlightsPermissionLocked}
+                          title={isPersistedEventEnded
+                            ? 'Ended events cannot toggle Sponsors & Guests'
+                            : isHighlightsPermissionLocked
+                              ? 'Restricted by Super Admin permissions'
+                              : undefined}
+                          onClick={() => handleToggleHighlightsSwitch(!highlightsEnabled)}
+                        >
+                          <span className="highlights-switch-thumb" />
+                        </button>
+                      </div>
+
+                      {isEditing && highlightsEnabled && (
+                        <div className="highlights-toggle-footer">
+                          <span>
+                            {Number(event?.highlightsCount || 0) === 1
+                              ? '1 active entry shown on event details'
+                              : `${Number(event?.highlightsCount || 0)} active entries shown on event details`}
+                          </span>
+                          <button
+                            type="button"
+                            className="admin-secondary-button compact-button"
+                            onClick={() => admin.openHighlightsForEvent(event)}
+                          >
+                            {isPersistedEventEnded ? 'View Sponsors & Guests →' : 'Manage Sponsors & Guests →'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : isEditing && event?.highlightsEnabled ? (
+                    <div className="highlights-toggle-card is-enabled is-readonly">
+                      <div className="highlights-toggle-copy">
+                        <div className="highlights-toggle-title-row">
+                          <strong>Sponsors, Chief Guests &amp; Celebrities</strong>
+                          <span className="payment-status confirmed">Enabled by organizer</span>
+                        </div>
+                        <small>
+                          {Number(event?.highlightsCount || 0)} active {Number(event?.highlightsCount || 0) === 1 ? 'entry' : 'entries'} managed by the event organizer.
+                        </small>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             </section>
@@ -1319,7 +1508,15 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                             type="button"
                             className="icon-button small-icon-button danger-icon"
                             onClick={async () => {
-                              if (window.confirm(`Move pass “${pass.name}” to trash? You can restore it later.`)) {
+                              const ok = await confirmAction({
+                                kicker: 'MOVE PASS TO TRASH',
+                                title: `Move pass “${pass.name}” to trash?`,
+                                description: 'This pass will no longer be selectable for new registrations.',
+                                note: 'Existing bookings remain intact, and you can restore this pass later from Trash.',
+                                confirmLabel: 'Move to trash',
+                                tone: 'danger',
+                              })
+                              if (ok) {
                                 const removed = await admin.removePass(
                                   event.publicId || event.id,
                                   pass.publicId || pass.id,
@@ -1445,6 +1642,15 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
             setPassDialog(null)
             await onReload()
           }}
+        />
+      )}
+
+      {showHighlightsVerifyModal && (
+        <HighlightsPasswordModal
+          eventName={name.trim() || event?.name || 'this event'}
+          busy={highlightsToggleBusy}
+          onVerify={handleVerifyHighlightsPassword}
+          onClose={() => setShowHighlightsVerifyModal(false)}
         />
       )}
     </section>
@@ -1698,6 +1904,7 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
 }
 
 function TimeSlotManagement({ event, admin, onChange }) {
+  const confirmAction = useAdminConfirm()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [slotDate, setSlotDate] = useState('')
@@ -1806,7 +2013,17 @@ function TimeSlotManagement({ event, admin, onChange }) {
   }
 
   async function removeSlot(slot) {
-    if (!window.confirm(`Remove the time slot on ${slot.slotDate} from ${String(slot.startTime).slice(0, 5)} to ${String(slot.endTime).slice(0, 5)}?`)) return
+    const startLabel = String(slot.startTime).slice(0, 5)
+    const endLabel = String(slot.endTime).slice(0, 5)
+    const ok = await confirmAction({
+      kicker: 'REMOVE TIME SLOT',
+      title: `Remove time slot ${startLabel}–${endLabel}?`,
+      description: `This permanently removes the schedule slot on ${slot.slotDate} (${startLabel}–${endLabel}) from this event.`,
+      note: 'Only unused time slots without active bookings can be removed.',
+      confirmLabel: 'Remove slot',
+      tone: 'danger',
+    })
+    if (!ok) return
     setError('')
     setBusy(true)
     try {
@@ -1921,10 +2138,12 @@ function AdminPanel({ visitor }) {
   const admin = useAdminController(visitor.token, visitor.role, visitor.permissions)
   const [eventSearch, setEventSearch] = useState('')
   const [eventStatusFilter, setEventStatusFilter] = useState('all')
+  const [eventOrganizerFilter, setEventOrganizerFilter] = useState('all')
   const browserTimeZone = getBrowserTimeZone()
   const todayDateKey = getDateTimeParts(new Date(), browserTimeZone).date
   const [registrationSearch, setRegistrationSearch] = useState('')
   const [registrationEventFilter, setRegistrationEventFilter] = useState('all')
+  const [registrationOrganizerFilter, setRegistrationOrganizerFilter] = useState('all')
   const [registrationStatusFilter, setRegistrationStatusFilter] = useState('all')
   const [registrationDateMode, setRegistrationDateMode] = useState('all')
   const [registrationSpecificDate, setRegistrationSpecificDate] = useState(todayDateKey)
@@ -1959,25 +2178,62 @@ function AdminPanel({ visitor }) {
     () => sortItems(sortedEvents.slice(0, 5), overviewEventSort, eventSortAccessors),
     [sortedEvents, overviewEventSort, eventSortAccessors],
   )
+  const organizerFilterOptions = useMemo(() => {
+    if (!admin.isSuperAdmin) return []
+    const map = new Map()
+    for (const org of admin.organizers || []) {
+      if (org?.id != null) {
+        map.set(String(org.id), org.name || org.email || `Organizer #${org.id}`)
+      }
+    }
+    for (const evt of admin.events || []) {
+      if (evt?.organizerId != null && !map.has(String(evt.organizerId))) {
+        map.set(
+          String(evt.organizerId),
+          evt.organizer?.name || evt.organizer?.email || `Account #${evt.organizerId}`,
+        )
+      }
+    }
+    for (const reg of admin.registrations || []) {
+      if (reg?.organizerId != null && !map.has(String(reg.organizerId))) {
+        map.set(
+          String(reg.organizerId),
+          reg.organizerName || `Account #${reg.organizerId}`,
+        )
+      }
+    }
+    return [...map.entries()]
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }, [admin.isSuperAdmin, admin.organizers, admin.events, admin.registrations])
+
   const filteredEvents = useMemo(() => {
     const query = eventSearch.trim().toLowerCase()
     const matched = sortedEvents.filter((event) => {
+      if (admin.isSuperAdmin && eventOrganizerFilter !== 'all') {
+        if (String(event.organizerId ?? '') !== String(eventOrganizerFilter)) return false
+      }
       if (eventStatusFilter !== 'all') {
         const meta = getEventStateMeta(event)
         if (meta.bookingState !== eventStatusFilter) return false
       }
       if (query) {
-        const haystack = `${event.publicId || ''} ${event.name} ${event.location || ''} ${event.description || ''}`.toLowerCase()
+        const haystack = `${event.publicId || ''} ${event.name} ${event.location || ''} ${event.description || ''} ${event.organizer?.name || ''} ${event.organizer?.email || ''}`.toLowerCase()
         if (!haystack.includes(query)) return false
       }
       return true
     })
     return sortItems(matched, eventSort, eventSortAccessors)
-  }, [sortedEvents, eventSearch, eventStatusFilter, eventSort, eventSortAccessors])
-  const hasEventFilters = Boolean(eventSearch.trim() || eventStatusFilter !== 'all')
+  }, [sortedEvents, admin.isSuperAdmin, eventOrganizerFilter, eventSearch, eventStatusFilter, eventSort, eventSortAccessors])
+  const hasEventFilters = Boolean(
+    eventSearch.trim()
+    || eventStatusFilter !== 'all'
+    || (admin.isSuperAdmin && eventOrganizerFilter !== 'all'),
+  )
   function clearEventFilters() {
     setEventSearch('')
     setEventStatusFilter('all')
+    setEventOrganizerFilter('all')
     setEventPage(1)
   }
   const sortedRegistrations = useMemo(() => [...admin.registrations].sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0)), [admin.registrations])
@@ -1999,6 +2255,14 @@ function AdminPanel({ visitor }) {
   const filteredRegistrations = useMemo(() => {
     const query = registrationSearch.trim().toLowerCase()
     const matched = sortedRegistrations.filter((registration) => {
+      if (
+        admin.isSuperAdmin
+        && !admin.eventId
+        && registrationOrganizerFilter !== 'all'
+        && String(registration.organizerId ?? '') !== String(registrationOrganizerFilter)
+      ) {
+        return false
+      }
       if (!admin.eventId && registrationEventFilter !== 'all' && registrationEventName(registration) !== registrationEventFilter) {
         return false
       }
@@ -2014,7 +2278,7 @@ function AdminPanel({ visitor }) {
         if (visitDateKey !== targetDate) return false
       }
       if (query) {
-        const haystack = `${registration.publicId || ''} ${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registrationEventName(registration)} ${registration.event?.publicId || ''} ${registrationPassName(registration)} ${registration.pass?.publicId || ''} ${registration.id || ''}`.toLowerCase()
+        const haystack = `${registration.publicId || ''} ${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registrationEventName(registration)} ${registration.organizerName || ''} ${registration.event?.publicId || ''} ${registrationPassName(registration)} ${registration.pass?.publicId || ''} ${registration.id || ''}`.toLowerCase()
         if (!haystack.includes(query)) return false
       }
       return true
@@ -2022,8 +2286,10 @@ function AdminPanel({ visitor }) {
     return sortItems(matched, registrationSort, registrationSortAccessors)
   }, [
     sortedRegistrations,
+    admin.isSuperAdmin,
     admin.eventId,
     registrationSearch,
+    registrationOrganizerFilter,
     registrationEventFilter,
     registrationStatusFilter,
     registrationDateMode,
@@ -2034,12 +2300,14 @@ function AdminPanel({ visitor }) {
   ])
   const hasRegistrationFilters = Boolean(
     registrationSearch.trim()
+    || (admin.isSuperAdmin && !admin.eventId && registrationOrganizerFilter !== 'all')
     || (!admin.eventId && registrationEventFilter !== 'all')
     || registrationStatusFilter !== 'all'
     || registrationDateMode !== 'all',
   )
   function clearRegistrationFilters() {
     setRegistrationSearch('')
+    setRegistrationOrganizerFilter('all')
     setRegistrationEventFilter('all')
     setRegistrationStatusFilter('all')
     setRegistrationDateMode('all')
@@ -2113,11 +2381,21 @@ function AdminPanel({ visitor }) {
     await admin.quickUpdateEventBooking(event.publicId || event.id, action.patch, action.message)
   }
 
+  async function handlePublishDraft(draft) {
+    if (!draft?.id) return
+    await admin.quickUpdateEventBooking(
+      draft.publicId || draft.id,
+      { isPublished: true },
+      `“${draft.name}” approved and published to the visitor portal.`,
+    )
+  }
+
   function backToRegistrations() {
     admin.backToRegistrations()
   }
 
   return (
+    <AdminConfirmProvider>
     <div className="admin-shell">
       {mobileNavOpen && (
         <div
@@ -2144,6 +2422,7 @@ function AdminPanel({ visitor }) {
             {[
               ['overview', 'Overview', 'overview', !admin.isGateStaff],
               ['events', 'Events', 'events', !admin.isGateStaff],
+              ['highlights', 'Sponsors & Guests', 'sparkles', admin.canManageHighlights],
               ['registrations', 'Registrations', 'registrations', !admin.isGateStaff],
               ['trash', 'Trash', 'trash', !admin.isGateStaff],
               ['scanner', 'Scan QR', 'qr', admin.canScanQr],
@@ -2164,6 +2443,9 @@ function AdminPanel({ visitor }) {
                 {section === 'events' && (
                   <b>{admin.events.length}</b>
                 )}
+                {section === 'highlights' && (
+                  <b>{admin.highlightsEnabledEvents.length}</b>
+                )}
                 {section === 'scan-history' && admin.totalScanCount?.totalScanCount != null && (
                   <b>{admin.totalScanCount.totalScanCount}</b>
                 )}
@@ -2178,25 +2460,34 @@ function AdminPanel({ visitor }) {
               <div className="sidebar-section-label sidebar-section-divider">SUPER ADMIN</div>
               <nav className="admin-nav" aria-label="Super Admin navigation">
                 {[
-                  ['platform', 'Platform & DB', 'database'],
                   ['organizers', 'Organizers', 'shield'],
                   ['users', 'Users', 'users'],
-                ].map(([section, label, icon]) => (
-                  <button
-                    key={section}
-                    className={admin.section === section ? 'admin-nav-active' : ''}
-                    onClick={() => changeSection(section)}
-                  >
-                    <Icon name={icon} />
-                    <span>{label}</span>
-                    {section === 'organizers' && admin.organizers.length > 0 && (
-                      <b>{admin.organizers.length}</b>
-                    )}
-                    {section === 'users' && admin.users.length > 0 && (
-                      <b>{admin.users.length}</b>
-                    )}
-                  </button>
-                ))}
+                  ['audit-logs', 'Audit Log', 'audit'],
+                  ['settings', 'Settings', 'settings'],
+                ].map(([section, label, icon]) => {
+                  const organizersBadge = admin.organizers.length || admin.platformOverview?.accounts?.organizers || 0
+                  const usersBadge = admin.users.length || admin.platformOverview?.accounts?.total || 0
+                  const auditBadge = admin.platformOverview?.auditLogCount ?? admin.auditLogsMeta?.total ?? 0
+                  return (
+                    <button
+                      key={section}
+                      className={admin.section === section ? 'admin-nav-active' : ''}
+                      onClick={() => changeSection(section)}
+                    >
+                      <Icon name={icon} />
+                      <span>{label}</span>
+                      {section === 'organizers' && organizersBadge > 0 && (
+                        <b>{organizersBadge}</b>
+                      )}
+                      {section === 'users' && usersBadge > 0 && (
+                        <b>{usersBadge}</b>
+                      )}
+                      {section === 'audit-logs' && auditBadge > 0 && (
+                        <b>{auditBadge}</b>
+                      )}
+                    </button>
+                  )
+                })}
               </nav>
             </>
           )}
@@ -2212,17 +2503,27 @@ function AdminPanel({ visitor }) {
           >
             ☰
           </button>
-        )}        <div><span className="admin-breadcrumb">{['platform', 'organizers', 'users'].includes(admin.section) ? 'Super Admin' : admin.isGateStaff ? 'Gate Check-In' : 'Workspace'}</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration ${formatEntityRef(null, admin.registrationId)}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage ${formatEntityRef(null, admin.managedEventId, 'event #')}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : admin.section === 'gate-staff' ? 'Gate Staff' : admin.section === 'platform' ? 'Platform & Database' : admin.section === 'organizers' ? 'Organizers' : admin.section === 'users' ? 'Users' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
+        )}        <div><span className="admin-breadcrumb">{['organizers', 'users', 'audit-logs', 'settings'].includes(admin.section) ? 'Super Admin' : admin.isGateStaff ? 'Gate Check-In' : 'Workspace'}</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration ${formatEntityRef(null, admin.registrationId)}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage ${formatEntityRef(null, admin.managedEventId, 'event #')}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'highlights' ? 'Sponsors & Guests' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : admin.section === 'gate-staff' ? 'Gate Staff' : admin.section === 'organizers' ? 'Organizers' : admin.section === 'users' ? 'Users' : admin.section === 'audit-logs' ? 'Audit Log' : admin.section === 'settings' ? 'Platform Settings' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
         <div className="admin-content">
           {admin.error && <div className="admin-alert" role="alert"><span>{admin.error}</span><button onClick={() => admin.refresh()}>Retry</button></div>}
           {admin.section === 'overview' && <>
-            <div className="admin-page-title"><div><span className="admin-kicker">{admin.isSuperAdmin ? 'PLATFORM OPERATIONS' : 'ORGANIZER OPERATIONS'}</span><h1>Overview</h1><p>{admin.isSuperAdmin ? 'A global view of all platform events and attendance.' : 'A clear view of your events and attendance.'}</p></div>{admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}</div>
-            <div className="admin-metrics">
-              <Metric label="Total revenue" value={formatMoney(summary.totalRevenue)} note="Across all registrations" icon="overview" accent="green" />
-              <Metric label="Registrations" value={summary.totalRegistrations ?? '—'} note={`${summary.totalSoldSlots ?? 0} tickets reserved`} icon="registrations" accent="coral" />
-              <Metric label="Booking open" value={summary.activeEvents ?? '—'} note={`${summary.upcomingEvents ?? 0} upcoming · ${(summary.closedEvents ?? 0) + (summary.draftEvents ?? 0)} closed/draft`} icon="events" accent="gold" />
-              <Metric label="Pass types" value={summary.totalPasses ?? '—'} note="Across all events" icon="overview" accent="blue" />
-            </div>
+            <div className="admin-page-title"><div><span className="admin-kicker">{admin.isSuperAdmin ? 'SUPER ADMIN · PLATFORM CONTROL' : 'ORGANIZER OPERATIONS'}</span><h1>Overview</h1><p>{admin.isSuperAdmin ? 'Unified view of platform accounts, approvals, database health, events, and revenue.' : 'A clear view of your events and attendance.'}</p></div>{admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}</div>
+            {admin.isSuperAdmin ? (
+              <SuperAdminDashboardBlock
+                admin={admin}
+                summary={summary}
+                onNavigate={changeSection}
+                onManageEvent={editEvent}
+                onPublishDraft={handlePublishDraft}
+              />
+            ) : (
+              <div className="admin-metrics">
+                <Metric label="Total revenue" value={formatMoney(summary.totalRevenue)} note="Across all registrations" icon="overview" accent="green" />
+                <Metric label="Registrations" value={summary.totalRegistrations ?? '—'} note={`${summary.totalSoldSlots ?? 0} tickets reserved`} icon="registrations" accent="coral" />
+                <Metric label="Booking open" value={summary.activeEvents ?? '—'} note={`${summary.upcomingEvents ?? 0} upcoming · ${(summary.closedEvents ?? 0) + (summary.draftEvents ?? 0)} closed/draft`} icon="events" accent="gold" />
+                <Metric label="Pass types" value={summary.totalPasses ?? '—'} note="Across all events" icon="overview" accent="blue" />
+              </div>
+            )}
             <section className="admin-panel-section">
               <div className="admin-section-heading"><div><span className="admin-kicker">YOUR CALENDAR</span><h2>Recent events</h2></div><button className="admin-link-button" onClick={() => changeSection('events')}>View all <Icon name="arrow" /></button></div>
               <EventTable
@@ -2264,10 +2565,41 @@ function AdminPanel({ visitor }) {
               onCreated={(newEventId) => admin.openManageEvent(newEventId)}
             />
           ) : admin.section === 'events' && <>
-            <div className="admin-page-title"><div><span className="admin-kicker">EVENT CATALOG</span><h1>Events</h1><p>Create events, control booking windows, and manage passes.</p></div>{admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}</div>
+            <div className="admin-page-title">
+              <div><span className="admin-kicker">EVENT CATALOG</span><h1>Events</h1><p>Create events, control booking windows, and manage passes.</p></div>
+              <div className="scan-history-header-actions">
+                {admin.isSuperAdmin && (
+                  <button
+                    type="button"
+                    className="admin-secondary-button"
+                    onClick={() => downloadEventsCsv(filteredEvents, { includeOrganizer: true })}
+                    disabled={filteredEvents.length === 0}
+                  >
+                    <Icon name="download" /> Export CSV
+                  </button>
+                )}
+                {admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}
+              </div>
+            </div>
             <div className="admin-toolbar scan-filters-bar">
-              <label className="admin-search"><span>⌕</span><input value={eventSearch} onChange={(event) => { setEventSearch(event.target.value); setEventPage(1) }} placeholder="Search events or locations" /></label>
+              <label className="admin-search"><span>⌕</span><input value={eventSearch} onChange={(event) => { setEventSearch(event.target.value); setEventPage(1) }} placeholder={admin.isSuperAdmin ? 'Search events, locations, or organizers' : 'Search events or locations'} /></label>
               <div className="scan-filter-controls">
+                {admin.isSuperAdmin && organizerFilterOptions.length > 0 && (
+                  <select
+                    className="admin-filter-select"
+                    aria-label="Filter events by organizer"
+                    value={eventOrganizerFilter}
+                    onChange={(event) => {
+                      setEventOrganizerFilter(event.target.value)
+                      setEventPage(1)
+                    }}
+                  >
+                    <option value="all">All organizers</option>
+                    {organizerFilterOptions.map((org) => (
+                      <option key={org.value} value={org.value}>{org.label}</option>
+                    ))}
+                  </select>
+                )}
                 <select
                   className="admin-filter-select"
                   aria-label="Filter events by booking state"
@@ -2343,15 +2675,27 @@ function AdminPanel({ visitor }) {
                       : 'Review reservations and ticket allocations.'}
                   </p>
                 </div>
-                {admin.eventId && (
-                  <button
-                    type="button"
-                    className="admin-secondary-button"
-                    onClick={() => admin.selectSection('registrations')}
-                  >
-                    View all registrations
-                  </button>
-                )}
+                <div className="scan-history-header-actions">
+                  {admin.isSuperAdmin && (
+                    <button
+                      type="button"
+                      className="admin-secondary-button"
+                      onClick={() => downloadRegistrationsCsv(filteredRegistrations, { includeOrganizer: true })}
+                      disabled={filteredRegistrations.length === 0}
+                    >
+                      <Icon name="download" /> Export CSV
+                    </button>
+                  )}
+                  {admin.eventId && (
+                    <button
+                      type="button"
+                      className="admin-secondary-button"
+                      onClick={() => admin.selectSection('registrations')}
+                    >
+                      View all registrations
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="admin-toolbar scan-filters-bar">
@@ -2364,11 +2708,27 @@ function AdminPanel({ visitor }) {
                       setRegistrationSearch(event.target.value)
                       setRegistrationPage(1)
                     }}
-                    placeholder="Search attendee, phone, email, event, or pass"
+                    placeholder={admin.isSuperAdmin ? 'Search attendee, email, event, organizer, or pass' : 'Search attendee, phone, email, event, or pass'}
                   />
                 </label>
 
                 <div className="scan-filter-controls">
+                  {admin.isSuperAdmin && !admin.eventId && organizerFilterOptions.length > 0 && (
+                    <select
+                      className="admin-filter-select"
+                      aria-label="Filter registrations by organizer"
+                      value={registrationOrganizerFilter}
+                      onChange={(event) => {
+                        setRegistrationOrganizerFilter(event.target.value)
+                        setRegistrationPage(1)
+                      }}
+                    >
+                      <option value="all">All organizers</option>
+                      {organizerFilterOptions.map((org) => (
+                        <option key={org.value} value={org.value}>{org.label}</option>
+                      ))}
+                    </select>
+                  )}
                   {!admin.eventId && (
                     <select
                       className="admin-filter-select"
@@ -2461,6 +2821,10 @@ function AdminPanel({ visitor }) {
             </>
           ) : null}
 
+          {admin.section === 'highlights' && admin.canManageHighlights && (
+            <EventHighlightsSection admin={admin} />
+          )}
+
           {admin.section === 'scanner' && admin.canScanQr && (
             <AdminQrScanner admin={admin} />
           )}
@@ -2470,24 +2834,37 @@ function AdminPanel({ visitor }) {
           )}
 
           {admin.section === 'gate-staff' && admin.canManageGateStaff && (
-            <GateStaffSection admin={admin} />
-          )}
-
-          {admin.section === 'platform' && admin.isSuperAdmin && (
-            <PlatformOverviewSection admin={admin} onNavigate={changeSection} />
+            <GateStaffSection
+              admin={admin}
+              onOwnershipTransferred={(data) => {
+                const targetName = data?.newOrganizerName || 'the new organizer'
+                visitor.signOut(
+                  `Organizership transferred to ${targetName}. Please sign in again to continue with your updated role.`,
+                )
+              }}
+            />
           )}
 
           {admin.section === 'organizers' && admin.isSuperAdmin && (
-            <OrganizersSection admin={admin} currentUserId={visitor.userId} />
+            <OrganizersSection admin={admin} />
           )}
 
           {admin.section === 'users' && admin.isSuperAdmin && (
             <UsersDirectorySection admin={admin} currentUserId={visitor.userId} />
           )}
+
+          {admin.section === 'audit-logs' && admin.isSuperAdmin && (
+            <AuditLogsSection admin={admin} />
+          )}
+
+          {admin.section === 'settings' && admin.isSuperAdmin && (
+            <PlatformSettingsSection admin={admin} />
+          )}
         </div>
       </main>
       {admin.notice && <div className="admin-toast" role="status"><span>{admin.notice.message}</span><button onClick={admin.dismissNotice} aria-label="Dismiss notification"><Icon name="close" /></button></div>}
     </div>
+    </AdminConfirmProvider>
   )
 }
 
@@ -2505,6 +2882,7 @@ function EventTable({
   busy,
   filteredEmpty = false,
 }) {
+  const confirmAction = useAdminConfirm()
   const selection = useTableSelection(allEvents, events)
   const allowSelection = Boolean(onBulkDelete)
 
@@ -2512,7 +2890,15 @@ function EventTable({
     if (!onBulkDelete || selection.selectedCount === 0) return
     const count = selection.selectedCount
     const label = count === 1 ? 'event and its passes' : 'events and their passes'
-    if (!window.confirm(`Move ${count} selected ${label} to trash? You can restore them later.`)) return
+    const ok = await confirmAction({
+      kicker: 'BULK MOVE TO TRASH',
+      title: `Move ${count} selected ${count === 1 ? 'event' : 'events'} to trash?`,
+      description: `The selected ${label} will be hidden from the visitor portal and moved to Trash.`,
+      note: 'You can restore deleted events and their passes anytime from the Trash tab.',
+      confirmLabel: `Move ${count} to trash`,
+      tone: 'danger',
+    })
+    if (!ok) return
     const { deletedIds } = await onBulkDelete(selection.selectedIds)
     if (deletedIds.length > 0) selection.removeIds(deletedIds)
   }
@@ -2624,13 +3010,23 @@ function EventTable({
 }
 
 function RegistrationTable({ registrations, allRegistrations = registrations, onView, onDelete, onBulkDelete, sortState = EMPTY_SORT, onSort, busy, filteredEmpty = false }) {
+  const confirmAction = useAdminConfirm()
   const selection = useTableSelection(allRegistrations, registrations)
   const allowSelection = Boolean(onBulkDelete)
 
   async function handleDelete(registration) {
     if (!onDelete) return
     const attendee = registration.attendeeName || 'this visitor'
-    if (!window.confirm(`Move ${attendee}'s registration to trash? You can restore it later.`)) return
+    const regRef = formatEntityRef(registration.publicId, registration.id)
+    const ok = await confirmAction({
+      kicker: 'MOVE TO TRASH',
+      title: `Move ${attendee}’s registration to trash?`,
+      description: `Registration ${regRef} for “${registrationEventName(registration)}” will be moved to Trash.`,
+      note: 'You can restore this registration later from the Trash section.',
+      confirmLabel: 'Move to trash',
+      tone: 'danger',
+    })
+    if (!ok) return
     const deleted = await onDelete(registration.id)
     if (deleted) selection.removeIds([registration.id])
   }
@@ -2639,7 +3035,15 @@ function RegistrationTable({ registrations, allRegistrations = registrations, on
     if (!onBulkDelete || selection.selectedCount === 0) return
     const count = selection.selectedCount
     const label = count === 1 ? 'registration' : 'registrations'
-    if (!window.confirm(`Move ${count} selected ${label} to trash? You can restore them later.`)) return
+    const ok = await confirmAction({
+      kicker: 'BULK MOVE TO TRASH',
+      title: `Move ${count} selected ${label} to trash?`,
+      description: `The selected ${label} will be removed from the active directory and moved to Trash.`,
+      note: 'You can restore deleted registrations later from the Trash section.',
+      confirmLabel: `Delete ${count} selected`,
+      tone: 'danger',
+    })
+    if (!ok) return
     const { deletedIds } = await onBulkDelete(selection.selectedIds)
     if (deletedIds.length > 0) selection.removeIds(deletedIds)
   }
@@ -2732,6 +3136,7 @@ function RegistrationTable({ registrations, allRegistrations = registrations, on
 }
 
 function RegistrationDetail({ registrationId, admin, onBack }) {
+  const confirmAction = useAdminConfirm()
   const [registration, setRegistration] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -2741,7 +3146,15 @@ function RegistrationDetail({ registrationId, admin, onBack }) {
   async function handleDelete() {
     const deleteId = registration?.publicId || registration?.id || registrationId
     if (!deleteId) return
-    if (!window.confirm('Move this registration to trash? You can restore it later.')) return
+    const ok = await confirmAction({
+      kicker: 'MOVE TO TRASH',
+      title: `Move registration ${displayRef} to trash?`,
+      description: `This moves ${registration?.attendeeName || 'this visitor'}’s booking for “${registrationEventName(registration || {})}” into Trash.`,
+      note: 'You can restore this registration later from the Trash section.',
+      confirmLabel: 'Move to trash',
+      tone: 'danger',
+    })
+    if (!ok) return
     const deleted = await admin.removeRegistration(deleteId)
     if (deleted) onBack()
   }
@@ -2832,10 +3245,12 @@ function matchesDateFilter(value, dateFilterMode, specificDate, todayKey, timeZo
 }
 
 function TrashSection({ admin }) {
+  const confirmAction = useAdminConfirm()
   const browserTimeZone = getBrowserTimeZone()
   const todayKey = getDateTimeParts(new Date(), browserTimeZone).date
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('all')
+  const [organizerFilter, setOrganizerFilter] = useState('all')
   const [dateFilterMode, setDateFilterMode] = useState('all')
   const [specificDate, setSpecificDate] = useState(todayKey)
   const [eventPage, setEventPage] = useState(1)
@@ -2850,12 +3265,29 @@ function TrashSection({ admin }) {
 
   const query = search.trim().toLowerCase()
 
+  const trashOrganizerOptions = useMemo(() => {
+    if (!admin.isSuperAdmin) return []
+    const map = new Map()
+    for (const org of admin.organizers || []) {
+      if (org?.id != null) map.set(String(org.id), org.name || org.email || `Organizer #${org.id}`)
+    }
+    for (const item of [...admin.deletedEvents, ...admin.deletedPasses, ...admin.deletedRegistrations]) {
+      if (item?.organizerId != null && !map.has(String(item.organizerId))) {
+        map.set(String(item.organizerId), item.organizerName || `Account #${item.organizerId}`)
+      }
+    }
+    return [...map.entries()]
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }, [admin.isSuperAdmin, admin.organizers, admin.deletedEvents, admin.deletedPasses, admin.deletedRegistrations])
+
   const filteredDeletedEvents = useMemo(
     () => sortItems(
       admin.deletedEvents.filter((event) => {
+        if (admin.isSuperAdmin && organizerFilter !== 'all' && String(event.organizerId ?? '') !== String(organizerFilter)) return false
         if (!matchesDateFilter(event.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
         if (query) {
-          const haystack = `${event.publicId || ''} ${event.name || ''} ${event.description || ''} ${event.location || ''}`.toLowerCase()
+          const haystack = `${event.publicId || ''} ${event.name || ''} ${event.description || ''} ${event.location || ''} ${event.organizerName || ''}`.toLowerCase()
           if (!haystack.includes(query)) return false
         }
         return true
@@ -2863,19 +3295,21 @@ function TrashSection({ admin }) {
       eventSort,
       {
         event: (event) => event.name || '',
+        organizer: (event) => event.organizerName || '',
         location: (event) => event.location || '',
         deleted: (event) => toTimestamp(event.deletedAt),
       },
     ),
-    [admin.deletedEvents, query, dateFilterMode, specificDate, todayKey, browserTimeZone, eventSort],
+    [admin.deletedEvents, admin.isSuperAdmin, organizerFilter, query, dateFilterMode, specificDate, todayKey, browserTimeZone, eventSort],
   )
 
   const filteredDeletedPasses = useMemo(
     () => sortItems(
       admin.deletedPasses.filter((pass) => {
+        if (admin.isSuperAdmin && organizerFilter !== 'all' && String(pass.organizerId ?? '') !== String(organizerFilter)) return false
         if (!matchesDateFilter(pass.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
         if (query) {
-          const haystack = `${pass.publicId || ''} ${pass.name || ''} ${pass.eventName || ''} ${pass.description || ''}`.toLowerCase()
+          const haystack = `${pass.publicId || ''} ${pass.name || ''} ${pass.eventName || ''} ${pass.description || ''} ${pass.organizerName || ''}`.toLowerCase()
           if (!haystack.includes(query)) return false
         }
         return true
@@ -2884,18 +3318,20 @@ function TrashSection({ admin }) {
       {
         pass: (pass) => pass.name || '',
         event: (pass) => pass.eventName || '',
+        organizer: (pass) => pass.organizerName || '',
         deleted: (pass) => toTimestamp(pass.deletedAt),
       },
     ),
-    [admin.deletedPasses, query, dateFilterMode, specificDate, todayKey, browserTimeZone, passSort],
+    [admin.deletedPasses, admin.isSuperAdmin, organizerFilter, query, dateFilterMode, specificDate, todayKey, browserTimeZone, passSort],
   )
 
   const filteredDeletedRegistrations = useMemo(
     () => sortItems(
       admin.deletedRegistrations.filter((registration) => {
+        if (admin.isSuperAdmin && organizerFilter !== 'all' && String(registration.organizerId ?? '') !== String(organizerFilter)) return false
         if (!matchesDateFilter(registration.deletedAt, dateFilterMode, specificDate, todayKey, browserTimeZone)) return false
         if (query) {
-          const haystack = `${registration.publicId || ''} ${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registration.eventName || registration.eventNameSnapshot || ''} ${registration.passName || registration.passNameSnapshot || ''} ${registration.id || ''}`.toLowerCase()
+          const haystack = `${registration.publicId || ''} ${registration.attendeeName || ''} ${registration.email || ''} ${registration.phone || ''} ${registration.eventName || registration.eventNameSnapshot || ''} ${registration.passName || registration.passNameSnapshot || ''} ${registration.organizerName || ''} ${registration.id || ''}`.toLowerCase()
           if (!haystack.includes(query)) return false
         }
         return true
@@ -2904,10 +3340,11 @@ function TrashSection({ admin }) {
       {
         attendee: (registration) => registration.attendeeName || '',
         eventPass: (registration) => `${registration.eventName || registration.eventNameSnapshot || ''} ${registration.passName || registration.passNameSnapshot || ''}`,
+        organizer: (registration) => registration.organizerName || '',
         deleted: (registration) => toTimestamp(registration.deletedAt),
       },
     ),
-    [admin.deletedRegistrations, query, dateFilterMode, specificDate, todayKey, browserTimeZone, registrationSort],
+    [admin.deletedRegistrations, admin.isSuperAdmin, organizerFilter, query, dateFilterMode, specificDate, todayKey, browserTimeZone, registrationSort],
   )
 
   const filteredDeletedScans = useMemo(
@@ -2946,11 +3383,16 @@ function TrashSection({ admin }) {
     [filteredDeletedPasses, passSelection.selectedSet],
   )
 
-  const hasTrashFilters = Boolean(search.trim() || typeFilter !== 'all' || dateFilterMode !== 'all')
+  const hasTrashFilters = Boolean(
+    search.trim()
+    || typeFilter !== 'all'
+    || (admin.isSuperAdmin && organizerFilter !== 'all')
+    || dateFilterMode !== 'all',
+  )
   const showEvents = typeFilter === 'all' || typeFilter === 'events'
   const showPasses = typeFilter === 'all' || typeFilter === 'passes'
   const showRegistrations = typeFilter === 'all' || typeFilter === 'registrations'
-  const showScans = (admin.canDeleteScanHistory || admin.isSuperAdmin)
+  const showScans = admin.canDeleteScanHistory
     && (typeFilter === 'all' || typeFilter === 'scan-history')
 
   const totalMatchingTrash = (showEvents ? filteredDeletedEvents.length : 0)
@@ -2968,13 +3410,21 @@ function TrashSection({ admin }) {
   function clearTrashFilters() {
     setSearch('')
     setTypeFilter('all')
+    setOrganizerFilter('all')
     setDateFilterMode('all')
     setSpecificDate(todayKey)
     resetTrashPages()
   }
 
   async function restoreEvent(event) {
-    if (window.confirm(`Restore “${event.name}”? Passes deleted with this event will also be restored.`)) {
+    const ok = await confirmAction({
+      kicker: 'RESTORE EVENT',
+      title: `Restore “${event.name}”?`,
+      description: 'This event and any passes deleted along with it will be restored to your active catalog.',
+      confirmLabel: 'Restore event',
+      tone: 'primary',
+    })
+    if (ok) {
       const restored = await admin.restoreEvent(event.id)
       if (restored) eventSelection.removeIds([event.id])
     }
@@ -2984,7 +3434,14 @@ function TrashSection({ admin }) {
     const count = eventSelection.selectedCount
     if (count === 0) return
     const label = count === 1 ? 'event' : 'events'
-    if (!window.confirm(`Restore ${count} selected ${label}? Passes deleted with ${count === 1 ? 'this event' : 'these events'} will also be restored.`)) return
+    const ok = await confirmAction({
+      kicker: 'BULK RESTORE',
+      title: `Restore ${count} selected ${label}?`,
+      description: `Passes deleted with ${count === 1 ? 'this event' : 'these events'} will also be restored automatically.`,
+      confirmLabel: `Restore ${count} ${label}`,
+      tone: 'primary',
+    })
+    if (!ok) return
     setBusyAction('restore')
     try {
       const { succeededIds } = await admin.restoreEvents(eventSelection.selectedIds)
@@ -2995,7 +3452,15 @@ function TrashSection({ admin }) {
   }
 
   async function permanentlyDeleteEvent(event) {
-    if (window.confirm(`Permanently delete “${event.name}” and its passes? This cannot be undone.`)) {
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete “${event.name}”?`,
+      description: 'This event and all of its passes will be permanently erased from the database.',
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: 'Delete forever',
+      tone: 'danger',
+    })
+    if (ok) {
       const deleted = await admin.permanentlyDeleteEvent(event.id)
       if (deleted) eventSelection.removeIds([event.id])
     }
@@ -3005,7 +3470,15 @@ function TrashSection({ admin }) {
     const count = eventSelection.selectedCount
     if (count === 0) return
     const label = count === 1 ? 'event and its passes' : 'events and their passes'
-    if (!window.confirm(`Permanently delete ${count} selected ${label}? This cannot be undone.`)) return
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete ${count} selected ${count === 1 ? 'event' : 'events'}?`,
+      description: `The selected ${label} will be permanently erased from the database.`,
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: `Delete ${count} forever`,
+      tone: 'danger',
+    })
+    if (!ok) return
     setBusyAction('delete')
     try {
       const { deletedIds } = await admin.permanentlyDeleteEvents(eventSelection.selectedIds)
@@ -3017,7 +3490,14 @@ function TrashSection({ admin }) {
 
   async function restorePass(pass) {
     if (pass.deletedWithEvent) return
-    if (window.confirm(`Restore pass “${pass.name}”?`)) {
+    const ok = await confirmAction({
+      kicker: 'RESTORE PASS',
+      title: `Restore pass “${pass.name}”?`,
+      description: `This pass will be restored to “${pass.eventName || 'its event'}”.`,
+      confirmLabel: 'Restore pass',
+      tone: 'primary',
+    })
+    if (ok) {
       const restored = await admin.restorePass(pass.eventId, pass.id)
       if (restored) passSelection.removeIds([pass.id])
     }
@@ -3028,10 +3508,17 @@ function TrashSection({ admin }) {
     if (count === 0) return
     const skippedCount = passSelection.selectedCount - count
     const label = count === 1 ? 'pass' : 'passes'
-    const skippedNote = skippedCount > 0
-      ? ` (${skippedCount} ${skippedCount === 1 ? 'pass' : 'passes'} deleted with ${skippedCount === 1 ? 'its' : 'their'} event will be skipped.)`
-      : ''
-    if (!window.confirm(`Restore ${count} selected ${label}?${skippedNote}`)) return
+    const ok = await confirmAction({
+      kicker: 'BULK RESTORE',
+      title: `Restore ${count} selected ${label}?`,
+      description: `The selected ${label} will be restored to their parent events.`,
+      note: skippedCount > 0
+        ? `${skippedCount} ${skippedCount === 1 ? 'pass' : 'passes'} deleted with ${skippedCount === 1 ? 'its' : 'their'} event will be skipped — restore the event to recover them.`
+        : '',
+      confirmLabel: `Restore ${count} ${label}`,
+      tone: 'primary',
+    })
+    if (!ok) return
     setBusyAction('restore')
     try {
       const { succeededIds } = await admin.restorePasses(restorableSelectedPasses)
@@ -3042,7 +3529,15 @@ function TrashSection({ admin }) {
   }
 
   async function permanentlyDeletePass(pass) {
-    if (window.confirm(`Permanently delete pass “${pass.name}”? This cannot be undone.`)) {
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete pass “${pass.name}”?`,
+      description: 'This pass will be permanently erased from the database.',
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: 'Delete forever',
+      tone: 'danger',
+    })
+    if (ok) {
       const deleted = await admin.permanentlyDeletePass(pass.eventId, pass.id)
       if (deleted) passSelection.removeIds([pass.id])
     }
@@ -3052,7 +3547,15 @@ function TrashSection({ admin }) {
     const count = passSelection.selectedCount
     if (count === 0) return
     const label = count === 1 ? 'pass' : 'passes'
-    if (!window.confirm(`Permanently delete ${count} selected ${label}? This cannot be undone.`)) return
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete ${count} selected ${label}?`,
+      description: `The selected ${label} will be permanently erased from the database.`,
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: `Delete ${count} forever`,
+      tone: 'danger',
+    })
+    if (!ok) return
     const selectedPasses = filteredDeletedPasses.filter((pass) => passSelection.selectedSet.has(pass.id))
     setBusyAction('delete')
     try {
@@ -3064,7 +3567,15 @@ function TrashSection({ admin }) {
   }
 
   async function restoreRegistration(registration) {
-    if (window.confirm(`Restore registration #${registration.id} for ${registration.attendeeName || 'this visitor'}?`)) {
+    const regRef = formatEntityRef(registration.publicId, registration.id)
+    const ok = await confirmAction({
+      kicker: 'RESTORE REGISTRATION',
+      title: `Restore registration ${regRef}?`,
+      description: `This restores the registration for ${registration.attendeeName || 'this visitor'} back to your active registrations table.`,
+      confirmLabel: 'Restore registration',
+      tone: 'primary',
+    })
+    if (ok) {
       const restored = await admin.restoreRegistration(registration.id)
       if (restored) registrationSelection.removeIds([registration.id])
     }
@@ -3074,7 +3585,14 @@ function TrashSection({ admin }) {
     const count = registrationSelection.selectedCount
     if (count === 0) return
     const label = count === 1 ? 'registration' : 'registrations'
-    if (!window.confirm(`Restore ${count} selected ${label}?`)) return
+    const ok = await confirmAction({
+      kicker: 'BULK RESTORE',
+      title: `Restore ${count} selected ${label}?`,
+      description: `The selected ${label} will be restored to your active registrations table.`,
+      confirmLabel: `Restore ${count} ${label}`,
+      tone: 'primary',
+    })
+    if (!ok) return
     setBusyAction('restore')
     try {
       const { succeededIds } = await admin.restoreRegistrations(registrationSelection.selectedIds)
@@ -3085,7 +3603,16 @@ function TrashSection({ admin }) {
   }
 
   async function permanentlyDeleteRegistration(registration) {
-    if (window.confirm(`Permanently delete registration #${registration.id} for ${registration.attendeeName || 'this visitor'}? This cannot be undone.`)) {
+    const regRef = formatEntityRef(registration.publicId, registration.id)
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete registration ${regRef}?`,
+      description: `This permanently deletes ${registration.attendeeName || 'this visitor'}’s registration record from the database.`,
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: 'Delete forever',
+      tone: 'danger',
+    })
+    if (ok) {
       const deleted = await admin.permanentlyDeleteRegistration(registration.id)
       if (deleted) registrationSelection.removeIds([registration.id])
     }
@@ -3095,7 +3622,15 @@ function TrashSection({ admin }) {
     const count = registrationSelection.selectedCount
     if (count === 0) return
     const label = count === 1 ? 'registration' : 'registrations'
-    if (!window.confirm(`Permanently delete ${count} selected ${label}? This cannot be undone.`)) return
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete ${count} selected ${label}?`,
+      description: `The selected ${label} will be permanently erased from the database.`,
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: `Delete ${count} forever`,
+      tone: 'danger',
+    })
+    if (!ok) return
     setBusyAction('delete')
     try {
       const { deletedIds } = await admin.permanentlyDeleteRegistrations(registrationSelection.selectedIds)
@@ -3106,7 +3641,15 @@ function TrashSection({ admin }) {
   }
 
   async function restoreScanRecord(scan) {
-    if (window.confirm(`Restore scan record #${scan.id} for ${scan.attendeeName || 'this visitor'}?`)) {
+    const scanRef = formatEntityRef(scan.publicId, scan.id)
+    const ok = await confirmAction({
+      kicker: 'RESTORE SCAN RECORD',
+      title: `Restore scan record ${scanRef}?`,
+      description: `This restores the check-in audit record for ${scan.attendeeName || 'this visitor'} back to Scan History.`,
+      confirmLabel: 'Restore record',
+      tone: 'primary',
+    })
+    if (ok) {
       const restored = await admin.restoreScanRecord(scan.id)
       if (restored) scanSelection.removeIds([scan.id])
     }
@@ -3116,7 +3659,14 @@ function TrashSection({ admin }) {
     const count = scanSelection.selectedCount
     if (count === 0) return
     const label = count === 1 ? 'scan record' : 'scan records'
-    if (!window.confirm(`Restore ${count} selected ${label}?`)) return
+    const ok = await confirmAction({
+      kicker: 'BULK RESTORE',
+      title: `Restore ${count} selected ${label}?`,
+      description: `The selected ${label} will be restored to Scan History.`,
+      confirmLabel: `Restore ${count} selected`,
+      tone: 'primary',
+    })
+    if (!ok) return
     setBusyAction('restore')
     try {
       const { succeededIds } = await admin.restoreScanRecords(scanSelection.selectedIds)
@@ -3127,7 +3677,16 @@ function TrashSection({ admin }) {
   }
 
   async function permanentlyDeleteScanRecord(scan) {
-    if (window.confirm(`Permanently delete scan record #${scan.id} for ${scan.attendeeName || 'this visitor'}? This cannot be undone.`)) {
+    const scanRef = formatEntityRef(scan.publicId, scan.id)
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete scan record ${scanRef}?`,
+      description: `This permanently deletes the scan history entry for ${scan.attendeeName || 'this visitor'}.`,
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: 'Delete forever',
+      tone: 'danger',
+    })
+    if (ok) {
       const deleted = await admin.permanentlyDeleteScanRecord(scan.id)
       if (deleted) scanSelection.removeIds([scan.id])
     }
@@ -3137,7 +3696,15 @@ function TrashSection({ admin }) {
     const count = scanSelection.selectedCount
     if (count === 0) return
     const label = count === 1 ? 'scan record' : 'scan records'
-    if (!window.confirm(`Permanently delete ${count} selected ${label}? This cannot be undone.`)) return
+    const ok = await confirmAction({
+      kicker: 'PERMANENT DELETION',
+      title: `Permanently delete ${count} selected ${label}?`,
+      description: `The selected ${label} will be permanently erased from the database.`,
+      note: 'This action is irreversible and cannot be undone.',
+      confirmLabel: `Delete ${count} forever`,
+      tone: 'danger',
+    })
+    if (!ok) return
     setBusyAction('delete')
     try {
       const { deletedIds } = await admin.permanentlyDeleteScanRecords(scanSelection.selectedIds)
@@ -3173,7 +3740,9 @@ function TrashSection({ admin }) {
               setSearch(event.target.value)
               resetTrashPages()
             }}
-            placeholder="Search deleted events, passes, registrations, or scans"
+            placeholder={admin.canDeleteScanHistory
+              ? 'Search deleted events, passes, registrations, or scans'
+              : 'Search deleted events, passes, or registrations'}
           />
         </label>
 
@@ -3191,10 +3760,27 @@ function TrashSection({ admin }) {
             <option value="events">Deleted events</option>
             <option value="passes">Deleted passes</option>
             <option value="registrations">Deleted registrations</option>
-            {(admin.canDeleteScanHistory || admin.isSuperAdmin) && (
+            {admin.canDeleteScanHistory && (
               <option value="scan-history">Deleted scan history</option>
             )}
           </select>
+
+          {admin.isSuperAdmin && trashOrganizerOptions.length > 0 && (
+            <select
+              className="admin-filter-select"
+              aria-label="Filter trash by organizer"
+              value={organizerFilter}
+              onChange={(event) => {
+                setOrganizerFilter(event.target.value)
+                resetTrashPages()
+              }}
+            >
+              <option value="all">All organizers</option>
+              {trashOrganizerOptions.map((org) => (
+                <option key={org.value} value={org.value}>{org.label}</option>
+              ))}
+            </select>
+          )}
 
           <select
             className="admin-filter-select"
@@ -3267,6 +3853,9 @@ function TrashSection({ admin }) {
                     />
                   </th>
                   <SortableTh label="EVENT" sortKey="event" sortState={eventSort} onSort={(key) => { setEventSort((prev) => nextSortState(prev, key)); setEventPage(1) }} />
+                  {admin.isSuperAdmin && (
+                    <SortableTh label="ORGANIZER" sortKey="organizer" sortState={eventSort} onSort={(key) => { setEventSort((prev) => nextSortState(prev, key)); setEventPage(1) }} />
+                  )}
                   <SortableTh label="LOCATION" sortKey="location" sortState={eventSort} onSort={(key) => { setEventSort((prev) => nextSortState(prev, key)); setEventPage(1) }} />
                   <SortableTh label="DELETED" sortKey="deleted" sortState={eventSort} onSort={(key) => { setEventSort((prev) => nextSortState(prev, key)); setEventPage(1) }} />
                   <th className="table-actions-col">ACTIONS</th>
@@ -3284,6 +3873,9 @@ function TrashSection({ admin }) {
                       />
                     </td>
                     <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.publicId ? `${event.publicId} · ` : ''}{event.description || 'No description added'}</span></td>
+                    {admin.isSuperAdmin && (
+                      <td><strong className="table-primary">{event.organizerName || 'Platform'}</strong>{event.organizerPublicId && <span className="table-secondary">{event.organizerPublicId}</span>}</td>
+                    )}
                     <td>{event.location || 'Not set'}</td><td>{formatDate(event.deletedAt, true)}</td>
                     <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreEvent(event))}{admin.canPermanentlyDelete && actionButton('Delete forever', () => permanentlyDeleteEvent(event))}</div></td>
                   </tr>
@@ -3324,6 +3916,9 @@ function TrashSection({ admin }) {
                   </th>
                   <SortableTh label="PASS" sortKey="pass" sortState={passSort} onSort={(key) => { setPassSort((prev) => nextSortState(prev, key)); setPassPage(1) }} />
                   <SortableTh label="EVENT" sortKey="event" sortState={passSort} onSort={(key) => { setPassSort((prev) => nextSortState(prev, key)); setPassPage(1) }} />
+                  {admin.isSuperAdmin && (
+                    <SortableTh label="ORGANIZER" sortKey="organizer" sortState={passSort} onSort={(key) => { setPassSort((prev) => nextSortState(prev, key)); setPassPage(1) }} />
+                  )}
                   <SortableTh label="DELETED" sortKey="deleted" sortState={passSort} onSort={(key) => { setPassSort((prev) => nextSortState(prev, key)); setPassPage(1) }} />
                   <th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedPasses.items.map((pass) => {
@@ -3340,7 +3935,11 @@ function TrashSection({ admin }) {
                       />
                     </td>
                     <td><strong className="table-primary">{pass.name}</strong><span className="table-secondary">{pass.publicId ? `${pass.publicId} · ` : ''}{formatMoney(pass.price)} · {pass.totalSlots} slots</span></td>
-                    <td>{pass.eventName}{pass.deletedWithEvent && <span className="table-secondary">Deleted with event</span>}</td><td>{formatDate(pass.deletedAt, true)}</td>
+                    <td>{pass.eventName}{pass.deletedWithEvent && <span className="table-secondary">Deleted with event</span>}</td>
+                    {admin.isSuperAdmin && (
+                      <td><strong className="table-primary">{pass.organizerName || 'Platform'}</strong>{pass.organizerPublicId && <span className="table-secondary">{pass.organizerPublicId}</span>}</td>
+                    )}
+                    <td>{formatDate(pass.deletedAt, true)}</td>
                     <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restorePass(pass), pass.deletedWithEvent)}{admin.canPermanentlyDelete && actionButton('Delete forever', () => permanentlyDeletePass(pass))}</div></td>
                   </tr>
                 })}</tbody></table></div>
@@ -3377,6 +3976,9 @@ function TrashSection({ admin }) {
                   </th>
                   <SortableTh label="ATTENDEE" sortKey="attendee" sortState={registrationSort} onSort={(key) => { setRegistrationSort((prev) => nextSortState(prev, key)); setRegistrationPage(1) }} />
                   <SortableTh label="EVENT & PASS" sortKey="eventPass" sortState={registrationSort} onSort={(key) => { setRegistrationSort((prev) => nextSortState(prev, key)); setRegistrationPage(1) }} />
+                  {admin.isSuperAdmin && (
+                    <SortableTh label="ORGANIZER" sortKey="organizer" sortState={registrationSort} onSort={(key) => { setRegistrationSort((prev) => nextSortState(prev, key)); setRegistrationPage(1) }} />
+                  )}
                   <SortableTh label="DELETED" sortKey="deleted" sortState={registrationSort} onSort={(key) => { setRegistrationSort((prev) => nextSortState(prev, key)); setRegistrationPage(1) }} />
                   <th className="table-actions-col">ACTIONS</th>
                 </tr></thead><tbody>{pagedRegistrations.items.map((registration) => {
@@ -3394,6 +3996,9 @@ function TrashSection({ admin }) {
                     </td>
                     <td><strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong><span className="table-secondary">{registration.publicId || `Registration #${registration.id}`}</span></td>
                     <td><strong className="table-primary">{registration.eventName || registration.eventNameSnapshot || 'Deleted event'}</strong><span className="table-secondary">{registration.passName || registration.passNameSnapshot || 'Deleted pass'}{registration.passPrice != null && ` · ${formatMoney(registration.passPrice)} per person`} · {registration.quantity} {Number(registration.quantity) === 1 ? 'person' : 'people'} · {formatMoney(registration.amount)} total</span></td>
+                    {admin.isSuperAdmin && (
+                      <td><strong className="table-primary">{registration.organizerName || 'Platform'}</strong>{registration.organizerPublicId && <span className="table-secondary">{registration.organizerPublicId}</span>}</td>
+                    )}
                     <td>{formatDate(registration.deletedAt, true)}</td>
                     <td className="trash-actions"><div className="table-action-group">{actionButton('Restore', () => restoreRegistration(registration))}{admin.canPermanentlyDelete && actionButton('Delete forever', () => permanentlyDeleteRegistration(registration))}</div></td>
                   </tr>
@@ -3484,6 +4089,7 @@ const SCAN_METHOD_LABELS = {
 }
 
 function ScanHistorySection({ admin }) {
+  const confirmAction = useAdminConfirm()
   const browserTimeZone = getBrowserTimeZone()
   const todayKey = getDateTimeParts(new Date(), browserTimeZone).date
   const [search, setSearch] = useState('')
@@ -3656,7 +4262,15 @@ function ScanHistorySection({ admin }) {
   async function handleDeleteOne(scan) {
     const attendee = scan.attendeeName || 'this visitor'
     const scanRef = formatEntityRef(scan.publicId, scan.id)
-    if (!window.confirm(`Move scan record ${scanRef} for ${attendee} to trash? You can restore it later.`)) return
+    const ok = await confirmAction({
+      kicker: 'MOVE TO TRASH',
+      title: `Move scan record ${scanRef} to trash?`,
+      description: `This moves ${attendee}’s check-in record for “${scan.eventName || 'this event'}” into Trash.`,
+      note: 'You can restore this scan record later from the Trash section.',
+      confirmLabel: 'Move to trash',
+      tone: 'danger',
+    })
+    if (!ok) return
     const deleted = await admin.removeScanRecord(scan.publicId || scan.id)
     if (deleted) {
       selection.removeIds([scan.id])
@@ -3668,7 +4282,15 @@ function ScanHistorySection({ admin }) {
     if (selection.selectedCount === 0) return
     const count = selection.selectedCount
     const label = count === 1 ? 'scan record' : 'scan records'
-    if (!window.confirm(`Move ${count} selected ${label} to trash? You can restore them later.`)) return
+    const ok = await confirmAction({
+      kicker: 'BULK MOVE TO TRASH',
+      title: `Move ${count} selected ${label} to trash?`,
+      description: `The selected ${label} will be moved from Scan History into Trash.`,
+      note: 'You can restore deleted scan records later from the Trash section.',
+      confirmLabel: `Delete ${count} selected`,
+      tone: 'danger',
+    })
+    if (!ok) return
     const { deletedIds } = await admin.removeScanRecords(selection.selectedIds)
     if (deletedIds.length > 0) {
       selection.removeIds(deletedIds)

@@ -19,6 +19,13 @@ import { UpdateOrganizerPermissionsDto } from './dto/update-organizer-permission
 import { UpdateUserRoleDto } from './dto/update-user-role.dto.js';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto.js';
 import { CreateGateStaffDto, UpdateGateStaffDto } from './dto/gate-staff.dto.js';
+import { TransferOwnershipDto } from './dto/transfer-ownership.dto.js';
+import { ResetGateStaffPasswordDto } from './dto/reset-gate-staff-password.dto.js';
+import {
+  AdminResetUserPasswordDto,
+  UpdateOrganizerProfileDto,
+  UpdatePlatformSettingsDto,
+} from './dto/super-admin-governance.dto.js';
 
 @Controller('admin')
 @UseGuards(AdminAuthGuard, RolesGuard)
@@ -47,6 +54,37 @@ export class AdminController {
     return this.adminService.getPlatformOverview();
   }
 
+  @Get('platform/settings')
+  @Roles('super_admin')
+  getPlatformSettings() {
+    return this.adminService.getPlatformSettings();
+  }
+
+  @Patch('platform/settings')
+  @Roles('super_admin')
+  updatePlatformSettings(
+    @Body() dto: UpdatePlatformSettingsDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.updatePlatformSettings(dto, req.user);
+  }
+
+  @Get('audit-logs')
+  @Roles('super_admin')
+  listAuditLogs(
+    @Query('action') action?: string,
+    @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.adminService.listAuditLogs({
+      action,
+      search,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
   @Get('organizers')
   @Roles('super_admin')
   listOrganizers() {
@@ -56,7 +94,17 @@ export class AdminController {
   @Post('organizers')
   @Roles('super_admin')
   createOrganizer(@Body() dto: CreateOrganizerDto, @Req() req: any) {
-    return this.adminService.createOrganizer(dto, req.user.id);
+    return this.adminService.createOrganizer(dto, req.user.id, req.user);
+  }
+
+  @Patch('organizers/:id')
+  @Roles('super_admin')
+  updateOrganizerProfile(
+    @Param('id') id: string,
+    @Body() dto: UpdateOrganizerProfileDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.updateOrganizerProfile(id, dto, req.user);
   }
 
   @Patch('organizers/:id/permissions')
@@ -64,8 +112,9 @@ export class AdminController {
   updateOrganizerPermissions(
     @Param('id') id: string,
     @Body() dto: UpdateOrganizerPermissionsDto,
+    @Req() req: any,
   ) {
-    return this.adminService.updateOrganizerPermissions(id, dto);
+    return this.adminService.updateOrganizerPermissions(id, dto, req.user);
   }
 
   @Get('users')
@@ -81,7 +130,7 @@ export class AdminController {
     @Body() dto: UpdateUserRoleDto,
     @Req() req: any,
   ) {
-    return this.adminService.updateUserRole(id, dto, req.user.id);
+    return this.adminService.updateUserRole(id, dto, req.user.id, req.user);
   }
 
   @Patch('users/:id/status')
@@ -91,30 +140,85 @@ export class AdminController {
     @Body() dto: UpdateUserStatusDto,
     @Req() req: any,
   ) {
-    return this.adminService.updateUserStatus(id, dto.isActive, req.user.id);
+    return this.adminService.updateUserStatus(
+      id,
+      dto.isActive,
+      req.user.id,
+      dto.password,
+      req.user,
+      dto.reactivateGateStaff,
+    );
+  }
+
+  @Patch('users/:id/reset-password')
+  @Roles('super_admin')
+  resetUserPassword(
+    @Param('id') id: string,
+    @Body() dto: AdminResetUserPasswordDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.resetUserPassword(id, dto, req.user);
   }
 
   @Get('gate-staff')
-  @Roles('organizer', 'super_admin')
+  @Roles('organizer')
   listGateStaff(@Req() req: any) {
     return this.adminService.listGateStaff(req.user);
   }
 
+  @Get('gate-staff/former')
+  @Roles('organizer')
+  listFormerGateTeam(@Req() req: any) {
+    return this.adminService.listFormerGateTeam(req.user);
+  }
+
   @Post('gate-staff')
   @UseGuards(PermissionsGuard)
-  @Roles('organizer', 'super_admin')
+  @Roles('organizer')
   @RequirePermission('canScanQr')
   createGateStaff(@Body() dto: CreateGateStaffDto, @Req() req: any) {
     return this.adminService.createGateStaff(dto, req.user);
   }
 
   @Patch('gate-staff/:id')
-  @Roles('organizer', 'super_admin')
+  @Roles('organizer')
   updateGateStaff(
     @Param('id') id: string,
     @Body() dto: UpdateGateStaffDto,
     @Req() req: any,
   ) {
     return this.adminService.updateGateStaff(id, dto, req.user);
+  }
+
+  @Patch('gate-staff/:id/demote')
+  @Roles('organizer')
+  demoteGateStaff(@Param('id') id: string, @Req() req: any) {
+    return this.adminService.demoteGateStaff(id, req.user);
+  }
+
+  @Post('gate-staff/:id/restore-staff')
+  @Roles('organizer')
+  restoreGateStaff(@Param('id') id: string, @Req() req: any) {
+    return this.adminService.restoreGateStaff(id, req.user);
+  }
+
+  @Patch('gate-staff/:id/reset-password')
+  @Roles('organizer')
+  resetGateStaffPassword(
+    @Param('id') id: string,
+    @Body() dto: ResetGateStaffPasswordDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.resetGateStaffPassword(id, dto, req.user);
+  }
+
+  @Post('gate-staff/:id/transfer-ownership')
+  @Roles('organizer')
+  transferOrganizership(
+    @Param('id') id: string,
+    @Body() dto: TransferOwnershipDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.transferOrganizership(id, dto, req.user);
   }
 }

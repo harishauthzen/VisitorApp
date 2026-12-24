@@ -1,7 +1,9 @@
 import {
   IsNotEmpty,
+  IsOptional,
   IsString,
   Length,
+  MaxLength,
 } from 'class-validator';
 
 import { NoEmoji } from '../../common/emojiValidator.decorator.js';
@@ -29,8 +31,9 @@ export class CreateUserDto {
   @NoEmoji()
   city: string;
 
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  @Length(2, 150)
-  company: string;
+  @MaxLength(150)
+  @NoEmoji()
+  company?: string;
 }

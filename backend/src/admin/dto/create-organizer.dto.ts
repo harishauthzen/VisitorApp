@@ -41,6 +41,10 @@ export class OrganizerPermissionsDto {
 
   @IsOptional()
   @IsBoolean()
+  canManageHighlights?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
   canScanQr?: boolean;
 
   @IsOptional()

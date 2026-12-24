@@ -19,17 +19,19 @@ export interface OrganizerPermissions {
   maxActiveEvents: number | null;
   canUseTimeSlots: boolean;
   canUseDynamicPricing: boolean;
+  canManageHighlights: boolean;
   canScanQr: boolean;
   canViewScanHistory: boolean;
   canDeleteRecords: boolean;
   canDeleteScanHistory: boolean;
   canPermanentlyDelete: boolean;
   assignedEventIds?: number[] | null;
+  suspendedWithOrganizer?: boolean;
 }
 
 export type BooleanPermissionKey = Exclude<
   keyof OrganizerPermissions,
-  'maxActiveEvents' | 'assignedEventIds'
+  'maxActiveEvents' | 'assignedEventIds' | 'suspendedWithOrganizer'
 >;
 
 export const BOOLEAN_PERMISSION_KEYS: readonly BooleanPermissionKey[] = [
@@ -37,6 +39,7 @@ export const BOOLEAN_PERMISSION_KEYS: readonly BooleanPermissionKey[] = [
   'canPublishEvents',
   'canUseTimeSlots',
   'canUseDynamicPricing',
+  'canManageHighlights',
   'canScanQr',
   'canViewScanHistory',
   'canDeleteRecords',
@@ -50,6 +53,7 @@ export const DEFAULT_ORGANIZER_PERMISSIONS: OrganizerPermissions = {
   maxActiveEvents: null,
   canUseTimeSlots: true,
   canUseDynamicPricing: true,
+  canManageHighlights: true,
   canScanQr: true,
   canViewScanHistory: true,
   canDeleteRecords: true,
@@ -63,6 +67,7 @@ export const DEFAULT_GATE_STAFF_PERMISSIONS: OrganizerPermissions = {
   maxActiveEvents: 0,
   canUseTimeSlots: false,
   canUseDynamicPricing: false,
+  canManageHighlights: false,
   canScanQr: true,
   canViewScanHistory: true,
   canDeleteRecords: false,
@@ -77,10 +82,11 @@ export const FULL_SUPER_ADMIN_PERMISSIONS: OrganizerPermissions = {
   maxActiveEvents: null,
   canUseTimeSlots: true,
   canUseDynamicPricing: true,
-  canScanQr: true,
-  canViewScanHistory: true,
+  canManageHighlights: false,
+  canScanQr: false,
+  canViewScanHistory: false,
   canDeleteRecords: true,
-  canDeleteScanHistory: true,
+  canDeleteScanHistory: false,
   canPermanentlyDelete: true,
 };
 
@@ -89,12 +95,30 @@ export const PERMISSION_LABELS: Record<BooleanPermissionKey, string> = {
   canPublishEvents: 'publish events',
   canUseTimeSlots: 'use time-slot booking',
   canUseDynamicPricing: 'use dynamic pricing',
+  canManageHighlights: 'manage event sponsors and guests',
   canScanQr: 'scan QR codes',
   canViewScanHistory: 'view QR scan history',
   canDeleteRecords: 'delete records',
   canDeleteScanHistory: 'delete QR scan history records',
   canPermanentlyDelete: 'permanently delete records from trash',
 };
+
+export interface UserRoleHistory {
+  previousRole?: 'organizer' | 'gate_staff' | null;
+  previousPermissions?: OrganizerPermissions | null;
+  previousManagedByAdminId?: number | null;
+  transferredToOrganizerId?: number | null;
+  transferredAt?: string | null;
+  demotedByAdminId?: number | null;
+  demotedAt?: string | null;
+  demotedWithOrganizerId?: number | null;
+  demotedReason?:
+    | 'super_admin_demote'
+    | 'organizer_demote'
+    | 'organizer_cascade'
+    | 'ownership_transfer'
+    | null;
+}
 
 export interface ActorContext {
   id: number;
@@ -173,6 +197,10 @@ export function normalizeOrganizerPermissions(
       typeof source.canUseDynamicPricing === 'boolean'
         ? source.canUseDynamicPricing
         : DEFAULT_ORGANIZER_PERMISSIONS.canUseDynamicPricing,
+    canManageHighlights:
+      typeof source.canManageHighlights === 'boolean'
+        ? source.canManageHighlights
+        : DEFAULT_ORGANIZER_PERMISSIONS.canManageHighlights,
     canScanQr:
       typeof source.canScanQr === 'boolean'
         ? source.canScanQr
@@ -211,6 +239,9 @@ export function normalizeGateStaffPermissions(
         ? source.canViewScanHistory
         : DEFAULT_GATE_STAFF_PERMISSIONS.canViewScanHistory,
     assignedEventIds: normalizeAssignedEventIds(source.assignedEventIds),
+    ...(source.suspendedWithOrganizer === true
+      ? { suspendedWithOrganizer: true }
+      : {}),
   };
 }
 

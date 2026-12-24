@@ -16,16 +16,18 @@ import {
 const sections = [
   'overview',
   'events',
+  'highlights',
   'registrations',
   'trash',
   'scanner',
   'scan-history',
   'gate-staff',
-  'platform',
   'organizers',
   'users',
+  'audit-logs',
+  'settings',
 ]
-const superAdminOnlySections = ['platform', 'organizers', 'users']
+const superAdminOnlySections = ['organizers', 'users', 'audit-logs', 'settings']
 const gateStaffAllowedSections = ['scanner', 'scan-history']
 
 const ADMIN_MANAGE_EVENT_REGEX = new RegExp(`^/admin/events/(${EVENT_ID_PATTERN})/manage$`, 'i')
@@ -52,24 +54,26 @@ function getAdminRoute(pathname) {
     return { section: 'registrations', eventId: '', registrationId: registration[1], eventEditorMode: '', managedEventId: '' }
   }
 
-  const section = pathname.match(/^\/admin\/(events|registrations|trash|scanner|scan-history|gate-staff|platform|organizers|users)$/)?.[1] || 'overview'
+  const section = pathname.match(/^\/admin\/(events|highlights|registrations|trash|scanner|scan-history|gate-staff|organizers|users|audit-logs|settings)$/)?.[1] || 'overview'
   return { section, eventId: '', registrationId: '', eventEditorMode: '', managedEventId: '' }
 }
 
 export function useAdminController(token, role = 'super_admin', rawPermissions = null) {
   const isSuperAdmin = isSuperAdminRole(role)
   const isGateStaff = isGateStaffRole(role)
+  const isOrganizer = !isSuperAdmin && !isGateStaff
   const permissions = getEffectivePermissions(role, rawPermissions)
-  const canScanQr = isSuperAdmin || Boolean(permissions?.canScanQr)
-  const canViewScanHistory = isSuperAdmin || Boolean(permissions?.canViewScanHistory)
+  const canScanQr = !isSuperAdmin && Boolean(permissions?.canScanQr)
+  const canViewScanHistory = !isSuperAdmin && Boolean(permissions?.canViewScanHistory)
   const canCreateEvents = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canCreateEvents))
   const canPublishEvents = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canPublishEvents))
   const canUseTimeSlots = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canUseTimeSlots))
   const canUseDynamicPricing = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canUseDynamicPricing))
+  const canEnableHighlights = isOrganizer && Boolean(permissions?.canManageHighlights)
   const canDeleteRecords = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canDeleteRecords))
-  const canDeleteScanHistory = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canDeleteScanHistory))
+  const canDeleteScanHistory = !isSuperAdmin && !isGateStaff && Boolean(permissions?.canDeleteScanHistory)
   const canPermanentlyDelete = !isGateStaff && (isSuperAdmin || Boolean(permissions?.canPermanentlyDelete))
-  const canManageGateStaff = !isGateStaff && (isSuperAdmin || canScanQr)
+  const canManageGateStaff = !isSuperAdmin && !isGateStaff && canScanQr
 
   const location = useLocation()
   const navigate = useNavigate()
@@ -86,9 +90,21 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
   const [deletedRegistrations, setDeletedRegistrations] = useState([])
   const [deletedScanHistory, setDeletedScanHistory] = useState([])
   const [platformOverview, setPlatformOverview] = useState(null)
+  const [platformSettings, setPlatformSettings] = useState(null)
+  const [auditLogs, setAuditLogs] = useState([])
+  const [auditLogsMeta, setAuditLogsMeta] = useState({
+    page: 1,
+    limit: 20,
+    total: 0,
+    pageCount: 1,
+  })
   const [organizers, setOrganizers] = useState([])
   const [users, setUsers] = useState([])
   const [gateStaff, setGateStaff] = useState([])
+  const [formerGateTeam, setFormerGateTeam] = useState({
+    previousOrganizer: null,
+    formerGateStaff: [],
+  })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -104,6 +120,8 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
   })
   const [checkInProgress, setCheckInProgress] = useState(null)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
+  const highlightsEnabledEvents = events.filter((item) => Boolean(item.highlightsEnabled))
+  const canManageHighlights = isOrganizer && highlightsEnabledEvents.length > 0
 
   useEffect(() => {
     if (!notice) return undefined
@@ -116,13 +134,13 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       adminModel.getDeletedEvents(token),
       adminModel.getDeletedPasses(token),
       adminModel.getDeletedRegistrations(token),
-      canViewScanHistory ? adminModel.getDeletedScanHistory(token) : Promise.resolve([]),
+      canDeleteScanHistory ? adminModel.getDeletedScanHistory(token) : Promise.resolve([]),
     ])
     setDeletedEvents(nextEvents)
     setDeletedPasses(nextPasses)
     setDeletedRegistrations(nextRegistrations)
     setDeletedScanHistory(nextScanHistory)
-  }, [token, canViewScanHistory])
+  }, [token, canDeleteScanHistory])
 
   const loadScanHistory = useCallback(async (filters = {}) => {
     if (!canViewScanHistory) return null
@@ -182,17 +200,51 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
   }, [token])
 
   const loadGateStaff = useCallback(async () => {
-    if (isGateStaff) return []
-    const result = await adminModel.getGateStaff(token)
+    if (!canManageGateStaff) return []
+    const [result, former] = await Promise.all([
+      adminModel.getGateStaff(token),
+      adminModel.getFormerGateTeam(token),
+    ])
     setGateStaff(result)
+    setFormerGateTeam(former)
     return result
-  }, [token, isGateStaff])
+  }, [token, canManageGateStaff])
 
   const loadPlatformOverview = useCallback(async () => {
     if (!isSuperAdmin) return null
     const result = await adminModel.getPlatformOverview(token)
     setPlatformOverview(result)
+    if (result?.settings) {
+      setPlatformSettings(result.settings)
+    }
     return result
+  }, [token, isSuperAdmin])
+
+  const loadPlatformSettings = useCallback(async () => {
+    if (!isSuperAdmin) return null
+    const result = await adminModel.getPlatformSettings(token)
+    setPlatformSettings(result)
+    return result
+  }, [token, isSuperAdmin])
+
+  const loadAuditLogs = useCallback(async (filters = {}) => {
+    if (!isSuperAdmin) return null
+    const result = await adminModel.getAuditLogs(token, filters)
+    setAuditLogs(Array.isArray(result?.records) ? result.records : [])
+    if (result?.pagination) {
+      setAuditLogsMeta(result.pagination)
+    }
+    return result
+  }, [token, isSuperAdmin])
+
+  const fetchAuditLogsExport = useCallback(async (filters = {}) => {
+    if (!isSuperAdmin) return []
+    const result = await adminModel.getAuditLogs(token, {
+      ...filters,
+      page: 1,
+      limit: 100,
+    })
+    return Array.isArray(result?.records) ? result.records : []
   }, [token, isSuperAdmin])
 
   const loadOrganizers = useCallback(async () => {
@@ -224,6 +276,8 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     }
     if (!isSuperAdmin && superAdminOnlySections.includes(section)) {
       navigate('/admin', { replace: true })
+    } else if (section === 'highlights' && (!isOrganizer || (!loading && !canManageHighlights))) {
+      navigate('/admin', { replace: true })
     } else if (section === 'scanner' && !canScanQr) {
       navigate('/admin', { replace: true })
     } else if (section === 'scan-history' && !canViewScanHistory) {
@@ -233,7 +287,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     } else if (eventEditorMode === 'new' && !canCreateEvents) {
       navigate('/admin/events', { replace: true })
     }
-  }, [isGateStaff, isSuperAdmin, section, registrationId, eventEditorMode, canScanQr, canViewScanHistory, canManageGateStaff, canCreateEvents, navigate])
+  }, [isGateStaff, isSuperAdmin, isOrganizer, loading, section, registrationId, eventEditorMode, canScanQr, canViewScanHistory, canManageGateStaff, canManageHighlights, canCreateEvents, navigate])
 
   async function refresh() {
     setLoading(true);
@@ -272,9 +326,13 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       if (route.section === 'trash') await loadDeletedRecords()
       if (route.section === 'scan-history' && canViewScanHistory) await loadScanHistory()
       if (route.section === 'gate-staff' && canManageGateStaff) await loadGateStaff()
-      if (route.section === 'platform' && isSuperAdmin) await loadPlatformOverview()
+      if (isSuperAdmin) {
+        await loadPlatformOverview()
+      }
       if (route.section === 'organizers' && isSuperAdmin) await loadOrganizers()
       if (route.section === 'users' && isSuperAdmin) await loadUsers()
+      if (route.section === 'audit-logs' && isSuperAdmin) await loadAuditLogs()
+      if (route.section === 'settings' && isSuperAdmin) await loadPlatformSettings()
       setDetailRefreshKey((key) => key + 1)
     } catch (requestError) {
       setError(
@@ -300,11 +358,12 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
           return
         }
 
-        const [nextSummary, nextEvents, nextRegistrations, nextOrganizers] = await Promise.all([
+        const [nextSummary, nextEvents, nextRegistrations, nextOrganizers, nextOverview] = await Promise.all([
           adminModel.getSummary(token),
           adminModel.getEvents(token),
           adminModel.getRegistrations(token),
           isSuperAdmin ? adminModel.getOrganizers(token).catch(() => []) : Promise.resolve([]),
+          isSuperAdmin ? adminModel.getPlatformOverview(token).catch(() => null) : Promise.resolve(null),
         ])
 
         if (!active) return
@@ -312,7 +371,13 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
         setSummary(nextSummary)
         setEvents(nextEvents)
         setRegistrations(nextRegistrations)
-        if (isSuperAdmin) setOrganizers(nextOrganizers)
+        if (isSuperAdmin) {
+          setOrganizers(nextOrganizers)
+          if (nextOverview) {
+            setPlatformOverview(nextOverview)
+            if (nextOverview.settings) setPlatformSettings(nextOverview.settings)
+          }
+        }
       } catch (requestError) {
         if (active) {
           setError(
@@ -376,7 +441,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       try {
         if (nextRoute.section === 'trash' && !isGateStaff) {
           await loadDeletedRecords()
-        } else if (nextRoute.section === 'scan-history') {
+        } else if (nextRoute.section === 'scan-history' && canViewScanHistory) {
           await Promise.all([
             loadScanHistory(),
             loadCheckInProgress(),
@@ -385,12 +450,16 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
           // AdminQrScanner loads scoped scanCount & checkInProgress directly once per lockedEventId
         } else if (nextRoute.section === 'gate-staff' && canManageGateStaff) {
           await loadGateStaff()
-        } else if (nextRoute.section === 'platform' && isSuperAdmin) {
+        } else if (nextRoute.section === 'overview' && isSuperAdmin) {
           await loadPlatformOverview()
         } else if (nextRoute.section === 'organizers' && isSuperAdmin) {
           await loadOrganizers()
         } else if (nextRoute.section === 'users' && isSuperAdmin) {
           await loadUsers()
+        } else if (nextRoute.section === 'audit-logs' && isSuperAdmin) {
+          await loadAuditLogs()
+        } else if (nextRoute.section === 'settings' && isSuperAdmin) {
+          await Promise.all([loadPlatformSettings(), loadPlatformOverview()])
         } else if (nextRoute.section === 'registrations' && !isGateStaff) {
           const nextRegistrations = nextRoute.eventId
             ? await adminModel.getRegistrationsByEvent(nextRoute.eventId, token)
@@ -406,7 +475,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
 
     void loadSectionData()
     return () => { active = false }
-  }, [location.pathname, token, isSuperAdmin, isGateStaff, canViewScanHistory, canManageGateStaff, loadDeletedRecords, loadScanHistory, loadCheckInProgress, loadGateStaff, loadPlatformOverview, loadOrganizers, loadUsers])
+  }, [location.pathname, token, isSuperAdmin, isGateStaff, canViewScanHistory, canManageGateStaff, loadDeletedRecords, loadScanHistory, loadCheckInProgress, loadGateStaff, loadPlatformOverview, loadPlatformSettings, loadAuditLogs, loadOrganizers, loadUsers])
 
   async function selectSection(nextSection) {
     if (!sections.includes(nextSection)) return;
@@ -878,37 +947,130 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     return created
   }
 
+  async function updateOrganizerProfile(organizerId, details) {
+    setBusy(true)
+    setError('')
+    lastActionErrorRef.current = ''
+    try {
+      const updated = await adminModel.updateOrganizerProfile(organizerId, details, token)
+      await Promise.all([loadOrganizers(), loadUsers(), loadPlatformOverview()])
+      setNotice({ type: 'success', message: 'Organizer profile updated.' })
+      return { ok: true, data: updated }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to update organizer profile.'
+      lastActionErrorRef.current = message
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function updateOrganizerPermissions(organizerId, nextPermissions) {
     const updated = await runAction(
       () => adminModel.updateOrganizerPermissions(organizerId, nextPermissions, token),
       'Organizer permissions updated.',
     )
     if (updated) {
-      await Promise.all([loadOrganizers(), loadUsers()])
+      await Promise.all([loadOrganizers(), loadUsers(), loadPlatformOverview()])
     }
     return updated
   }
 
-  async function updateUserRole(targetUserId, payload) {
-    const updated = await runAction(
-      () => adminModel.updateUserRole(targetUserId, payload, token),
-      'Account role updated.',
-    )
-    if (updated) {
+  async function updateUserRole(targetUserId, payload, { silentError = false } = {}) {
+    setBusy(true)
+    if (!silentError) setError('')
+    lastActionErrorRef.current = ''
+    try {
+      const updated = await adminModel.updateUserRole(targetUserId, payload, token)
       await Promise.all([loadUsers(), loadOrganizers(), loadPlatformOverview()])
+      const cascaded = Number(updated?.cascadedGateStaffCount || 0)
+      const restoredStaff = Number(updated?.restoredGateStaffCount || 0)
+      const restoredPerms = Boolean(updated?.restoredPreviousPermissions)
+      let message = 'Account role updated.'
+      if (cascaded > 0) {
+        message = `Account role updated (${cascaded} managed gate staff also demoted to Visitor${cascaded === 1 ? '' : 's'}).`
+      } else if (restoredStaff > 0 || restoredPerms) {
+        const parts = []
+        if (restoredPerms) parts.push('previous permissions restored')
+        if (restoredStaff > 0) {
+          parts.push(`${restoredStaff} former gate staff restored`)
+        }
+        message = `Organizer restored (${parts.join(', ')}).`
+      }
+      setNotice({
+        type: 'success',
+        message,
+      })
+      return { ok: true, data: updated }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to update account role.'
+      lastActionErrorRef.current = message
+      if (!silentError) setError(message)
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
     }
-    return updated
   }
 
-  async function updateUserStatus(targetUserId, isActive) {
-    const updated = await runAction(
-      () => adminModel.updateUserStatus(targetUserId, isActive, token),
-      isActive ? 'Account reactivated.' : 'Account suspended.',
-    )
-    if (updated) {
+  async function updateUserStatus(targetUserId, isActive, passwordOrOptions, { silentError = false } = {}) {
+    setBusy(true)
+    if (!silentError) setError('')
+    lastActionErrorRef.current = ''
+    try {
+      const updated = await adminModel.updateUserStatus(targetUserId, isActive, token, passwordOrOptions)
       await Promise.all([loadUsers(), loadOrganizers(), loadPlatformOverview()])
+      const cascaded = Number(updated?.cascadedGateStaffCount || 0)
+      const baseVerb = isActive ? 'Account reactivated' : 'Account suspended'
+      const cascadeSuffix = cascaded > 0
+        ? ` (${cascaded} managed gate staff also ${isActive ? 'reactivated' : 'suspended'}).`
+        : '.'
+      setNotice({ type: 'success', message: `${baseVerb}${cascadeSuffix}` })
+      return { ok: true, data: updated }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to update account status.'
+      lastActionErrorRef.current = message
+      if (!silentError) setError(message)
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
     }
-    return updated
+  }
+
+  async function resetUserPassword(targetUserId, payload) {
+    setBusy(true)
+    lastActionErrorRef.current = ''
+    try {
+      const result = await adminModel.resetUserPassword(targetUserId, payload, token)
+      await loadPlatformOverview()
+      setNotice({ type: 'success', message: 'Account password reset successfully.' })
+      return { ok: true, data: result }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to reset password.'
+      lastActionErrorRef.current = message
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function updatePlatformSettings(payload, { silentError = false } = {}) {
+    setBusy(true)
+    if (!silentError) setError('')
+    lastActionErrorRef.current = ''
+    try {
+      const updated = await adminModel.updatePlatformSettings(payload, token)
+      setPlatformSettings(updated)
+      await loadPlatformOverview()
+      setNotice({ type: 'success', message: 'Platform settings saved.' })
+      return { ok: true, data: updated }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to save platform settings.'
+      lastActionErrorRef.current = message
+      if (!silentError) setError(message)
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function createGateStaff(details) {
@@ -941,6 +1103,156 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     return updated
   }
 
+  async function demoteGateStaff(staffId) {
+    const updated = await runAction(
+      () => adminModel.demoteGateStaff(staffId, token),
+      'Gate staff member demoted to regular Visitor.',
+      false,
+    )
+    if (updated) {
+      await loadGateStaff()
+    }
+    return updated
+  }
+
+  async function restoreGateStaff(userId) {
+    const updated = await runAction(
+      () => adminModel.restoreGateStaff(userId, token),
+      'Account promoted back to Gate Staff.',
+      false,
+    )
+    if (updated) {
+      await loadGateStaff()
+    }
+    return updated
+  }
+
+  async function resetGateStaffPassword(staffId, details) {
+    setBusy(true)
+    lastActionErrorRef.current = ''
+    try {
+      const result = await adminModel.resetGateStaffPassword(staffId, details, token)
+      setNotice({ type: 'success', message: 'Gate staff password reset successfully.' })
+      return { ok: true, data: result }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to reset gate staff password.'
+      lastActionErrorRef.current = message
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function transferOrganizership(staffId, details) {
+    setBusy(true)
+    lastActionErrorRef.current = ''
+    try {
+      const result = await adminModel.transferOrganizership(staffId, details, token)
+      return { ok: true, data: result }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to transfer organizership.'
+      lastActionErrorRef.current = message
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function openHighlightsForEvent(eventOrId) {
+    const targetId = typeof eventOrId === 'object' ? getEntityRouteId(eventOrId) : eventOrId
+    if (!targetId) {
+      navigate('/admin/highlights')
+      return
+    }
+    navigate(`/admin/highlights?event=${encodeURIComponent(targetId)}`)
+  }
+
+  const verifyHighlightsPassword = useCallback(async (password) => {
+    try {
+      await adminModel.verifyHighlightsPassword(password, token)
+      return { ok: true }
+    } catch (requestError) {
+      return {
+        ok: false,
+        message: requestError.message || 'Incorrect account password. Verification failed.',
+      }
+    }
+  }, [token])
+
+  async function toggleEventHighlightsFeature(eventIdOrPublicId, { enabled, password }) {
+    setBusy(true)
+    setError('')
+    lastActionErrorRef.current = ''
+    try {
+      const updated = await adminModel.toggleEventHighlightsFeature(
+        eventIdOrPublicId,
+        { enabled, password },
+        token,
+      )
+      setEvents((prev) => prev.map((item) => (
+        item.id === updated.id ? { ...item, ...updated } : item
+      )))
+      setNotice({
+        type: 'success',
+        message: enabled
+          ? 'Sponsors & Guests enabled! Open the Sponsors & Guests tab in your sidebar to add entries.'
+          : 'Sponsors & Guests hidden from this event’s details page.',
+      })
+      return { ok: true, event: updated }
+    } catch (requestError) {
+      const message = requestError.message || 'Unable to update Sponsors & Guests setting.'
+      lastActionErrorRef.current = message
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const getEventHighlights = useCallback(
+    (eventIdOrPublicId) => adminModel.getEventHighlights(eventIdOrPublicId, token),
+    [token],
+  )
+
+  async function createEventHighlight(eventIdOrPublicId, details) {
+    return runAction(
+      () => adminModel.createEventHighlight(eventIdOrPublicId, details, token),
+      'Sponsor / guest entry added.',
+      false,
+    )
+  }
+
+  async function updateEventHighlight(eventIdOrPublicId, highlightId, details) {
+    return runAction(
+      () => adminModel.updateEventHighlight(eventIdOrPublicId, highlightId, details, token),
+      'Sponsor / guest entry updated.',
+      false,
+    )
+  }
+
+  async function uploadEventHighlightImage(eventIdOrPublicId, highlightId, file) {
+    return runAction(
+      () => adminModel.uploadEventHighlightImage(eventIdOrPublicId, highlightId, file, token),
+      'Image uploaded.',
+      false,
+    )
+  }
+
+  async function removeEventHighlightImage(eventIdOrPublicId, highlightId) {
+    return runAction(
+      () => adminModel.removeEventHighlightImage(eventIdOrPublicId, highlightId, token),
+      'Image removed.',
+      false,
+    )
+  }
+
+  async function deleteEventHighlight(eventIdOrPublicId, highlightId) {
+    return runAction(
+      () => adminModel.deleteEventHighlight(eventIdOrPublicId, highlightId, token),
+      'Entry deleted.',
+      false,
+    )
+  }
+
   useEffect(() => {
     if (!token || !canViewScanHistory) return
 
@@ -967,33 +1279,60 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     role,
     isSuperAdmin,
     isGateStaff,
+    isOrganizer,
     permissions,
     canCreateEvents,
     canPublishEvents,
     canUseTimeSlots,
     canUseDynamicPricing,
+    canEnableHighlights,
     canScanQr,
     canViewScanHistory,
     canDeleteRecords,
     canDeleteScanHistory,
     canPermanentlyDelete,
     canManageGateStaff,
+    canManageHighlights,
+    highlightsEnabledEvents,
+    openHighlightsForEvent,
+    verifyHighlightsPassword,
+    toggleEventHighlightsFeature,
+    getEventHighlights,
+    createEventHighlight,
+    updateEventHighlight,
+    uploadEventHighlightImage,
+    removeEventHighlightImage,
+    deleteEventHighlight,
     section,
     selectSection,
     platformOverview,
+    platformSettings,
+    auditLogs,
+    auditLogsMeta,
     organizers,
     users,
     gateStaff,
+    formerGateTeam,
     loadPlatformOverview,
+    loadPlatformSettings,
+    updatePlatformSettings,
+    loadAuditLogs,
+    fetchAuditLogsExport,
     loadOrganizers,
     loadUsers,
     loadGateStaff,
     createGateStaff,
     updateGateStaff,
+    demoteGateStaff,
+    restoreGateStaff,
+    resetGateStaffPassword,
+    transferOrganizership,
     createOrganizer,
+    updateOrganizerProfile,
     updateOrganizerPermissions,
     updateUserRole,
     updateUserStatus,
+    resetUserPassword,
     reassignEventOrganizer,
     registrationId,
     viewRegistration,

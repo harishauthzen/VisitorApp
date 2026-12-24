@@ -8,6 +8,8 @@ import { EventEntity } from '../events/event.entity.js';
 import { EventPass } from '../events/event-pass.entity.js';
 import { EventRegistration } from '../events/event-registration.entity.js';
 import { QrScanHistory } from '../events/qr-scan-history.entity.js';
+import { AdminAuditLog } from './admin-audit-log.entity.js';
+import { PlatformSettings } from './platform-settings.entity.js';
 
 @Module({
   imports: [
@@ -18,6 +20,8 @@ import { QrScanHistory } from '../events/qr-scan-history.entity.js';
       EventPass,
       EventRegistration,
       QrScanHistory,
+      AdminAuditLog,
+      PlatformSettings,
     ]),
   ],
   controllers: [AdminController],

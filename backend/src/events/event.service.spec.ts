@@ -2097,4 +2097,159 @@ describe('EventService', () => {
       expect.objectContaining({ scanResult: 'rejected', failureReason: 'invalid_token' }),
     );
   });
+
+  it('requires valid organizer password to enable Sponsors & Guests and enforces feature gate on highlight CRUD', async () => {
+    const bcryptMod = await import('bcrypt');
+    const hashedPassword = await bcryptMod.default.hash('SecretOrg#2026', 4);
+    const organizerActor = { id: 15, email: 'org15@example.com', role: 'organizer' as const };
+    const otherOrganizer = { id: 16, email: 'org16@example.com', role: 'organizer' as const };
+
+    const eventRecord: any = {
+      id: 42,
+      publicId: 'EVT-42ABCD',
+      name: 'Annual Tech Summit',
+      organizerId: 15,
+      isActive: true,
+      isPublished: true,
+      highlightsEnabled: false,
+      startDate: new Date('2099-05-10T09:00:00.000Z'),
+      endDate: new Date('2099-05-11T18:00:00.000Z'),
+      passes: [],
+      timeSlots: [],
+      highlights: [],
+    };
+    const storedHighlights: any[] = [];
+    let nextHighlightId = 1;
+
+    const eventRepo = {
+      findOne: vi.fn().mockResolvedValue(eventRecord),
+      save: vi.fn().mockImplementation(async (val) => Object.assign(eventRecord, val)),
+      update: vi.fn().mockResolvedValue(undefined),
+    };
+    const userRepo = {
+      findOne: vi.fn().mockImplementation(async ({ where }: any) =>
+        where?.id === 15
+          ? { id: 15, email: 'org15@example.com', password: hashedPassword, isActive: true }
+          : null,
+      ),
+    };
+    const highlightRepo = {
+      find: vi.fn().mockImplementation(async () => [...storedHighlights]),
+      findOne: vi.fn().mockImplementation(async ({ where }: any) =>
+        storedHighlights.find((h) => h.id === where?.id && h.eventId === where?.eventId) ?? null,
+      ),
+      count: vi.fn().mockImplementation(async () => storedHighlights.length),
+      create: vi.fn((val) => ({ id: nextHighlightId++, publicId: `GST-AAA22${nextHighlightId}`, ...val })),
+      save: vi.fn().mockImplementation(async (val) => {
+        const idx = storedHighlights.findIndex((h) => h.id === val.id);
+        if (idx >= 0) storedHighlights[idx] = val;
+        else storedHighlights.push(val);
+        eventRecord.highlights = [...storedHighlights];
+        return val;
+      }),
+      remove: vi.fn().mockImplementation(async (val) => {
+        const idx = storedHighlights.findIndex((h) => h.id === val.id);
+        if (idx >= 0) storedHighlights.splice(idx, 1);
+        eventRecord.highlights = [...storedHighlights];
+      }),
+    };
+
+    const mockDataSource = {
+      transaction: vi.fn().mockImplementation(async (cb: any) =>
+        cb({
+          getRepository: () => ({
+            find: vi.fn().mockResolvedValue([]),
+            findOne: vi.fn().mockResolvedValue(null),
+            save: vi.fn().mockImplementation(async (val) => val),
+          }),
+        }),
+      ),
+    };
+
+    const service = new EventService(
+      mockDataSource as any,
+      {} as any,
+      { find: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(0) } as any,
+      eventRepo as any,
+      {} as any,
+      undefined,
+      userRepo as any,
+      highlightRepo as any,
+    );
+
+    // 1. Adding a highlight fails before feature is enabled
+    await expect(
+      service.createEventHighlight(42, { category: 'sponsor', name: 'Acme Corp' }, organizerActor),
+    ).rejects.toThrow('Enable the Sponsors & Guests feature');
+
+    // 2. Raw updateEvent cannot bypass password check to enable highlightsEnabled
+    await service.updateEvent(42, { name: 'Annual Tech Summit', highlightsEnabled: true } as any, organizerActor);
+    expect(eventRecord.highlightsEnabled).toBe(false);
+
+    // 3. Wrong password is rejected
+    await expect(
+      service.toggleEventHighlightsFeature(42, { enabled: true, password: 'WrongPassword' }, organizerActor),
+    ).rejects.toThrow('Incorrect account password');
+    expect(eventRecord.highlightsEnabled).toBe(false);
+
+    // 4. Another organizer cannot toggle this event
+    await expect(
+      service.toggleEventHighlightsFeature(42, { enabled: true, password: 'SecretOrg#2026' }, otherOrganizer),
+    ).rejects.toThrow('You do not have access to this event');
+
+    // 5. Valid password enables feature
+    const enabledSummary = await service.toggleEventHighlightsFeature(
+      42,
+      { enabled: true, password: 'SecretOrg#2026' },
+      organizerActor,
+    );
+    expect(enabledSummary.highlightsEnabled).toBe(true);
+
+    // 6. Creating sponsor + chief guest succeeds
+    const sponsor = await service.createEventHighlight(
+      42,
+      { category: 'sponsor', name: 'Acme Cloud', roleTitle: 'Title Sponsor', description: 'Cloud partner' },
+      organizerActor,
+    );
+    expect(sponsor).toMatchObject({ category: 'sponsor', name: 'Acme Cloud', roleTitle: 'Title Sponsor' });
+
+    const inactiveGuest = await service.createEventHighlight(
+      42,
+      { category: 'chief_guest', name: 'Hidden VIP', isActive: false },
+      organizerActor,
+    );
+    expect(inactiveGuest.isActive).toBe(false);
+
+    // 7. Public event details returns ONLY active highlights when enabled
+    const publicEvent = await service.getEventById(42, { includeUnpublished: false });
+    expect(publicEvent.highlightsEnabled).toBe(true);
+    expect(publicEvent.highlights).toHaveLength(1);
+    expect(publicEvent.highlights[0].name).toBe('Acme Cloud');
+
+    // 8. Disabling feature hides highlights from public event details without losing stored entries
+    await service.toggleEventHighlightsFeature(42, { enabled: false }, organizerActor);
+    const disabledPublicEvent = await service.getEventById(42, { includeUnpublished: false });
+    expect(disabledPublicEvent.highlightsEnabled).toBe(false);
+    expect(disabledPublicEvent.highlights).toHaveLength(0);
+    expect(storedHighlights).toHaveLength(2);
+
+    // 9. Ended events cannot toggle Sponsors & Guests or add/edit/delete entries, but can still be read
+    eventRecord.highlightsEnabled = true;
+    eventRecord.startDate = new Date('2020-05-10T09:00:00.000Z');
+    eventRecord.endDate = new Date('2020-05-11T18:00:00.000Z');
+    await expect(
+      service.toggleEventHighlightsFeature(42, { enabled: true, password: 'SecretOrg#2026' }, organizerActor),
+    ).rejects.toThrow('event has already ended');
+    await expect(
+      service.createEventHighlight(42, { category: 'sponsor', name: 'Late Sponsor' }, organizerActor),
+    ).rejects.toThrow('event has already ended');
+    await expect(
+      service.updateEventHighlight(42, sponsor.id, { name: 'Edited' }, organizerActor),
+    ).rejects.toThrow('event has already ended');
+    await expect(
+      service.deleteEventHighlight(42, sponsor.id, organizerActor),
+    ).rejects.toThrow('event has already ended');
+    const archivedList = await service.getEventHighlights(42, organizerActor);
+    expect(archivedList.items).toHaveLength(2);
+  });
 });

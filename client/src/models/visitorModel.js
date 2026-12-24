@@ -147,6 +147,14 @@ export const visitorModel = {
     })
   },
 
+  changePassword(payload, token) {
+    return request('/user/change-password', {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(payload),
+    })
+  },
+
   createRegistration(eventId, registration, token) {
     return request(`/events/${eventId}/register`, {
       method: 'POST',

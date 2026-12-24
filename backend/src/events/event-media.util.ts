@@ -167,6 +167,59 @@ export async function uploadEventImageToCloudinary(
   return String(payload.secure_url);
 }
 
+export async function uploadHighlightImageToCloudinary(
+  eventId: number,
+  highlightId: number,
+  file: UploadedEventImageFile,
+): Promise<string> {
+  const config = getCloudinaryConfig();
+  if (!config) {
+    throw new ServiceUnavailableException(
+      'Cloudinary image storage is not configured. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET (or CLOUDINARY_URL).',
+    );
+  }
+
+  if (!file?.buffer || file.buffer.length === 0) {
+    throw new BadRequestException('Uploaded image file is empty.');
+  }
+
+  const folder = `${config.folder}/highlights`;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const publicId = `event-${eventId}-highlight-${highlightId}-${Date.now()}-${randomBytes(6).toString('hex')}`;
+  const signature = createCloudinarySignature(
+    {
+      folder,
+      public_id: publicId,
+      timestamp,
+    },
+    config.apiSecret,
+  );
+
+  const formData = new FormData();
+  const mimeType = String(file.mimetype || 'image/jpeg').toLowerCase();
+  const blob = new Blob([new Uint8Array(file.buffer)], { type: mimeType });
+  formData.append('file', blob, file.originalname || `${publicId}.jpg`);
+  formData.append('api_key', config.apiKey);
+  formData.append('timestamp', String(timestamp));
+  formData.append('folder', folder);
+  formData.append('public_id', publicId);
+  formData.append('signature', signature);
+
+  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/image/upload`;
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    body: formData,
+  });
+
+  const payload: any = await response.json().catch(() => null);
+  if (!response.ok || !payload?.secure_url) {
+    const reason = payload?.error?.message || `Cloudinary upload failed (${response.status})`;
+    throw new InternalServerErrorException(reason);
+  }
+
+  return String(payload.secure_url);
+}
+
 export function extractCloudinaryPublicId(
   imageUrl?: string | null,
   expectedCloudName?: string,

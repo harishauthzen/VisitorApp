@@ -13,6 +13,7 @@ import {
 
 import type { EventPass } from './event-pass.entity.js';
 import type { EventTimeSlot } from './event-time-slot.entity.js';
+import type { EventHighlight } from './event-highlight.entity.js';
 import type { BookingMode } from './event-state.js';
 import type { User } from '../users/user.entity.js';
 import { generatePublicId, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
@@ -64,6 +65,9 @@ export class EventEntity {
   @Column({ name: 'dynamic_pricing_enabled', default: false })
   dynamicPricingEnabled: boolean;
 
+  @Column({ name: 'highlights_enabled', type: 'boolean', default: false })
+  highlightsEnabled: boolean;
+
   @Column({ name: 'card_image_url', type: 'varchar', length: 500, nullable: true })
   cardImageUrl: string | null;
 
@@ -82,6 +86,9 @@ export class EventEntity {
 
   @OneToMany('EventTimeSlot', 'event')
   timeSlots: EventTimeSlot[];
+
+  @OneToMany('EventHighlight', 'event')
+  highlights: EventHighlight[];
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

@@ -1,9 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import bcrypt from 'bcrypt';
 
 import { User } from './user.entity.js';
 import { CreateUserDto } from './dto/createUser.dto.js';
+import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { EventRegistration } from '../events/event-registration.entity.js';
 import { parseEntityIdentifier, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
@@ -69,28 +71,54 @@ export class UsersService {
             throw new NotFoundException('User not found');
         }
 
-        Object.assign(user, dto);
+        const normalizedCompany =
+            dto.company === undefined
+                ? user.company
+                : dto.company.trim() || null;
+
+        Object.assign(user, {
+            firstName: dto.firstName.trim(),
+            lastName: dto.lastName.trim(),
+            gender: dto.gender,
+            city: dto.city.trim(),
+            company: normalizedCompany,
+        });
         const savedUser = await this.userRepository.save(user);
         return toUserProfile(savedUser);
+    }
 
-        // const updateResult = await this.userRepository.update(id, {
-        //     firstName: dto.firstName,
-        //     lastName: dto.lastName,
-        //     gender: dto.gender,
-        //     city: dto.city,
-        //     company: dto.company,
-        // });
+    async changePassword(userId: number, dto: ChangePasswordDto) {
+        if (!this.userRepository) {
+            throw new Error('User repository is not configured');
+        }
+        if (dto.newPassword !== dto.confirmPassword) {
+            throw new BadRequestException('New password and confirm password do not match');
+        }
 
-        // if (updateResult.affected === 0) {
-        //     throw new Error('User details update failed');
-        // }
+        const user = await this.userRepository.findOne({
+            where: { id: userId },
+        });
+        if (!user || !user.password) {
+            throw new NotFoundException('User not found');
+        }
 
-        // console.log("updateResult :>> ", updateResult);
+        const currentMatches = await bcrypt.compare(dto.currentPassword, user.password);
+        if (!currentMatches) {
+            throw new BadRequestException('Current password is incorrect');
+        }
 
-        // return {
-        //     success: true,
-        //     message: 'User details updated successfully'
-        // }
+        const isSamePassword = await bcrypt.compare(dto.newPassword, user.password);
+        if (isSamePassword) {
+            throw new BadRequestException('New password must be different from your current password');
+        }
+
+        user.password = await bcrypt.hash(dto.newPassword, 10);
+        await this.userRepository.save(user);
+
+        return {
+            success: true,
+            message: 'Your password has been updated.',
+        };
     }
 
 

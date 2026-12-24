@@ -9,11 +9,12 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileFieldsInterceptor } from '@nestjs/platform-express';
+import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import { AuthGuard } from '@nestjs/passport';
 import {
   createEventImageMulterOptions,
@@ -24,6 +25,12 @@ import { CreateEventPassDto } from './dto/create-event-pass.dto.js';
 import { CreateRegistrationDto } from './dto/create-registration.dto.js';
 import { CreateEventTimeSlotDto } from './dto/create-event-time-slot.dto.js';
 import { UpdateEventTimeSlotDto } from './dto/update-event-time-slot.dto.js';
+import {
+  CreateEventHighlightDto,
+  ToggleEventHighlightsDto,
+  UpdateEventHighlightDto,
+  VerifyHighlightsPasswordDto,
+} from './dto/event-highlight.dto.js';
 import { EventService } from './event.service.js';
 import { AdminAuthGuard } from '../auth/guards/admin-guards.js';
 import { RolesGuard } from '../auth/guards/roles.guard.js';
@@ -84,7 +91,7 @@ export class EventController {
 
   @Post('registrations/verify-qr')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('gate_staff', 'organizer', 'super_admin')
+  @Roles('gate_staff', 'organizer')
   @RequirePermission('canScanQr')
   async verifyQr(
     @Body()
@@ -109,7 +116,7 @@ export class EventController {
 
   @Get('registrations/scan-count')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('gate_staff', 'organizer', 'super_admin')
+  @Roles('gate_staff', 'organizer')
   @RequirePermission('canViewScanHistory')
   async scanCount(
     @Query('timeZone') timeZone: string | undefined,
@@ -121,7 +128,7 @@ export class EventController {
 
   @Get('registrations/check-in-progress')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('gate_staff', 'organizer', 'super_admin')
+  @Roles('gate_staff', 'organizer')
   @RequirePermission('canViewScanHistory')
   async getCheckInProgress(
     @Req() req: any,
@@ -136,7 +143,7 @@ export class EventController {
 
   @Get('registrations/scan-history/deleted')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('organizer', 'super_admin')
+  @Roles('organizer')
   @RequirePermission('canViewScanHistory')
   async getDeletedScanHistory(@Req() req: any) {
     return this.eventService.getDeletedScanHistory(req.user);
@@ -144,7 +151,7 @@ export class EventController {
 
   @Get('registrations/scan-history')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('gate_staff', 'organizer', 'super_admin')
+  @Roles('gate_staff', 'organizer')
   @RequirePermission('canViewScanHistory')
   async getScanHistory(
     @Req() req: any,
@@ -186,7 +193,7 @@ export class EventController {
 
   @Delete('registrations/scan-history/:scanId')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('organizer', 'super_admin')
+  @Roles('organizer')
   @RequirePermission('canDeleteScanHistory')
   async softDeleteScanHistoryRecord(
     @Param('scanId') scanId: string,
@@ -197,7 +204,7 @@ export class EventController {
 
   @Patch('registrations/scan-history/:scanId/restore')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('organizer', 'super_admin')
+  @Roles('organizer')
   @RequirePermission('canDeleteScanHistory')
   async restoreScanHistoryRecord(
     @Param('scanId') scanId: string,
@@ -208,7 +215,7 @@ export class EventController {
 
   @Delete('registrations/scan-history/:scanId/permanent')
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
-  @Roles('organizer', 'super_admin')
+  @Roles('organizer')
   @RequirePermission('canPermanentlyDelete')
   async permanentlyDeleteScanHistoryRecord(
     @Param('scanId') scanId: string,
@@ -279,6 +286,16 @@ export class EventController {
     return this.eventService.getDeletedPasses(req.user);
   }
 
+  @Post('highlights/verify-password')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  verifyHighlightsPassword(
+    @Body() dto: VerifyHighlightsPasswordDto,
+    @Req() req: any,
+  ) {
+    return this.eventService.verifyOrganizerHighlightsPassword(req.user, dto.password);
+  }
+
   @Get(':id')
   getEventById(@Param('id') id: string) {
     return this.eventService.getEventById(id, { includeUnpublished: false });
@@ -303,8 +320,9 @@ export class EventController {
   reassignEventOrganizer(
     @Param('id') id: string,
     @Body('organizerId', ParseIntPipe) organizerId: number,
+    @Req() req: any,
   ) {
-    return this.eventService.reassignEventOrganizer(id, organizerId);
+    return this.eventService.reassignEventOrganizer(id, organizerId, req.user);
   }
 
   @Post(':id/images')
@@ -340,6 +358,82 @@ export class EventController {
     @Req() req: any,
   ) {
     return this.eventService.removeEventImage(id, slot, req.user);
+  }
+
+  @Patch(':id/highlights-feature')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  toggleEventHighlightsFeature(
+    @Param('id') id: string,
+    @Body() dto: ToggleEventHighlightsDto,
+    @Req() req: any,
+  ) {
+    return this.eventService.toggleEventHighlightsFeature(id, dto, req.user);
+  }
+
+  @Get(':id/highlights')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  getEventHighlights(@Param('id') id: string, @Req() req: any) {
+    return this.eventService.getEventHighlights(id, req.user);
+  }
+
+  @Post(':id/highlights')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  createEventHighlight(
+    @Param('id') id: string,
+    @Body() dto: CreateEventHighlightDto,
+    @Req() req: any,
+  ) {
+    return this.eventService.createEventHighlight(id, dto, req.user);
+  }
+
+  @Patch(':id/highlights/:highlightId')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  updateEventHighlight(
+    @Param('id') id: string,
+    @Param('highlightId') highlightId: string,
+    @Body() dto: UpdateEventHighlightDto,
+    @Req() req: any,
+  ) {
+    return this.eventService.updateEventHighlight(id, highlightId, dto, req.user);
+  }
+
+  @Post(':id/highlights/:highlightId/image')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  @UseInterceptors(FileInterceptor('image', createEventImageMulterOptions()))
+  uploadEventHighlightImage(
+    @Param('id') id: string,
+    @Param('highlightId') highlightId: string,
+    @UploadedFile() file: UploadedEventImageFile,
+    @Req() req: any,
+  ) {
+    return this.eventService.uploadEventHighlightImage(id, highlightId, file, req.user);
+  }
+
+  @Delete(':id/highlights/:highlightId/image')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  removeEventHighlightImage(
+    @Param('id') id: string,
+    @Param('highlightId') highlightId: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.removeEventHighlightImage(id, highlightId, req.user);
+  }
+
+  @Delete(':id/highlights/:highlightId')
+  @UseGuards(AdminAuthGuard, RolesGuard)
+  @Roles('organizer')
+  deleteEventHighlight(
+    @Param('id') id: string,
+    @Param('highlightId') highlightId: string,
+    @Req() req: any,
+  ) {
+    return this.eventService.deleteEventHighlight(id, highlightId, req.user);
   }
 
   @Patch(':id')

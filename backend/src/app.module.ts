@@ -32,6 +32,12 @@ export const {
 
       useFactory: (configService: ConfigService) => {
         const databaseUrl = configService.get<string>('DATABASE_URL');
+        const syncEnv = configService.get<string>('TYPEORM_SYNCHRONIZE');
+        const isProd = configService.get<string>('NODE_ENV') === 'production';
+        const synchronize =
+          syncEnv !== undefined
+            ? syncEnv.toLowerCase() === 'true'
+            : !isProd;
 
         return {
           type: 'postgres',
@@ -45,7 +51,7 @@ export const {
                 database: configService.get<string>('DB_DATABASE'),
               }),
           autoLoadEntities: true,
-          synchronize: true,
+          synchronize,
         };
       },
     }),
@@ -61,7 +67,7 @@ export const {
     AdminModule,
     EventsModule,
     CustomJwtModule,
-    PaymentModule
+    PaymentModule,
   ],
 
   controllers: [AppController],

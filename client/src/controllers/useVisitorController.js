@@ -492,7 +492,7 @@ export function useVisitorController() {
         lastName: details.lastName,
         gender: details.gender,
         city: details.city,
-        company: details.company,
+        company: typeof details.company === 'string' ? details.company.trim() : '',
       }, token)
       const result = await visitorModel.getProfile(token)
       setProfile(result)
@@ -501,6 +501,17 @@ export function useVisitorController() {
       setProfileError(error.message || 'Unable to save your profile.')
     } finally {
       setProfileSaving(false)
+    }
+  }
+
+  async function changePassword(details) {
+    if (!token) return { ok: false, message: 'You must be signed in to change your password.' }
+    try {
+      const result = await visitorModel.changePassword(details, token)
+      setNotice({ type: 'success', message: result?.message || 'Your password has been updated.' })
+      return { ok: true, message: result?.message || 'Your password has been updated.' }
+    } catch (error) {
+      return { ok: false, message: error.message || 'Unable to change your password.' }
     }
   }
 
@@ -595,12 +606,13 @@ export function useVisitorController() {
         throw new Error(verification?.message || 'Unable to verify your details.')
       }
 
+      const trimmedCompany = typeof details.company === 'string' ? details.company.trim() : ''
       const profile = await visitorModel.completeSignup({
         firstName: details.firstName,
         lastName: details.lastName,
         gender: details.gender,
         city: details.city,
-        company: details.company,
+        ...(trimmedCompany ? { company: trimmedCompany } : {}),
       }, verification.registerToken)
       if (!profile?.success) throw new Error(profile?.message || 'Unable to complete your account.')
 
@@ -781,7 +793,7 @@ export function useVisitorController() {
 
 
 
-  function signOut() {
+  function signOut(customMessage) {
     navigate('/', { replace: true })
     setStoredToken('')
     setToken('')
@@ -791,7 +803,12 @@ export function useVisitorController() {
     setPermissions(null)
     setPendingPageOverride(null)
     setProfile(null)
-    setNotice({ type: 'success', message: 'You have signed out.' })
+    setNotice({
+      type: 'success',
+      message: typeof customMessage === 'string' && customMessage.trim()
+        ? customMessage
+        : 'You have signed out.',
+    })
   }
 
   function setAuthOpen(open) {
@@ -893,6 +910,7 @@ export function useVisitorController() {
     profileSaving,
     profileError,
     saveProfile,
+    changePassword,
     signOut,
     notice: visibleNotice,
     dismissNotice: () => {

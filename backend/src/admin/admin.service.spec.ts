@@ -1,4 +1,5 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
+import bcrypt from 'bcrypt';
 import { describe, expect, it, vi } from 'vitest';
 import { AdminService } from './admin.service.js';
 import { DEFAULT_ORGANIZER_PERMISSIONS } from '../auth/rbac.js';
@@ -41,6 +42,7 @@ function makeAdminServiceFixture(overrides: {
 
   const eventRepo = {
     find: vi.fn().mockResolvedValue(events),
+    save: vi.fn().mockImplementation(async (value) => value),
     count: vi.fn().mockImplementation(async ({ withDeleted } = {} as any) =>
       withDeleted ? 1 : events.length,
     ),
@@ -69,15 +71,43 @@ function makeAdminServiceFixture(overrides: {
     ),
   };
 
+  const auditLogRepo = {
+    create: vi.fn((data) => ({ id: 1, createdAt: new Date(), ...data })),
+    save: vi.fn().mockImplementation(async (v) => v),
+    count: vi.fn().mockResolvedValue(0),
+  };
+
+  let settingsState: any = {
+    id: 1,
+    bookingHoldMinutes: 10,
+    maxTicketsPerBooking: 10,
+    bookingsPaused: false,
+    maintenanceNotice: null,
+    defaultOrganizerPermissions: { ...DEFAULT_ORGANIZER_PERMISSIONS },
+    updatedByAdminId: null,
+    updatedAt: new Date(),
+  };
+
+  const platformSettingsRepo = {
+    findOne: vi.fn().mockImplementation(async () => settingsState),
+    create: vi.fn((data) => ({ ...data })),
+    save: vi.fn().mockImplementation(async (val) => {
+      settingsState = { ...val, updatedAt: new Date() };
+      return settingsState;
+    }),
+  };
+
   const service = new AdminService(
     userRepo as any,
     eventRepo as any,
     passRepo as any,
     registrationRepo as any,
     scanHistoryRepo as any,
+    auditLogRepo as any,
+    platformSettingsRepo as any,
   );
 
-  return { service, userRepo, eventRepo };
+  return { service, userRepo, eventRepo, auditLogRepo, platformSettingsRepo };
 }
 
 describe('AdminService', () => {
@@ -252,9 +282,107 @@ describe('AdminService', () => {
         passes: 2,
         registrations: 0,
         scans: 1,
-        total: 4,
+        total: 3,
       },
     });
+  });
+
+  it('blocks promoting visitors to orphaned gate_staff via users directory', async () => {
+    const { service } = makeAdminServiceFixture({
+      users: [
+        { id: 1, firstName: 'Root', lastName: 'Admin', email: 'root@example.com', role: 'super_admin', isActive: true },
+        { id: 4, firstName: 'Maya', lastName: 'Rao', email: 'maya@example.com', role: 'user', isActive: true },
+      ],
+    });
+
+    await expect(
+      service.updateUserRole(4, { role: 'gate_staff' }, 1),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('blocks promoting another account to super_admin (single super admin policy) and requires password to demote legacy extra super_admin', async () => {
+    const hashedPassword = await bcrypt.hash('SuperSecret123!', 4);
+    const { service, auditLogRepo } = makeAdminServiceFixture({
+      users: [
+        { id: 1, firstName: 'Root', lastName: 'Admin', email: 'root@example.com', role: 'super_admin', isActive: true, password: hashedPassword },
+        { id: 2, firstName: 'Peer', lastName: 'Admin', email: 'peer@example.com', role: 'super_admin', isActive: true, password: hashedPassword },
+        { id: 4, firstName: 'Maya', lastName: 'Rao', email: 'maya@example.com', role: 'organizer', isActive: true },
+      ],
+    });
+
+    // Promoting an organizer to super_admin is always blocked (single super admin policy)
+    await expect(
+      service.updateUserRole(4, { role: 'super_admin', password: 'SuperSecret123!' }, 1),
+    ).rejects.toThrow('Only one Super Admin account is allowed on this platform.');
+
+    // Wrong password on removing another super_admin
+    await expect(
+      service.updateUserRole(2, { role: 'organizer', password: 'WrongPassword' }, 1),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // Valid password removes extra super_admin and demotes to organizer
+    const demoted = await service.updateUserRole(
+      2,
+      { role: 'organizer', password: 'SuperSecret123!' },
+      1,
+    );
+    expect(demoted.role).toBe('organizer');
+    expect(auditLogRepo.save).toHaveBeenCalled();
+  });
+
+  it('updates organizer profile, resets user password, and updates platform settings with password verification on pause toggle', async () => {
+    const hashedPassword = await bcrypt.hash('SuperSecret123!', 4);
+    const { service } = makeAdminServiceFixture({
+      users: [
+        { id: 1, firstName: 'Root', lastName: 'Admin', email: 'root@example.com', role: 'super_admin', isActive: true, password: hashedPassword },
+        { id: 2, firstName: 'Org', lastName: 'One', email: 'org@example.com', phone: '9876543210', role: 'organizer', isActive: true, company: 'OldCo', city: 'Pune' },
+      ],
+    });
+
+    const edited = await service.updateOrganizerProfile(
+      2,
+      { company: 'NewCo Events', city: 'Mumbai' },
+      { id: 1, email: 'root@example.com', role: 'super_admin' },
+    );
+    expect(edited.company).toBe('NewCo Events');
+    expect(edited.city).toBe('Mumbai');
+
+    await expect(
+      service.resetUserPassword(
+        2,
+        { newPassword: 'TempPassword123', adminPassword: 'Wrong' },
+        { id: 1, email: 'root@example.com', role: 'super_admin' },
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+
+    const resetRes = await service.resetUserPassword(
+      2,
+      { newPassword: 'TempPassword123', adminPassword: 'SuperSecret123!' },
+      { id: 1, email: 'root@example.com', role: 'super_admin' },
+    );
+    expect(resetRes.reset).toBe(true);
+
+    // Toggling bookingsPaused requires super admin password
+    await expect(
+      service.updatePlatformSettings(
+        { bookingsPaused: true, maintenanceNotice: 'Scheduled upgrade' },
+        { id: 1, email: 'root@example.com', role: 'super_admin' },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const updatedSettings = await service.updatePlatformSettings(
+      {
+        bookingsPaused: true,
+        maintenanceNotice: 'Scheduled upgrade',
+        bookingHoldMinutes: 12,
+        maxTicketsPerBooking: 6,
+        adminPassword: 'SuperSecret123!',
+      },
+      { id: 1, email: 'root@example.com', role: 'super_admin' },
+    );
+    expect(updatedSettings.bookingsPaused).toBe(true);
+    expect(updatedSettings.bookingHoldMinutes).toBe(12);
+    expect(updatedSettings.maxTicketsPerBooking).toBe(6);
   });
 
   it('creates scoped gate_staff accounts and prevents organizers from assigning foreign events', async () => {
@@ -307,5 +435,218 @@ describe('AdminService', () => {
     });
     expect(created.permissions?.canScanQr).toBe(true);
     expect(created.permissions?.canDeleteScanHistory).toBe(false);
+  });
+
+  it('cascades suspend, selective reactivate, and demote from an organizer to their managed gate staff', async () => {
+    const users: any[] = [
+      { id: 1, firstName: 'Root', lastName: 'Admin', email: 'root@example.com', role: 'super_admin', isActive: true },
+      { id: 10, firstName: 'Priya', lastName: 'Org', email: 'priya@example.com', role: 'organizer', isActive: true },
+      { id: 11, firstName: 'Gate', lastName: 'Active', email: 'gate-a@example.com', role: 'gate_staff', isActive: true, managedByAdminId: 10, permissions: { canScanQr: true } },
+      { id: 12, firstName: 'Gate', lastName: 'ManualOff', email: 'gate-b@example.com', role: 'gate_staff', isActive: false, managedByAdminId: 10, permissions: { canScanQr: true } },
+      { id: 13, firstName: 'Other', lastName: 'Staff', email: 'other@example.com', role: 'gate_staff', isActive: true, managedByAdminId: 99, permissions: { canScanQr: true } },
+    ];
+    const { service } = makeAdminServiceFixture({ users });
+
+    // 1. Suspending organizer cascades only to active staff under organizer #10
+    const suspended = await service.updateUserStatus(10, false, 1);
+    expect(suspended.cascadedGateStaffCount).toBe(1);
+    expect(users[2].isActive).toBe(false);
+    expect(users[2].permissions?.suspendedWithOrganizer).toBe(true);
+    expect(users[3].isActive).toBe(false);
+    expect(users[3].permissions?.suspendedWithOrganizer).toBeUndefined();
+    expect(users[4].isActive).toBe(true); // unrelated organizer's staff untouched
+
+    // 2. Reactivating a gate staff while their organizer is suspended is blocked
+    await expect(service.updateUserStatus(11, true, 1)).rejects.toThrow(
+      'Cannot reactivate this gate staff account while their managing organizer is suspended',
+    );
+
+    // 3. Reactivating organizer with reactivateGateStaff=true restores only cascaded staff
+    const reactivated = await service.updateUserStatus(10, true, 1, undefined, undefined, true);
+    expect(reactivated.cascadedGateStaffCount).toBe(1);
+    expect(users[2].isActive).toBe(true);
+    expect(users[2].permissions?.suspendedWithOrganizer).toBeUndefined();
+    expect(users[3].isActive).toBe(false); // manually suspended staff stays suspended
+
+    // 4. Demoting organizer to regular user demotes ALL of their managed gate staff to user
+    const demoted = await service.updateUserRole(10, { role: 'user' }, 1);
+    expect(demoted.role).toBe('user');
+    expect(demoted.cascadedGateStaffCount).toBe(2);
+    expect(users[2].role).toBe('user');
+    expect(users[2].managedByAdminId).toBeNull();
+    expect(users[2].permissions).toBeNull();
+    expect(users[3].role).toBe('user');
+    expect(users[3].managedByAdminId).toBeNull();
+    expect(users[4].role).toBe('gate_staff'); // other organizer's staff untouched
+  });
+
+  it('blocks super_admin from promoting gate_staff to organizer and allows managing organizer to transfer organizership with password verification', async () => {
+    const orgPasswordHash = await bcrypt.hash('OrgSecret123!', 4);
+    const users: any[] = [
+      { id: 1, firstName: 'Root', lastName: 'Admin', email: 'root@example.com', role: 'super_admin', isActive: true },
+      {
+        id: 10,
+        firstName: 'Priya',
+        lastName: 'Org',
+        email: 'priya@example.com',
+        role: 'organizer',
+        isActive: true,
+        password: orgPasswordHash,
+        managedByAdminId: 1,
+        permissions: { ...DEFAULT_ORGANIZER_PERMISSIONS, maxActiveEvents: 7 },
+      },
+      { id: 11, firstName: 'Rohan', lastName: 'Staff', email: 'rohan@example.com', role: 'gate_staff', isActive: true, managedByAdminId: 10, permissions: { canScanQr: true } },
+      { id: 12, firstName: 'Meera', lastName: 'Helper', email: 'meera@example.com', role: 'gate_staff', isActive: true, managedByAdminId: 10, permissions: { canScanQr: true } },
+    ];
+    const events: any[] = [
+      { id: 100, name: 'Summer Gala', organizerId: 10 },
+      { id: 101, name: 'Winter Expo', organizerId: 10 },
+    ];
+    const { service, auditLogRepo } = makeAdminServiceFixture({ users, events });
+
+    // 1. Super Admin cannot change an organizer's gate_staff role (neither promote nor demote)
+    await expect(
+      service.updateUserRole(11, { role: 'organizer' }, 1),
+    ).rejects.toThrow('Gate Staff role changes are managed exclusively by their Event Organizer');
+    await expect(
+      service.updateUserRole(11, { role: 'user' }, 1),
+    ).rejects.toThrow('Gate Staff role changes are managed exclusively by their Event Organizer');
+
+    // 2. Wrong password rejects ownership transfer
+    await expect(
+      service.transferOrganizership(
+        11,
+        { password: 'WrongPassword' },
+        { id: 10, email: 'priya@example.com', role: 'organizer' },
+      ),
+    ).rejects.toThrow('Incorrect account password');
+
+    // 3. Valid password transfers organizership, all events, and remaining gate staff
+    const result = await service.transferOrganizership(
+      11,
+      { password: 'OrgSecret123!', keepSelfAsGateStaff: false },
+      { id: 10, email: 'priya@example.com', role: 'organizer' },
+    );
+
+    expect(result).toMatchObject({
+      transferred: true,
+      newOrganizerId: 11,
+      previousOwnerNextRole: 'user',
+      transferredEventCount: 2,
+      transferredStaffCount: 1,
+    });
+    expect(users[2].role).toBe('organizer');
+    expect(users[2].permissions?.maxActiveEvents).toBe(7);
+    expect(users[1].role).toBe('user');
+    expect(users[1].permissions).toBeNull();
+    expect(users[3].managedByAdminId).toBe(11);
+    expect(events[0].organizerId).toBe(11);
+    expect(events[1].organizerId).toBe(11);
+    expect(auditLogRepo.save).toHaveBeenCalled();
+
+    // 4. New organizer (#11) can transfer organizership BACK to previous organizer (#10) even though #10 became a Visitor!
+    users[2].password = orgPasswordHash;
+    const formerBeforeReturn = await service.listFormerGateTeam({
+      id: 11,
+      email: 'rohan@example.com',
+      role: 'organizer',
+    });
+    expect(formerBeforeReturn.previousOrganizer?.id).toBe(10);
+
+    const returned = await service.transferOrganizership(
+      10,
+      { password: 'OrgSecret123!', keepSelfAsGateStaff: true },
+      { id: 11, email: 'rohan@example.com', role: 'organizer' },
+    );
+    expect(returned).toMatchObject({
+      transferred: true,
+      newOrganizerId: 10,
+      previousOwnerNextRole: 'gate_staff',
+      transferredEventCount: 2,
+    });
+    expect(users[1].role).toBe('organizer');
+    expect(users[2].role).toBe('gate_staff');
+    expect(users[2].managedByAdminId).toBe(10);
+  });
+
+  it('supports organizer demoting/restoring gate staff, resetting staff password, and super admin restoring a demoted organizer with previous permissions & staff', async () => {
+    const orgPasswordHash = await bcrypt.hash('OrgSecret123!', 4);
+    const users: any[] = [
+      { id: 1, firstName: 'Root', lastName: 'Admin', email: 'root@example.com', role: 'super_admin', isActive: true },
+      {
+        id: 20,
+        firstName: 'Ananya',
+        lastName: 'Org',
+        email: 'ananya@example.com',
+        role: 'organizer',
+        isActive: true,
+        password: orgPasswordHash,
+        permissions: { ...DEFAULT_ORGANIZER_PERMISSIONS, canPermanentlyDelete: true, maxActiveEvents: 9 },
+      },
+      {
+        id: 21,
+        firstName: 'Kabir',
+        lastName: 'Gate',
+        email: 'kabir@example.com',
+        role: 'gate_staff',
+        isActive: true,
+        managedByAdminId: 20,
+        permissions: { canScanQr: true, canViewScanHistory: false, assignedEventIds: [50] },
+      },
+    ];
+    const events: any[] = [{ id: 50, name: 'Tech Conf', organizerId: 20 }];
+    const { service } = makeAdminServiceFixture({ users, events });
+    const orgActor = { id: 20, email: 'ananya@example.com', role: 'organizer' as const };
+
+    // Organizer resets gate staff password
+    await expect(
+      service.resetGateStaffPassword(
+        21,
+        { newPassword: 'StaffTemp123!', organizerPassword: 'Wrong' },
+        orgActor,
+      ),
+    ).rejects.toThrow('Incorrect organizer password');
+    const pwRes = await service.resetGateStaffPassword(
+      21,
+      { newPassword: 'StaffTemp123!', organizerPassword: 'OrgSecret123!' },
+      orgActor,
+    );
+    expect(pwRes.reset).toBe(true);
+    expect(await bcrypt.compare('StaffTemp123!', users[2].password)).toBe(true);
+
+    // Organizer demotes gate staff to Visitor and promotes them back to Gate Staff
+    await service.demoteGateStaff(21, orgActor);
+    expect(users[2].role).toBe('user');
+    expect(users[2].roleHistory?.previousRole).toBe('gate_staff');
+
+    const former = await service.listFormerGateTeam(orgActor);
+    expect(former.formerGateStaff).toHaveLength(1);
+    expect(former.formerGateStaff[0].id).toBe(21);
+
+    await service.restoreGateStaff(21, orgActor);
+    expect(users[2].role).toBe('gate_staff');
+    expect(users[2].managedByAdminId).toBe(20);
+    expect(users[2].permissions?.canViewScanHistory).toBe(false);
+    expect(users[2].permissions?.assignedEventIds).toEqual([50]);
+
+    // Super Admin demotes Organizer -> cascades Gate Staff, then restores Organizer with previous permissions & staff
+    const demotedOrg = await service.updateUserRole(20, { role: 'user' }, 1);
+    expect(demotedOrg.cascadedGateStaffCount).toBe(1);
+    expect(users[1].role).toBe('user');
+    expect(users[1].roleHistory?.previousRole).toBe('organizer');
+    expect(users[2].role).toBe('user');
+    expect(users[2].roleHistory?.demotedWithOrganizerId).toBe(20);
+
+    const restoredOrg = await service.updateUserRole(
+      20,
+      { role: 'organizer', restorePreviousPermissions: true, restorePreviousGateStaff: true },
+      1,
+    );
+    expect(restoredOrg.restoredPreviousPermissions).toBe(true);
+    expect(restoredOrg.restoredGateStaffCount).toBe(1);
+    expect(users[1].permissions?.canPermanentlyDelete).toBe(true);
+    expect(users[1].permissions?.maxActiveEvents).toBe(9);
+    expect(users[2].role).toBe('gate_staff');
+    expect(users[2].managedByAdminId).toBe(20);
   });
 });

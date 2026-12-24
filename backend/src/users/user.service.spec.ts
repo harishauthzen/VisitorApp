@@ -1,3 +1,5 @@
+import { BadRequestException } from '@nestjs/common';
+import bcrypt from 'bcrypt';
 import { describe, expect, it, vi } from 'vitest';
 import { UsersService } from './user.service.js';
 
@@ -41,6 +43,82 @@ describe('UsersService', () => {
       company: 'Analytical Engines',
     });
     expect(result).not.toHaveProperty('password');
+  });
+
+  it('allows saving profile details with an empty or omitted optional company name', async () => {
+    const user = {
+      id: 4,
+      publicId: 'USR-4K8M2P',
+      email: 'user@example.com',
+      phone: '+1234567890',
+      password: 'stored-hash',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      gender: 'Female',
+      city: 'London',
+      company: 'Old Co',
+    };
+    const userRepository = {
+      findOne: vi.fn().mockResolvedValue(user),
+      save: vi.fn().mockImplementation(async (value) => value),
+    };
+    const service = new UsersService(userRepository as any, {} as any);
+
+    const result = await service.addDetails(4, {
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      gender: 'Female',
+      city: 'London',
+      company: '   ',
+    });
+
+    expect(result.company).toBeNull();
+  });
+
+  it('verifies current password before changing password and rejects mismatches or reuse', async () => {
+    const oldHash = await bcrypt.hash('OldPassword123', 4);
+    const user = {
+      id: 7,
+      email: 'ada@example.com',
+      password: oldHash,
+    };
+    const userRepository = {
+      findOne: vi.fn().mockResolvedValue(user),
+      save: vi.fn().mockImplementation(async (value) => value),
+    };
+    const service = new UsersService(userRepository as any, {} as any);
+
+    await expect(
+      service.changePassword(7, {
+        currentPassword: 'WrongPassword',
+        newPassword: 'NewPassword123',
+        confirmPassword: 'NewPassword123',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.changePassword(7, {
+        currentPassword: 'OldPassword123',
+        newPassword: 'NewPassword123',
+        confirmPassword: 'DifferentPassword123',
+      }),
+    ).rejects.toThrow('New password and confirm password do not match');
+
+    await expect(
+      service.changePassword(7, {
+        currentPassword: 'OldPassword123',
+        newPassword: 'OldPassword123',
+        confirmPassword: 'OldPassword123',
+      }),
+    ).rejects.toThrow('New password must be different from your current password');
+
+    const updated = await service.changePassword(7, {
+      currentPassword: 'OldPassword123',
+      newPassword: 'NewPassword123',
+      confirmPassword: 'NewPassword123',
+    });
+    expect(updated.success).toBe(true);
+    expect(await bcrypt.compare('NewPassword123', user.password)).toBe(true);
   });
 
   it('returns qrToken and event location only for confirmed registration details', async () => {

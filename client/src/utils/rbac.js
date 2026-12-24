@@ -4,6 +4,7 @@ export const DEFAULT_ORGANIZER_PERMISSIONS = {
   maxActiveEvents: null,
   canUseTimeSlots: true,
   canUseDynamicPricing: true,
+  canManageHighlights: true,
   canScanQr: true,
   canViewScanHistory: true,
   canDeleteRecords: true,
@@ -17,6 +18,7 @@ export const DEFAULT_GATE_STAFF_PERMISSIONS = {
   maxActiveEvents: 0,
   canUseTimeSlots: false,
   canUseDynamicPricing: false,
+  canManageHighlights: false,
   canScanQr: true,
   canViewScanHistory: true,
   canDeleteRecords: false,
@@ -31,10 +33,11 @@ export const FULL_SUPER_ADMIN_PERMISSIONS = {
   maxActiveEvents: null,
   canUseTimeSlots: true,
   canUseDynamicPricing: true,
-  canScanQr: true,
-  canViewScanHistory: true,
+  canManageHighlights: false,
+  canScanQr: false,
+  canViewScanHistory: false,
   canDeleteRecords: true,
-  canDeleteScanHistory: true,
+  canDeleteScanHistory: false,
   canPermanentlyDelete: true,
 }
 
@@ -55,6 +58,21 @@ export const PERMISSION_GROUPS = [
     ],
   },
   {
+    title: 'Entry & check-in tools',
+    items: [
+      {
+        key: 'canScanQr',
+        label: 'QR scanner & entry check-in',
+        hint: 'Allow scanning visitor QR codes, verifying tokens, and managing gate staff.',
+      },
+      {
+        key: 'canViewScanHistory',
+        label: 'QR scan history & analytics',
+        hint: 'Allow viewing scan counts, check-in progress, and check-in history logs.',
+      },
+    ],
+  },
+  {
     title: 'Advanced event features',
     items: [
       {
@@ -67,20 +85,10 @@ export const PERMISSION_GROUPS = [
         label: 'Capacity-based dynamic pricing',
         hint: 'Allow enabling automatic capacity pricing tiers (+5% / +10% / +15%).',
       },
-    ],
-  },
-  {
-    title: 'Entry & check-in tools',
-    items: [
       {
-        key: 'canScanQr',
-        label: 'QR scanner & entry check-in',
-        hint: 'Allow scanning visitor QR codes, verifying tokens, and managing gate staff.',
-      },
-      {
-        key: 'canViewScanHistory',
-        label: 'QR scan history & analytics',
-        hint: 'Allow viewing scan counts, check-in progress, and check-in history logs.',
+        key: 'canManageHighlights',
+        label: 'Sponsors, Chief Guests & Celebrities',
+        hint: 'Allow enabling and curating sponsor, chief guest, anchor, and celebrity showcases on events.',
       },
     ],
   },
@@ -183,6 +191,10 @@ export function getEffectivePermissions(role, permissions) {
       typeof source.canUseDynamicPricing === 'boolean'
         ? source.canUseDynamicPricing
         : DEFAULT_ORGANIZER_PERMISSIONS.canUseDynamicPricing,
+    canManageHighlights:
+      typeof source.canManageHighlights === 'boolean'
+        ? source.canManageHighlights
+        : DEFAULT_ORGANIZER_PERMISSIONS.canManageHighlights,
     canScanQr:
       typeof source.canScanQr === 'boolean'
         ? source.canScanQr

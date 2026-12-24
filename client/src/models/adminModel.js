@@ -266,6 +266,28 @@ export const adminModel = {
     return request('/admin/platform/overview', { token, cache: 'no-store' })
   },
 
+  getPlatformSettings(token) {
+    return request('/admin/platform/settings', { token, cache: 'no-store' })
+  },
+
+  updatePlatformSettings(payload, token) {
+    return request('/admin/platform/settings', {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async getAuditLogs(token, filters = {}) {
+    const params = new URLSearchParams()
+    if (filters.action && filters.action !== 'all') params.set('action', filters.action)
+    if (filters.search) params.set('search', filters.search)
+    if (filters.page) params.set('page', String(filters.page))
+    if (filters.limit) params.set('limit', String(filters.limit))
+    const query = params.toString() ? `?${params.toString()}` : ''
+    return request(`/admin/audit-logs${query}`, { token, cache: 'no-store' })
+  },
+
   async getOrganizers(token) {
     const result = await request('/admin/organizers', { token, cache: 'no-store' })
     return Array.isArray(result) ? result : []
@@ -275,6 +297,14 @@ export const adminModel = {
     return request('/admin/organizers', {
       token,
       method: 'POST',
+      body: JSON.stringify(details),
+    })
+  },
+
+  updateOrganizerProfile(organizerId, details, token) {
+    return request(`/admin/organizers/${organizerId}`, {
+      token,
+      method: 'PATCH',
       body: JSON.stringify(details),
     })
   },
@@ -307,11 +337,28 @@ export const adminModel = {
     })
   },
 
-  updateUserStatus(userId, isActive, token) {
+  updateUserStatus(userId, isActive, token, options) {
+    const opts = typeof options === 'string'
+      ? { password: options }
+      : (options && typeof options === 'object' ? options : {})
     return request(`/admin/users/${userId}/status`, {
       token,
       method: 'PATCH',
-      body: JSON.stringify({ isActive }),
+      body: JSON.stringify({
+        isActive,
+        ...(opts.password !== undefined ? { password: opts.password } : {}),
+        ...(opts.reactivateGateStaff !== undefined
+          ? { reactivateGateStaff: Boolean(opts.reactivateGateStaff) }
+          : {}),
+      }),
+    })
+  },
+
+  resetUserPassword(userId, payload, token) {
+    return request(`/admin/users/${userId}/reset-password`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     })
   },
 
@@ -338,6 +385,18 @@ export const adminModel = {
     return Array.isArray(result) ? result : []
   },
 
+  async getFormerGateTeam(token) {
+    try {
+      const result = await request('/admin/gate-staff/former', { token, cache: 'no-store' })
+      return {
+        previousOrganizer: result?.previousOrganizer || null,
+        formerGateStaff: Array.isArray(result?.formerGateStaff) ? result.formerGateStaff : [],
+      }
+    } catch {
+      return { previousOrganizer: null, formerGateStaff: [] }
+    }
+  },
+
   createGateStaff(details, token) {
     return request('/admin/gate-staff', {
       token,
@@ -351,6 +410,102 @@ export const adminModel = {
       token,
       method: 'PATCH',
       body: JSON.stringify(details),
+    })
+  },
+
+  demoteGateStaff(staffId, token) {
+    return request(`/admin/gate-staff/${staffId}/demote`, {
+      token,
+      method: 'PATCH',
+    })
+  },
+
+  restoreGateStaff(userId, token) {
+    return request(`/admin/gate-staff/${userId}/restore-staff`, {
+      token,
+      method: 'POST',
+    })
+  },
+
+  resetGateStaffPassword(staffId, details, token) {
+    return request(`/admin/gate-staff/${staffId}/reset-password`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(details),
+    })
+  },
+
+  transferOrganizership(staffId, details, token) {
+    return request(`/admin/gate-staff/${staffId}/transfer-ownership`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify(details),
+    })
+  },
+
+  verifyHighlightsPassword(password, token) {
+    return request('/events/highlights/verify-password', {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    })
+  },
+
+  toggleEventHighlightsFeature(eventId, { enabled, password }, token) {
+    return request(`/events/${eventId}/highlights-feature`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify({
+        enabled: Boolean(enabled),
+        ...(password !== undefined ? { password } : {}),
+      }),
+    })
+  },
+
+  getEventHighlights(eventId, token) {
+    return request(`/events/${eventId}/highlights`, {
+      token,
+      cache: 'no-store',
+    })
+  },
+
+  createEventHighlight(eventId, details, token) {
+    return request(`/events/${eventId}/highlights`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify(details),
+    })
+  },
+
+  updateEventHighlight(eventId, highlightId, details, token) {
+    return request(`/events/${eventId}/highlights/${highlightId}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(details),
+    })
+  },
+
+  uploadEventHighlightImage(eventId, highlightId, file, token) {
+    const formData = new FormData()
+    formData.append('image', file)
+    return request(`/events/${eventId}/highlights/${highlightId}/image`, {
+      token,
+      method: 'POST',
+      body: formData,
+    })
+  },
+
+  removeEventHighlightImage(eventId, highlightId, token) {
+    return request(`/events/${eventId}/highlights/${highlightId}/image`, {
+      token,
+      method: 'DELETE',
+    })
+  },
+
+  deleteEventHighlight(eventId, highlightId, token) {
+    return request(`/events/${eventId}/highlights/${highlightId}`, {
+      token,
+      method: 'DELETE',
     })
   },
 }

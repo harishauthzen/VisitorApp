@@ -11,12 +11,17 @@ describe('AdminController', () => {
   let controller: AdminController;
   const adminServiceMock = {
     getPlatformOverview: vi.fn(),
+    getPlatformSettings: vi.fn(),
+    updatePlatformSettings: vi.fn(),
+    listAuditLogs: vi.fn(),
     listOrganizers: vi.fn(),
     createOrganizer: vi.fn(),
+    updateOrganizerProfile: vi.fn(),
     updateOrganizerPermissions: vi.fn(),
     listUsers: vi.fn(),
     updateUserRole: vi.fn(),
     updateUserStatus: vi.fn(),
+    resetUserPassword: vi.fn(),
   };
 
   beforeEach(async () => {
@@ -58,22 +63,42 @@ describe('AdminController', () => {
 
     expect(
       Reflect.getMetadata(ROLES_KEY, AdminController.prototype.listGateStaff),
-    ).toEqual(['organizer', 'super_admin']);
+    ).toEqual(['organizer']);
     expect(
       Reflect.getMetadata(ROLES_KEY, AdminController.prototype.createGateStaff),
-    ).toEqual(['organizer', 'super_admin']);
+    ).toEqual(['organizer']);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.listFormerGateTeam),
+    ).toEqual(['organizer']);
     expect(
       Reflect.getMetadata(ROLES_KEY, AdminController.prototype.updateGateStaff),
-    ).toEqual(['organizer', 'super_admin']);
+    ).toEqual(['organizer']);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.demoteGateStaff),
+    ).toEqual(['organizer']);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.restoreGateStaff),
+    ).toEqual(['organizer']);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.resetGateStaffPassword),
+    ).toEqual(['organizer']);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, AdminController.prototype.transferOrganizership),
+    ).toEqual(['organizer']);
 
     const superAdminOnlyMethods = [
       'getPlatformOverview',
+      'getPlatformSettings',
+      'updatePlatformSettings',
+      'listAuditLogs',
       'listOrganizers',
       'createOrganizer',
+      'updateOrganizerProfile',
       'updateOrganizerPermissions',
       'listUsers',
       'updateUserRole',
       'updateUserStatus',
+      'resetUserPassword',
     ] as const;
 
     for (const method of superAdminOnlyMethods) {

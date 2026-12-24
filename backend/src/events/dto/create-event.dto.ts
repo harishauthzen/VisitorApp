@@ -68,6 +68,15 @@ export class CreateEventDto {
   dynamicPricingEnabled?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  highlightsEnabled?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  highlightsPassword?: string;
+
+  @IsOptional()
   @IsInt()
   @Min(1)
   organizerId?: number;

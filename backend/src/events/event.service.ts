@@ -7,29 +7,41 @@ import {
   OnModuleDestroy,
   OnModuleInit,
   Optional,
+  ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import bcrypt from 'bcrypt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, IsNull, LessThanOrEqual, Not, Repository } from 'typeorm';
 import { CreateEventDto } from './dto/create-event.dto.js';
 import { CreateEventPassDto } from './dto/create-event-pass.dto.js';
 import { CreateRegistrationDto } from './dto/create-registration.dto.js';
 import { CreateEventTimeSlotDto } from './dto/create-event-time-slot.dto.js';
+import {
+  CreateEventHighlightDto,
+  ToggleEventHighlightsDto,
+  UpdateEventHighlightDto,
+} from './dto/event-highlight.dto.js';
 import { EventEntity } from './event.entity.js';
 import { EventPass } from './event-pass.entity.js';
 import { EventRegistration } from './event-registration.entity.js';
 import { EventTimeSlot } from './event-time-slot.entity.js';
+import { EventHighlight } from './event-highlight.entity.js';
 import {
   QrScanHistory,
   type QrScanResult,
   type QrVerificationMethod,
 } from './qr-scan-history.entity.js';
 import { User } from '../users/user.entity.js';
+import { PlatformSettings } from '../admin/platform-settings.entity.js';
+import { AdminAuditLog } from '../admin/admin-audit-log.entity.js';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { getFinalUnitPrice, getPriceIncreasePercent } from './pricing-policy.js';
 import {
   deleteStoredEventImage,
   uploadEventImageToCloudinary,
+  uploadHighlightImageToCloudinary,
   type UploadedEventImageFile,
 } from './event-media.util.js';
 import {
@@ -75,6 +87,15 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @InjectRepository(User)
     private readonly userRepository?: Repository<User>,
+    @Optional()
+    @InjectRepository(EventHighlight)
+    private readonly highlightRepository?: Repository<EventHighlight>,
+    @Optional()
+    @InjectRepository(PlatformSettings)
+    private readonly platformSettingsRepository?: Repository<PlatformSettings>,
+    @Optional()
+    @InjectRepository(AdminAuditLog)
+    private readonly auditLogRepository?: Repository<AdminAuditLog>,
   ) { }
 
   onModuleInit(): void {
@@ -103,6 +124,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       { table: 'event_passes', prefix: PUBLIC_ID_PREFIXES.pass },
       { table: 'event_registrations', prefix: PUBLIC_ID_PREFIXES.registration },
       { table: 'qr_scan_history', prefix: PUBLIC_ID_PREFIXES.scan },
+      { table: 'event_highlights', prefix: PUBLIC_ID_PREFIXES.highlight },
     ];
 
     for (const target of targets) {
@@ -298,23 +320,35 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
     if (role === 'gate_staff') {
       const assignedIds = normalizeAssignedEventIds(actor.permissions?.assignedEventIds);
-      if (assignedIds && assignedIds.length > 0) {
-        return assignedIds;
-      }
       if (actor.managedByAdminId && this.eventRepository) {
         if (this.userRepository) {
           const manager = await this.userRepository.findOne({
             where: { id: actor.managedByAdminId },
           });
-          if (manager && normalizeUserRole(manager.role) === 'super_admin') {
-            return null;
+          if (!manager || manager.isActive === false) {
+            return [];
+          }
+          const managerRole = normalizeUserRole(manager.role);
+          if (managerRole === 'super_admin') {
+            return assignedIds && assignedIds.length > 0 ? assignedIds : null;
+          }
+          if (managerRole !== 'organizer') {
+            return [];
           }
         }
         const owned = await this.eventRepository.find({
           withDeleted: true,
           where: { organizerId: actor.managedByAdminId },
         });
-        return owned.map((event) => event.id);
+        const ownedIds = owned.map((event) => event.id);
+        if (assignedIds && assignedIds.length > 0) {
+          const ownedSet = new Set(ownedIds);
+          return assignedIds.filter((id) => ownedSet.has(id));
+        }
+        return ownedIds;
+      }
+      if (assignedIds && assignedIds.length > 0) {
+        return assignedIds;
       }
       return [];
     }
@@ -367,6 +401,16 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (options.dynamicPricingEnabled === true && !permissions.canUseDynamicPricing) {
       throw new ForbiddenException(
         'Your organizer account is not permitted to use dynamic pricing.',
+      );
+    }
+  }
+
+  private assertOrganizerCanManageHighlights(actor?: ActorContext): void {
+    if (!this.isOrganizerScope(actor)) return;
+    const permissions = normalizeOrganizerPermissions(actor!.permissions);
+    if (!permissions.canManageHighlights) {
+      throw new ForbiddenException(
+        'Your organizer account is not permitted to manage Sponsors & Guests. Contact the platform administrator.',
       );
     }
   }
@@ -425,7 +469,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       if (target.isActive === false) {
         throw new BadRequestException('Cannot assign an event to a suspended account');
       }
-      if (!isStaffRole(target.role)) {
+      const targetRole = normalizeUserRole(target.role);
+      if (targetRole !== 'organizer' && targetRole !== 'super_admin') {
         throw new BadRequestException(
           'Events can only be assigned to an organizer or super admin account',
         );
@@ -474,6 +519,10 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       isSoldOut: state.isSoldOut,
       timeSlotsEnabled: event.timeSlotsEnabled,
       dynamicPricingEnabled: event.dynamicPricingEnabled,
+      highlightsEnabled: Boolean(event.highlightsEnabled),
+      highlightsCount: Array.isArray(event.highlights)
+        ? event.highlights.filter((item) => item.isActive !== false).length
+        : 0,
       cardImageUrl: event.cardImageUrl ?? null,
       bannerImageUrl: event.bannerImageUrl ?? null,
       organizerId: event.organizerId ?? null,
@@ -531,20 +580,40 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
     const organizerId = await this.resolveAssignableOrganizerId(dto.organizerId, actor);
     const timeZone = this.validateTimeZone(dto.timeZone ?? 'UTC');
+    const {
+      highlightsEnabled: rawHighlightsEnabled,
+      highlightsPassword,
+      ...safeCreateDto
+    } = dto;
+
+    let highlightsEnabled = false;
+    if (rawHighlightsEnabled === true) {
+      if (!this.isOrganizerScope(actor)) {
+        throw new ForbiddenException(
+          'Only event organizers can enable Sponsors & Guests',
+        );
+      }
+      this.assertOrganizerCanManageHighlights(actor);
+      await this.verifyActorPassword(actor!, highlightsPassword);
+      highlightsEnabled = true;
+    }
+
     const event = this.eventRepository.create({
-      ...dto,
+      ...safeCreateDto,
       organizerId,
       bookingStartDate,
       bookingEndDate,
       bookingMode: normalizeBookingMode(bookingMode),
       isPublished,
       timeZone,
+      highlightsEnabled,
     });
     event.isActive = end > new Date();
 
     const saved = await this.eventRepository.save(event);
     return {
       ...saved,
+      highlightsEnabled: Boolean(saved.highlightsEnabled),
       ...resolveEventState(saved),
     };
   }
@@ -557,7 +626,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
 
     await this.deactivateExpiredEvents();
-    const relations = { passes: true, timeSlots: true, organizer: true } as any;
+    const relations = { passes: true, timeSlots: true, organizer: true, highlights: true } as any;
     const scopedIds = options.includeUnpublished
       ? await this.getScopedEventIds(options.actor)
       : null;
@@ -599,7 +668,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       where,
       relations: {
         passes: true,
-      },
+        organizer: true,
+      } as any,
       order: {
         deletedAt: 'DESC',
       },
@@ -621,6 +691,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         endDate: event.endDate,
         isActive: event.isActive,
         organizerId: event.organizerId ?? null,
+        organizerPublicId: event.organizer?.publicId ?? null,
+        organizerName: this.formatStaffDisplayName(event.organizer),
         deletedAt: event.deletedAt,
       }));
   }
@@ -636,7 +708,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     const where = this.buildEventWhere(idOrPublicId);
     await this.expirePendingRegistrations();
     await this.deactivateExpiredEvents();
-    const relations = { passes: true, timeSlots: true, organizer: true } as any;
+    const relations = { passes: true, timeSlots: true, organizer: true, highlights: true } as any;
     const event = await this.eventRepository.findOne({
       where,
       relations,
@@ -651,11 +723,22 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
 
     const state = resolveEventState(event);
+    const sortedHighlights = [...(event.highlights ?? [])]
+      .sort((a, b) => (a.sortOrder - b.sortOrder) || (a.id - b.id))
+      .map((item) => this.serializeHighlight(item));
+    const visibleHighlights = options.includeUnpublished
+      ? sortedHighlights
+      : event.highlightsEnabled
+        ? sortedHighlights.filter((item) => item.isActive)
+        : [];
 
     return {
       ...event,
       ...state,
       publicId: event.publicId ?? null,
+      highlightsEnabled: Boolean(event.highlightsEnabled),
+      highlights: visibleHighlights,
+      highlightsCount: sortedHighlights.filter((item) => item.isActive).length,
       cardImageUrl: event.cardImageUrl ?? null,
       bannerImageUrl: event.bannerImageUrl ?? null,
       organizerId: event.organizerId ?? null,
@@ -952,7 +1035,11 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return this.passRepository.save(pass);
   }
 
-  async reassignEventOrganizer(eventIdOrPublicId: number | string, organizerId: number) {
+  async reassignEventOrganizer(
+    eventIdOrPublicId: number | string,
+    organizerId: number,
+    actor?: ActorContext,
+  ) {
     if (!this.eventRepository) {
       throw new Error('Event repository is not configured');
     }
@@ -963,6 +1050,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     if (!event) {
       throw new NotFoundException('Event not found');
     }
+    const previousOrganizerId = event.organizerId ?? null;
     const resolvedOrganizerId = await this.resolveAssignableOrganizerId(organizerId);
     event.organizerId = resolvedOrganizerId;
     const saved = await this.eventRepository.save(event);
@@ -971,6 +1059,53 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         ? await this.userRepository.findOne({ where: { id: resolvedOrganizerId } })
         : null;
     saved.organizer = organizer;
+
+    // Strip the reassigned event from any previous organizer's gate staff explicit assignedEventIds
+    if (
+      previousOrganizerId
+      && previousOrganizerId !== resolvedOrganizerId
+      && this.userRepository
+      && typeof this.userRepository.find === 'function'
+    ) {
+      const prevStaffList = await this.userRepository.find({
+        where: { managedByAdminId: previousOrganizerId },
+      });
+      for (const staff of prevStaffList) {
+        if (normalizeUserRole(staff.role) !== 'gate_staff') continue;
+        const currentAssigned = normalizeAssignedEventIds(staff.permissions?.assignedEventIds);
+        if (currentAssigned && currentAssigned.includes(saved.id)) {
+          const remaining = currentAssigned.filter((id) => id !== saved.id);
+          staff.permissions = {
+            ...(staff.permissions as any),
+            assignedEventIds: remaining.length > 0 ? remaining : null,
+          };
+          await this.userRepository.save(staff);
+        }
+      }
+    }
+    if (this.auditLogRepository && actor) {
+      try {
+        const entry = this.auditLogRepository.create({
+          actorId: actor.id,
+          actorEmail: actor.email ?? null,
+          actorName: null,
+          actorRole: normalizeUserRole(actor.role) ?? 'super_admin',
+          action: 'event_reassigned',
+          targetType: 'event',
+          targetId: saved.id,
+          targetPublicId: saved.publicId ?? null,
+          targetLabel: saved.name,
+          summary: `Reassigned event "${saved.name}" to ${this.formatStaffDisplayName(organizer) ?? `user #${resolvedOrganizerId}`}`,
+          metadata: {
+            previousOrganizerId,
+            nextOrganizerId: resolvedOrganizerId,
+          },
+        });
+        await this.auditLogRepository.save(entry);
+      } catch (error) {
+        this.logger.warn('Failed to write event reassignment audit log', error);
+      }
+    }
     return this.serializeEventSummary(saved);
   }
 
@@ -1158,6 +1293,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       bookingMode: rawBookingMode,
       isPublished: rawIsPublished,
       organizerId: rawOrganizerId,
+      highlightsEnabled: _ignoredHighlightsEnabled,
+      highlightsPassword: _ignoredHighlightsPassword,
       ...restDto
     } = dto;
 
@@ -1250,8 +1387,10 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         deletedAt: Not(IsNull()),
       },
       relations: {
-        event: true,
-      },
+        event: {
+          organizer: true,
+        },
+      } as any,
       order: {
         deletedAt: 'DESC',
       },
@@ -1270,6 +1409,9 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         eventId: pass.eventId,
         eventPublicId: pass.event?.publicId ?? null,
         eventName: pass.event?.name ?? 'Deleted event',
+        organizerId: pass.event?.organizerId ?? null,
+        organizerPublicId: pass.event?.organizer?.publicId ?? null,
+        organizerName: this.formatStaffDisplayName(pass.event?.organizer),
         deletedAt: pass.deletedAt,
         deletedWithEvent: pass.deletedWithEvent,
         deletionType: pass.deletedWithEvent
@@ -1584,6 +1726,28 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Quantity must be at least 1');
     }
 
+    let bookingHoldMinutes = 15;
+    if (this.platformSettingsRepository) {
+      const settings = await this.platformSettingsRepository.findOne({ where: { id: 1 } });
+      if (settings?.bookingsPaused) {
+        throw new ServiceUnavailableException(
+          settings.maintenanceNotice?.trim()
+            || 'Ticket bookings are temporarily paused for platform maintenance. Please try again shortly.',
+        );
+      }
+      if (
+        settings?.maxTicketsPerBooking
+        && dto.quantity > settings.maxTicketsPerBooking
+      ) {
+        throw new BadRequestException(
+          `You can book at most ${settings.maxTicketsPerBooking} ticket${settings.maxTicketsPerBooking === 1 ? '' : 's'} per registration`,
+        );
+      }
+      if (settings?.bookingHoldMinutes && settings.bookingHoldMinutes >= 5) {
+        bookingHoldMinutes = settings.bookingHoldMinutes;
+      }
+    }
+
     const eventWhere = this.buildEventWhere(dto.eventId);
     await this.expirePendingRegistrations();
 
@@ -1712,7 +1876,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         await timeSlotRepository.save(timeSlot);
       }
 
-      const defaultHoldUntil = now.getTime() + 15 * 60 * 1000;
+      const defaultHoldUntil = now.getTime() + bookingHoldMinutes * 60 * 1000;
       const eventEndMs = new Date(event.endDate).getTime();
       const slotEndMs = timeSlot
         ? this.localDateTimeToUtc(timeSlot.slotDate, timeSlot.endTime, timeZone).getTime()
@@ -1809,7 +1973,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
     const registrations = await this.registrationRepository.find({
       ...(ownedIds ? { where: { eventId: In(ownedIds) } } : {}),
-      relations: { event: true, pass: true, timeSlot: true } as any,
+      relations: { event: { organizer: true }, pass: true, timeSlot: true } as any,
       order: { createdAt: 'DESC' },
     });
 
@@ -1835,6 +1999,9 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       amount: registration.amount,
       basePriceSnapshot: registration.basePriceSnapshot,
       priceIncreasePercentSnapshot: registration.priceIncreasePercentSnapshot,
+      organizerId: registration.event?.organizerId ?? null,
+      organizerPublicId: registration.event?.organizer?.publicId ?? null,
+      organizerName: this.formatStaffDisplayName(registration.event?.organizer),
       passName:
         (registration.passNameSnapshot &&
           registration.passNameSnapshot !== 'Deleted pass'
@@ -1893,9 +2060,11 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         deletedAt: Not(IsNull()),
       },
       relations: {
-        event: true,
+        event: {
+          organizer: true,
+        },
         pass: true,
-      },
+      } as any,
       order: {
         deletedAt: 'DESC',
       },
@@ -1914,6 +2083,9 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           registration.eventNameSnapshot ??
           registration.event?.name ??
           'Deleted event',
+        organizerId: registration.event?.organizerId ?? null,
+        organizerPublicId: registration.event?.organizer?.publicId ?? null,
+        organizerName: this.formatStaffDisplayName(registration.event?.organizer),
         passName:
           (registration.passNameSnapshot !== 'Deleted pass'
             ? registration.passNameSnapshot
@@ -1960,6 +2132,31 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           withDeleted: true,
         });
         expectedEventName = expectedEvent?.name ?? null;
+      }
+    }
+
+    if (this.isGateStaffScope(actor) && actor?.managedByAdminId && this.userRepository) {
+      const manager = await this.userRepository.findOne({
+        where: { id: actor.managedByAdminId },
+      });
+      if (!manager || manager.isActive === false) {
+        throw new ForbiddenException(
+          'Your managing organizer account is currently inactive. QR check-in is disabled.',
+        );
+      }
+      const managerRole = normalizeUserRole(manager.role);
+      if (managerRole !== 'organizer' && managerRole !== 'super_admin') {
+        throw new ForbiddenException(
+          'Your managing account no longer has organizer privileges for QR check-in.',
+        );
+      }
+      if (
+        managerRole === 'organizer'
+        && !normalizeOrganizerPermissions(manager.permissions).canScanQr
+      ) {
+        throw new ForbiddenException(
+          'QR scanning has been disabled for your managing organizer account.',
+        );
       }
     }
 
@@ -3828,6 +4025,314 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+
+  private serializeHighlight(item: EventHighlight) {
+    return {
+      id: item.id,
+      publicId: item.publicId ?? null,
+      eventId: item.eventId,
+      category: item.category,
+      name: item.name,
+      roleTitle: item.roleTitle ?? null,
+      description: item.description ?? null,
+      imageUrl: item.imageUrl ?? null,
+      sortOrder: item.sortOrder ?? 0,
+      isActive: item.isActive !== false,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    };
+  }
+
+  private async verifyActorPassword(actor: ActorContext, rawPassword?: string): Promise<void> {
+    const password = typeof rawPassword === 'string' ? rawPassword : '';
+    if (!password.trim()) {
+      throw new BadRequestException('Please enter your account password to verify this action');
+    }
+    if (!this.userRepository) {
+      throw new Error('User repository is not configured');
+    }
+    const user = await this.userRepository.findOne({
+      where: { id: actor.id },
+      select: { id: true, email: true, password: true, isActive: true },
+    });
+    if (!user || !user.password || user.isActive === false) {
+      throw new UnauthorizedException('Unable to verify your account credentials');
+    }
+    const matched = await bcrypt.compare(password, user.password);
+    if (!matched) {
+      throw new UnauthorizedException('Incorrect account password. Verification failed.');
+    }
+  }
+
+  async verifyOrganizerHighlightsPassword(actor: ActorContext, password: string) {
+    if (!this.isOrganizerScope(actor)) {
+      throw new ForbiddenException('Only event organizers can enable Sponsors & Guests');
+    }
+    this.assertOrganizerCanManageHighlights(actor);
+    await this.verifyActorPassword(actor, password);
+    return { verified: true as const };
+  }
+
+  private assertEventNotEndedForHighlights(event: EventEntity): void {
+    const state = resolveEventState(event);
+    if (state.eventPhase === 'ended') {
+      throw new BadRequestException(
+        'This event has already ended. Sponsors & Guests cannot be enabled or modified on past events.',
+      );
+    }
+  }
+
+  async toggleEventHighlightsFeature(
+    eventIdOrPublicId: number | string,
+    dto: ToggleEventHighlightsDto,
+    actor: ActorContext,
+  ) {
+    if (!this.eventRepository) {
+      throw new Error('Event repository is not configured');
+    }
+    if (!this.isOrganizerScope(actor)) {
+      throw new ForbiddenException('Only event organizers can manage Sponsors & Guests');
+    }
+    this.assertOrganizerCanManageHighlights(actor);
+
+    const event = await this.eventRepository.findOne({
+      where: this.buildEventWhere(eventIdOrPublicId),
+      relations: { passes: true, timeSlots: true, organizer: true, highlights: true } as any,
+    });
+    if (!event) {
+      throw new NotFoundException('Event not found');
+    }
+    this.assertEventOwnership(event, actor);
+    this.assertEventNotEndedForHighlights(event);
+
+    const nextEnabled = Boolean(dto.enabled);
+    if (nextEnabled && !event.highlightsEnabled) {
+      await this.verifyActorPassword(actor, dto.password);
+    }
+
+    event.highlightsEnabled = nextEnabled;
+    const saved = await this.eventRepository.save(event);
+    return this.serializeEventSummary(saved);
+  }
+
+  private async findOrganizerEventForHighlights(
+    eventIdOrPublicId: number | string,
+    actor: ActorContext,
+    requireEnabled = true,
+    requireNotEnded = true,
+  ): Promise<EventEntity> {
+    if (!this.eventRepository) {
+      throw new Error('Event repository is not configured');
+    }
+    if (!this.isOrganizerScope(actor)) {
+      throw new ForbiddenException('Only event organizers can manage Sponsors & Guests');
+    }
+    if (requireEnabled) {
+      this.assertOrganizerCanManageHighlights(actor);
+    }
+    const event = await this.eventRepository.findOne({
+      where: this.buildEventWhere(eventIdOrPublicId),
+    });
+    if (!event) {
+      throw new NotFoundException('Event not found');
+    }
+    this.assertEventOwnership(event, actor);
+    if (requireNotEnded) {
+      this.assertEventNotEndedForHighlights(event);
+    }
+    if (requireEnabled && !event.highlightsEnabled) {
+      throw new ForbiddenException(
+        'Enable the Sponsors & Guests feature on this event (with password verification) before adding entries',
+      );
+    }
+    return event;
+  }
+
+  private buildHighlightWhere(
+    highlightIdOrPublicId: number | string,
+    eventId: number,
+  ): { id: number; eventId: number } | { publicId: string; eventId: number } {
+    const parsed = parseEntityIdentifier(highlightIdOrPublicId, PUBLIC_ID_PREFIXES.highlight);
+    return parsed.id !== undefined
+      ? { id: parsed.id, eventId }
+      : { publicId: parsed.publicId!, eventId };
+  }
+
+  async getEventHighlights(eventIdOrPublicId: number | string, actor: ActorContext) {
+    if (!this.highlightRepository) {
+      throw new Error('Event highlight repository is not configured');
+    }
+    const event = await this.findOrganizerEventForHighlights(
+      eventIdOrPublicId,
+      actor,
+      false,
+      false,
+    );
+    const items = await this.highlightRepository.find({
+      where: { eventId: event.id },
+      order: { sortOrder: 'ASC', id: 'ASC' },
+    });
+    return {
+      eventId: event.id,
+      eventPublicId: event.publicId ?? null,
+      eventName: event.name,
+      highlightsEnabled: Boolean(event.highlightsEnabled),
+      items: items.map((item) => this.serializeHighlight(item)),
+    };
+  }
+
+  async createEventHighlight(
+    eventIdOrPublicId: number | string,
+    dto: CreateEventHighlightDto,
+    actor: ActorContext,
+  ) {
+    if (!this.highlightRepository) {
+      throw new Error('Event highlight repository is not configured');
+    }
+    const event = await this.findOrganizerEventForHighlights(eventIdOrPublicId, actor, true);
+    const trimmedName = dto.name.trim();
+    if (!trimmedName) {
+      throw new BadRequestException('Name is required');
+    }
+
+    const existingCount = await this.highlightRepository.count({
+      where: { eventId: event.id },
+    });
+
+    const item = this.highlightRepository.create({
+      eventId: event.id,
+      category: dto.category,
+      name: trimmedName,
+      roleTitle: dto.roleTitle?.trim() || null,
+      description: dto.description?.trim() || null,
+      sortOrder: dto.sortOrder ?? existingCount,
+      isActive: dto.isActive ?? true,
+    });
+    const saved = await this.highlightRepository.save(item);
+    return this.serializeHighlight(saved);
+  }
+
+  async updateEventHighlight(
+    eventIdOrPublicId: number | string,
+    highlightIdOrPublicId: number | string,
+    dto: UpdateEventHighlightDto,
+    actor: ActorContext,
+  ) {
+    if (!this.highlightRepository) {
+      throw new Error('Event highlight repository is not configured');
+    }
+    const event = await this.findOrganizerEventForHighlights(eventIdOrPublicId, actor, true);
+    const item = await this.highlightRepository.findOne({
+      where: this.buildHighlightWhere(highlightIdOrPublicId, event.id),
+    });
+    if (!item) {
+      throw new NotFoundException('Sponsor or guest entry not found');
+    }
+
+    if (dto.category !== undefined) item.category = dto.category;
+    if (dto.name !== undefined) {
+      const trimmed = dto.name.trim();
+      if (!trimmed) throw new BadRequestException('Name cannot be empty');
+      item.name = trimmed;
+    }
+    if (dto.roleTitle !== undefined) {
+      item.roleTitle = dto.roleTitle.trim() || null;
+    }
+    if (dto.description !== undefined) {
+      item.description = dto.description.trim() || null;
+    }
+    if (dto.sortOrder !== undefined) item.sortOrder = dto.sortOrder;
+    if (dto.isActive !== undefined) item.isActive = dto.isActive;
+
+    const saved = await this.highlightRepository.save(item);
+    return this.serializeHighlight(saved);
+  }
+
+  async uploadEventHighlightImage(
+    eventIdOrPublicId: number | string,
+    highlightIdOrPublicId: number | string,
+    file: UploadedEventImageFile | undefined,
+    actor: ActorContext,
+  ) {
+    if (!this.highlightRepository) {
+      throw new Error('Event highlight repository is not configured');
+    }
+    if (!file) {
+      throw new BadRequestException('Select an image file to upload');
+    }
+    const event = await this.findOrganizerEventForHighlights(eventIdOrPublicId, actor, true);
+    const item = await this.highlightRepository.findOne({
+      where: this.buildHighlightWhere(highlightIdOrPublicId, event.id),
+    });
+    if (!item) {
+      throw new NotFoundException('Sponsor or guest entry not found');
+    }
+
+    const previousImageUrl = item.imageUrl;
+    const uploadedUrl = await uploadHighlightImageToCloudinary(event.id, item.id, file);
+    item.imageUrl = uploadedUrl;
+
+    let saved: EventHighlight;
+    try {
+      saved = await this.highlightRepository.save(item);
+    } catch (error) {
+      await deleteStoredEventImage(uploadedUrl);
+      throw error;
+    }
+
+    if (previousImageUrl && previousImageUrl !== saved.imageUrl) {
+      await deleteStoredEventImage(previousImageUrl);
+    }
+
+    return this.serializeHighlight(saved);
+  }
+
+  async removeEventHighlightImage(
+    eventIdOrPublicId: number | string,
+    highlightIdOrPublicId: number | string,
+    actor: ActorContext,
+  ) {
+    if (!this.highlightRepository) {
+      throw new Error('Event highlight repository is not configured');
+    }
+    const event = await this.findOrganizerEventForHighlights(eventIdOrPublicId, actor, true);
+    const item = await this.highlightRepository.findOne({
+      where: this.buildHighlightWhere(highlightIdOrPublicId, event.id),
+    });
+    if (!item) {
+      throw new NotFoundException('Sponsor or guest entry not found');
+    }
+    const previousImageUrl = item.imageUrl;
+    item.imageUrl = null;
+    const saved = await this.highlightRepository.save(item);
+    if (previousImageUrl) {
+      await deleteStoredEventImage(previousImageUrl);
+    }
+    return this.serializeHighlight(saved);
+  }
+
+  async deleteEventHighlight(
+    eventIdOrPublicId: number | string,
+    highlightIdOrPublicId: number | string,
+    actor: ActorContext,
+  ) {
+    if (!this.highlightRepository) {
+      throw new Error('Event highlight repository is not configured');
+    }
+    const event = await this.findOrganizerEventForHighlights(eventIdOrPublicId, actor, true);
+    const item = await this.highlightRepository.findOne({
+      where: this.buildHighlightWhere(highlightIdOrPublicId, event.id),
+    });
+    if (!item) {
+      throw new NotFoundException('Sponsor or guest entry not found');
+    }
+    const previousImageUrl = item.imageUrl;
+    await this.highlightRepository.remove(item);
+    if (previousImageUrl) {
+      await deleteStoredEventImage(previousImageUrl);
+    }
+    return { deleted: true as const };
+  }
 
   private async deactivateExpiredEvents(): Promise<void> {
     await this.eventRepository!.update(
