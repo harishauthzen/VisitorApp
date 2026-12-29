@@ -1,8 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
+  ParseIntPipe,
   Patch,
   Post,
   Query,
@@ -23,9 +25,15 @@ import { TransferOwnershipDto } from './dto/transfer-ownership.dto.js';
 import { ResetGateStaffPasswordDto } from './dto/reset-gate-staff-password.dto.js';
 import {
   AdminResetUserPasswordDto,
+  BulkDeleteAuditLogsDto,
+  PurgeAuditLogsDto,
   UpdateOrganizerProfileDto,
   UpdatePlatformSettingsDto,
 } from './dto/super-admin-governance.dto.js';
+import {
+  CreateQuotaRequestDto,
+  ReviewQuotaRequestDto,
+} from './dto/quota-request.dto.js';
 
 @Controller('admin')
 @UseGuards(AdminAuthGuard, RolesGuard)
@@ -74,15 +82,35 @@ export class AdminController {
   listAuditLogs(
     @Query('action') action?: string,
     @Query('search') search?: string,
+    @Query('dateRange') dateRange?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
     return this.adminService.listAuditLogs({
       action,
       search,
+      dateRange,
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
     });
+  }
+
+  @Post('audit-logs/bulk-delete')
+  @Roles('super_admin')
+  bulkDeleteAuditLogs(@Body() dto: BulkDeleteAuditLogsDto) {
+    return this.adminService.bulkDeleteAuditLogs(dto);
+  }
+
+  @Post('audit-logs/purge')
+  @Roles('super_admin')
+  purgeAuditLogs(@Body() dto: PurgeAuditLogsDto, @Req() req: any) {
+    return this.adminService.purgeAuditLogs(dto, req.user);
+  }
+
+  @Delete('audit-logs/:id')
+  @Roles('super_admin')
+  deleteAuditLog(@Param('id', ParseIntPipe) id: number) {
+    return this.adminService.deleteAuditLog(id);
   }
 
   @Get('organizers')
@@ -220,5 +248,48 @@ export class AdminController {
     @Req() req: any,
   ) {
     return this.adminService.transferOrganizership(id, dto, req.user);
+  }
+
+  @Get('approvals')
+  @Roles('super_admin')
+  getApprovals(
+    @Query('search') search?: string,
+    @Query('organizerId') organizerId?: string,
+  ) {
+    return this.adminService.getApprovals({ search, organizerId });
+  }
+
+  @Patch('quota-requests/:id/review')
+  @Roles('super_admin')
+  reviewQuotaRequest(
+    @Param('id') id: string,
+    @Body() dto: ReviewQuotaRequestDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.reviewQuotaRequest(id, dto, req.user);
+  }
+
+  @Post('quota-requests')
+  @Roles('organizer')
+  createQuotaRequest(
+    @Body() dto: CreateQuotaRequestDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.createQuotaRequest(dto, req.user);
+  }
+
+  @Get('quota-requests/mine')
+  @Roles('organizer')
+  listMyQuotaRequests(@Req() req: any) {
+    return this.adminService.listMyQuotaRequests(req.user);
+  }
+
+  @Delete('quota-requests/:id')
+  @Roles('organizer')
+  cancelMyQuotaRequest(
+    @Param('id') id: string,
+    @Req() req: any,
+  ) {
+    return this.adminService.cancelMyQuotaRequest(id, req.user);
   }
 }

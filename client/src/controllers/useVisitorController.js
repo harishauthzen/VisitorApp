@@ -48,6 +48,14 @@ function getSessionFromToken(token) {
   }
 }
 
+function normalizePhone10(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '')
+  if (!digits) return ''
+  if (digits.length === 10) return digits
+  if (digits.length > 10) return digits.slice(-10)
+  return digits
+}
+
 function clearLegacySessionData() {
   LEGACY_SESSION_KEYS.forEach((key) => localStorage.removeItem(key))
 }
@@ -95,6 +103,10 @@ export function useVisitorController() {
   const params = new URLSearchParams(routerLocation.search)
   const [storedSession] = useState(() => getStoredSession())
   const [events, setEvents] = useState([])
+  const [platformStatus, setPlatformStatus] = useState({
+    bookingsPaused: false,
+    maintenanceNotice: '',
+  })
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [search, setSearch] = useState('')
@@ -107,6 +119,7 @@ export function useVisitorController() {
   const [token, setToken] = useState(storedSession.token)
   const [userId, setUserId] = useState(storedSession.id)
   const [email, setEmail] = useState(storedSession.email)
+  const [phone, setPhone] = useState('')
   const [role, setRole] = useState(storedSession.role)
   const [permissions, setPermissions] = useState(() =>
     getEffectivePermissions(storedSession.role, null),
@@ -153,7 +166,17 @@ export function useVisitorController() {
     return () => window.clearTimeout(timeout)
   }, [notice, routeNotice, navigate, routerLocation.pathname, routerLocation.search])
 
+  const refreshPlatformStatus = useCallback(async () => {
+    const status = await visitorModel.getPlatformStatus()
+    setPlatformStatus(status)
+    if (status.bookingsPaused) {
+      setBookingOpen(false)
+    }
+    return status
+  }, [])
+
   const loadEventDetails = useCallback(async (eventId) => {
+    void refreshPlatformStatus()
     if (loadedEventPublicIdRef.current && loadedEventPublicIdRef.current === eventId) {
       return
     }
@@ -175,13 +198,16 @@ export function useVisitorController() {
     } finally {
       setDetailLoading(false)
     }
-  }, [navigate, routerLocation.search, setNotice])
+  }, [navigate, routerLocation.search, setNotice, refreshPlatformStatus])
 
   async function refreshEvents() {
     setLoading(true)
     setLoadError('')
     try {
-      const result = await visitorModel.getEvents()
+      const [result] = await Promise.all([
+        visitorModel.getEvents(),
+        refreshPlatformStatus(),
+      ])
       setEvents(Array.isArray(result) ? result : [])
     } catch (error) {
       setLoadError(error.message || 'We could not load events right now.')
@@ -192,9 +218,15 @@ export function useVisitorController() {
 
   useEffect(() => {
     let active = true
-    visitorModel.getEvents()
-      .then((result) => {
-        if (active) setEvents(Array.isArray(result) ? result : [])
+    Promise.all([
+      visitorModel.getEvents(),
+      visitorModel.getPlatformStatus(),
+    ])
+      .then(([result, status]) => {
+        if (!active) return
+        setEvents(Array.isArray(result) ? result : [])
+        setPlatformStatus(status)
+        if (status.bookingsPaused) setBookingOpen(false)
       })
       .catch((error) => {
         if (active) setLoadError(error.message || 'We could not load events right now.')
@@ -203,10 +235,16 @@ export function useVisitorController() {
         if (active) setLoading(false)
       })
 
+    function handleWindowFocus() {
+      void refreshPlatformStatus()
+    }
+    window.addEventListener('focus', handleWindowFocus)
+
     return () => {
       active = false
+      window.removeEventListener('focus', handleWindowFocus)
     }
-  }, [])
+  }, [refreshPlatformStatus])
 
   useEffect(() => {
     let active = true
@@ -265,7 +303,10 @@ export function useVisitorController() {
         try {
           const result = await visitorModel.getProfile(token)
           if (!result || result.success === false) throw new Error(result?.message || 'Unable to load your profile.')
-          if (active) setProfile(result)
+          if (active) {
+            setProfile(result)
+            if (result.phone) setPhone(normalizePhone10(result.phone))
+          }
         } catch (error) {
           if (active) setProfileError(error.message || 'Unable to load your profile.')
         } finally {
@@ -324,10 +365,27 @@ export function useVisitorController() {
         }
         if (me.id != null) setUserId(me.id)
         if (typeof me.email === 'string' && me.email) setEmail(me.email)
+        if (typeof me.phone === 'string' && me.phone) setPhone(normalizePhone10(me.phone))
       })
       .catch(() => {
         // 401 is handled globally via gather:session-expired
       })
+
+    visitorModel.getProfile(token)
+      .then((result) => {
+        if (!active || !result || result.success === false) return
+        setProfile((current) => current || result)
+        if (typeof result.phone === 'string' && result.phone) {
+          setPhone(normalizePhone10(result.phone))
+        }
+        if (typeof result.email === 'string' && result.email) {
+          setEmail((current) => current || result.email)
+        }
+      })
+      .catch(() => {
+        // Profile may not exist for non-visitor/legacy accounts; keep silent.
+      })
+
     return () => { active = false }
   }, [token])
 
@@ -336,6 +394,7 @@ export function useVisitorController() {
     setToken('')
     setUserId(null)
     setEmail('')
+    setPhone('')
     setRole('')
     setPermissions(null)
     setProfile(null)
@@ -517,6 +576,7 @@ export function useVisitorController() {
 
   function beginReservation(pass) {
     if (!selectedEvent) return
+    if (platformStatus.bookingsPaused) return
     const meta = getEventStateMeta(selectedEvent)
     if (!meta.canBook) return
     setBookingEvent(selectedEvent)
@@ -552,7 +612,9 @@ export function useVisitorController() {
               ? 'Gate Staff check-in access granted.'
               : 'You are signed in and ready to reserve.',
       })
-      if (bookingEvent && selectedPass && !isStaffRole(resolvedRole)) setBookingOpen(true)
+      if (bookingEvent && selectedPass && !isStaffRole(resolvedRole) && !platformStatus.bookingsPaused) {
+        setBookingOpen(true)
+      }
       if (isStaffRole(resolvedRole)) {
         setPendingPageOverride(null)
         navigate(resolvedRole === 'gate_staff' ? '/admin/scanner' : '/admin', { replace: true })
@@ -623,6 +685,7 @@ export function useVisitorController() {
       setToken(result.token)
       setUserId(session.id)
       setEmail(session.email)
+      if (details.phone) setPhone(normalizePhone10(details.phone))
       setRole(session.role)
       setPermissions(null)
       setAuthModalOpen(false)
@@ -799,6 +862,7 @@ export function useVisitorController() {
     setToken('')
     setUserId(null)
     setEmail('')
+    setPhone('')
     setRole('')
     setPermissions(null)
     setPendingPageOverride(null)
@@ -891,10 +955,15 @@ export function useVisitorController() {
     token,
     userId,
     email,
+    phone: normalizePhone10(phone || profile?.phone || ''),
     role,
     permissions,
     isStaff: isStaffRole(role),
     isSuperAdmin: isSuperAdminRole(role),
+    isMaintenanceMode: Boolean(platformStatus.bookingsPaused),
+    maintenanceNotice:
+      platformStatus.maintenanceNotice
+      || 'Ticket bookings are temporarily paused while we perform platform maintenance. Existing confirmed QR passes remain valid.',
     activePage,
     pendingPage,
     openPage,

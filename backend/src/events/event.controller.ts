@@ -25,6 +25,7 @@ import { CreateEventPassDto } from './dto/create-event-pass.dto.js';
 import { CreateRegistrationDto } from './dto/create-registration.dto.js';
 import { CreateEventTimeSlotDto } from './dto/create-event-time-slot.dto.js';
 import { UpdateEventTimeSlotDto } from './dto/update-event-time-slot.dto.js';
+import { BulkCreateTimeSlotsDto } from './dto/bulk-create-time-slots.dto.js';
 import {
   CreateEventHighlightDto,
   ToggleEventHighlightsDto,
@@ -52,6 +53,11 @@ export class EventController {
   @Get()
   getEvents() {
     return this.eventService.getEvents({ includeUnpublished: false });
+  }
+
+  @Get('platform-status')
+  getPublicPlatformStatus() {
+    return this.eventService.getPublicPlatformStatus();
   }
 
   @Get('admin/all')
@@ -102,6 +108,8 @@ export class EventController {
       verificationMethod?: 'camera' | 'manual_token' | 'booking_code';
       strictScheduleCheck?: boolean;
       earlyGraceMinutes?: number;
+      admitCount?: number;
+      previewOnly?: boolean;
     },
     @Req() req: any,
   ) {
@@ -111,7 +119,20 @@ export class EventController {
       verificationMethod: body?.verificationMethod,
       strictScheduleCheck: body?.strictScheduleCheck,
       earlyGraceMinutes: body?.earlyGraceMinutes,
+      admitCount: body?.admitCount,
+      previewOnly: body?.previewOnly,
     });
+  }
+
+  @Post('registrations/undo-checkin')
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('gate_staff', 'organizer')
+  @RequirePermission('canScanQr')
+  async undoCheckIn(
+    @Body() body: { scanId?: string | number },
+    @Req() req: any,
+  ) {
+    return this.eventService.undoQrCheckIn(body?.scanId ?? '', req.user);
   }
 
   @Get('registrations/scan-count')
@@ -436,6 +457,14 @@ export class EventController {
     return this.eventService.deleteEventHighlight(id, highlightId, req.user);
   }
 
+  @Post(':id/duplicate')
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canCreateEvents')
+  duplicateEvent(@Param('id') id: string, @Req() req: any) {
+    return this.eventService.duplicateEvent(id, req.user);
+  }
+
   @Patch(':id')
   @UseGuards(AdminAuthGuard, RolesGuard)
   @Roles('organizer', 'super_admin')
@@ -482,6 +511,18 @@ export class EventController {
     @Req() req: any,
   ) {
     return this.eventService.createPass(eventId, dto, req.user);
+  }
+
+  @Post(':id/slots/bulk')
+  @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
+  @Roles('organizer', 'super_admin')
+  @RequirePermission('canUseTimeSlots')
+  bulkCreateEventTimeSlots(
+    @Param('id') eventId: string,
+    @Body() dto: BulkCreateTimeSlotsDto,
+    @Req() req: any,
+  ) {
+    return this.eventService.bulkCreateEventTimeSlots(eventId, dto, req.user);
   }
 
   @Post(':id/slots')

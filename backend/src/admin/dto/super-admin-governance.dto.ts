@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsInt,
   IsNotEmpty,
@@ -93,7 +96,32 @@ export class UpdatePlatformSettingsDto {
   defaultOrganizerPermissions?: OrganizerPermissionsDto;
 
   @IsOptional()
+  @IsBoolean()
+  resetOnboardingDefaults?: boolean;
+
+  @IsOptional()
   @IsString()
   @MaxLength(200)
   adminPassword?: string;
+}
+
+export class BulkDeleteAuditLogsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  ids: number[];
+}
+
+export class PurgeAuditLogsDto {
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  olderThanDays: number;
+
+  @IsNotEmpty({ message: 'Enter your Super Admin password to confirm' })
+  @IsString()
+  @MaxLength(200)
+  adminPassword: string;
 }

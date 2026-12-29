@@ -17,6 +17,7 @@ import { CreateEventDto } from './dto/create-event.dto.js';
 import { CreateEventPassDto } from './dto/create-event-pass.dto.js';
 import { CreateRegistrationDto } from './dto/create-registration.dto.js';
 import { CreateEventTimeSlotDto } from './dto/create-event-time-slot.dto.js';
+import { BulkCreateTimeSlotsDto } from './dto/bulk-create-time-slots.dto.js';
 import {
   CreateEventHighlightDto,
   ToggleEventHighlightsDto,
@@ -378,6 +379,20 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private assertEventNotEndedForOrganizer(
+    event: { endDate?: Date | string | null } | null | undefined,
+    actor?: ActorContext,
+    actionLabel = 'modify this event',
+  ): void {
+    if (!this.isOrganizerScope(actor) || !event?.endDate) return;
+    const end = new Date(event.endDate);
+    if (!Number.isNaN(end.getTime()) && end <= new Date()) {
+      throw new BadRequestException(
+        `This event has already ended and is read-only. You cannot ${actionLabel}. Duplicate the event to run a new edition.`,
+      );
+    }
+  }
+
   private assertOrganizerEventFeatures(
     options: {
       isPublished?: boolean;
@@ -417,25 +432,68 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
   private async assertMaxActiveEventsQuota(
     actor?: ActorContext,
-    excludeEventId?: number,
+    options:
+      | number
+      | {
+          excludeEventId?: number;
+          targetIsPublished?: boolean;
+          eventRepo?: Repository<EventEntity>;
+          userRepo?: Repository<User>;
+          lockOrganizerRow?: boolean;
+        } = {},
   ): Promise<void> {
-    if (!this.isOrganizerScope(actor) || !this.eventRepository) return;
-    const permissions = normalizeOrganizerPermissions(actor!.permissions);
-    if (permissions.maxActiveEvents === null) return;
+    if (!this.isOrganizerScope(actor)) return;
+    const opts = typeof options === 'number' ? { excludeEventId: options } : options;
+    const eventRepo = opts.eventRepo ?? this.eventRepository;
+    if (!eventRepo) return;
+
+    let effectivePermissions = normalizeOrganizerPermissions(actor!.permissions);
+    const userRepo = opts.userRepo ?? this.userRepository;
+    if (opts.lockOrganizerRow && userRepo && typeof userRepo.findOne === 'function') {
+      const lockedOrganizer = await userRepo.findOne({
+        where: { id: actor!.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (lockedOrganizer) {
+        effectivePermissions = normalizeOrganizerPermissions(lockedOrganizer.permissions);
+      }
+    }
+
+    const maxActiveEvents = effectivePermissions.maxActiveEvents;
+    if (maxActiveEvents === null) return;
 
     const now = new Date();
-    const ownedEvents = await this.eventRepository.find({
+    const ownedEvents = await eventRepo.find({
       where: { organizerId: actor!.id },
     });
-    const activeCount = ownedEvents.filter((item) => {
-      if (excludeEventId !== undefined && item.id === excludeEventId) return false;
+    let publishedActiveCount = 0;
+    let draftActiveCount = 0;
+    for (const item of ownedEvents) {
+      if (opts.excludeEventId !== undefined && item.id === opts.excludeEventId) continue;
       const end = new Date(item.endDate);
-      return !Number.isNaN(end.getTime()) && end > now;
-    }).length;
+      if (Number.isNaN(end.getTime()) || end <= now) continue;
+      if (item.isPublished === false) {
+        draftActiveCount += 1;
+      } else {
+        publishedActiveCount += 1;
+      }
+    }
 
-    if (activeCount >= permissions.maxActiveEvents) {
+    const totalNonEndedCount = publishedActiveCount + draftActiveCount;
+    const targetIsPublished = opts.targetIsPublished !== false;
+
+    if (targetIsPublished && publishedActiveCount >= maxActiveEvents) {
+      const hasDraftSlot = totalNonEndedCount < maxActiveEvents + 1;
       throw new ForbiddenException(
-        `You have reached your active event limit (${permissions.maxActiveEvents}). Contact the platform administrator to increase your quota.`,
+        hasDraftSlot
+          ? `You have reached your active published event limit (${maxActiveEvents}). You can still save 1 extra draft event, wait for an active event to end, or request a quota increase.`
+          : `You have reached your active event limit (${maxActiveEvents} published + 1 draft). Wait for an active event to end or request a quota increase.`,
+      );
+    }
+
+    if (totalNonEndedCount >= maxActiveEvents + 1) {
+      throw new ForbiddenException(
+        `You have reached your event quota (${maxActiveEvents} active published + 1 extra draft slot). Wait for an active event to end, remove a draft, or request a quota increase.`,
       );
     }
   }
@@ -519,6 +577,13 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       isSoldOut: state.isSoldOut,
       timeSlotsEnabled: event.timeSlotsEnabled,
       dynamicPricingEnabled: event.dynamicPricingEnabled,
+      passesCount: Array.isArray(event.passes)
+        ? event.passes.filter((pass) => pass.isActive !== false).length
+        : 0,
+      totalPassesCount: Array.isArray(event.passes) ? event.passes.length : 0,
+      activeTimeSlotsCount: Array.isArray(event.timeSlots)
+        ? event.timeSlots.filter((slot) => slot.isActive !== false).length
+        : 0,
       highlightsEnabled: Boolean(event.highlightsEnabled),
       highlightsCount: Array.isArray(event.highlights)
         ? event.highlights.filter((item) => item.isActive !== false).length
@@ -569,7 +634,6 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       },
       actor,
     );
-    await this.assertMaxActiveEventsQuota(actor);
 
     this.validateBookingControls({
       endDate: end,
@@ -598,23 +662,63 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       highlightsEnabled = true;
     }
 
-    const event = this.eventRepository.create({
-      ...safeCreateDto,
-      organizerId,
-      bookingStartDate,
-      bookingEndDate,
-      bookingMode: normalizeBookingMode(bookingMode),
-      isPublished,
-      timeZone,
-      highlightsEnabled,
-    });
-    event.isActive = end > new Date();
+    const persistCreate = async (
+      eventRepo: Repository<EventEntity>,
+      userRepo?: Repository<User>,
+      lockOrganizerRow = false,
+    ) => {
+      await this.assertMaxActiveEventsQuota(actor, {
+        targetIsPublished: isPublished,
+        eventRepo,
+        userRepo,
+        lockOrganizerRow,
+      });
 
-    const saved = await this.eventRepository.save(event);
+      const event = eventRepo.create({
+        ...safeCreateDto,
+        organizerId,
+        bookingStartDate,
+        bookingEndDate,
+        bookingMode: normalizeBookingMode(bookingMode),
+        isPublished,
+        timeZone,
+        highlightsEnabled,
+      });
+      event.isActive = end > new Date();
+      return eventRepo.save(event);
+    };
+
+    const saved =
+      this.isOrganizerScope(actor) && typeof this.dataSource?.transaction === 'function'
+        ? await this.dataSource.transaction(async (manager) =>
+            persistCreate(
+              manager.getRepository(EventEntity),
+              manager.getRepository(User),
+              true,
+            ),
+          )
+        : await persistCreate(this.eventRepository);
+
     return {
       ...saved,
       highlightsEnabled: Boolean(saved.highlightsEnabled),
       ...resolveEventState(saved),
+    };
+  }
+
+  async getPublicPlatformStatus() {
+    if (!this.platformSettingsRepository) {
+      return {
+        bookingsPaused: false,
+        maintenanceNotice: '',
+      };
+    }
+    const settings = await this.platformSettingsRepository.findOne({
+      where: { id: 1 },
+    });
+    return {
+      bookingsPaused: Boolean(settings?.bookingsPaused),
+      maintenanceNotice: settings?.maintenanceNotice?.trim() || '',
     };
   }
 
@@ -732,9 +836,70 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         ? sortedHighlights.filter((item) => item.isActive)
         : [];
 
+    let analytics:
+      | {
+          confirmedRegistrations: number;
+          pendingRegistrations: number;
+          cancelledRegistrations: number;
+          confirmedRevenue: number;
+          expectedAttendees: number;
+          checkedInRegistrations: number;
+          partialCheckInRegistrations: number;
+          checkedInAttendees: number;
+        }
+      | undefined;
+
+    if (
+      options.includeUnpublished
+      && this.registrationRepository
+      && typeof this.registrationRepository.find === 'function'
+    ) {
+      const eventRegs = await this.registrationRepository.find({
+        where: { eventId: event.id },
+      });
+      let confirmedRegistrations = 0;
+      let pendingRegistrations = 0;
+      let cancelledRegistrations = 0;
+      let confirmedRevenue = 0;
+      let expectedAttendees = 0;
+      let checkedInRegistrations = 0;
+      let partialCheckInRegistrations = 0;
+      let checkedInAttendees = 0;
+      for (const reg of eventRegs) {
+        const qty = Math.max(1, Number(reg.quantity ?? 1));
+        if (reg.status === 'confirmed') {
+          confirmedRegistrations += 1;
+          confirmedRevenue += Number(reg.amount ?? 0);
+          expectedAttendees += qty;
+          const checkedInCount = this.getRegistrationCheckedInCount(reg);
+          if (checkedInCount >= qty) {
+            checkedInRegistrations += 1;
+          } else if (checkedInCount > 0) {
+            partialCheckInRegistrations += 1;
+          }
+          checkedInAttendees += checkedInCount;
+        } else if (reg.status === 'pending') {
+          pendingRegistrations += 1;
+        } else if (reg.status === 'cancelled') {
+          cancelledRegistrations += 1;
+        }
+      }
+      analytics = {
+        confirmedRegistrations,
+        pendingRegistrations,
+        cancelledRegistrations,
+        confirmedRevenue,
+        expectedAttendees,
+        checkedInRegistrations,
+        partialCheckInRegistrations,
+        checkedInAttendees,
+      };
+    }
+
     return {
       ...event,
       ...state,
+      ...(analytics ? { analytics } : {}),
       publicId: event.publicId ?? null,
       highlightsEnabled: Boolean(event.highlightsEnabled),
       highlights: visibleHighlights,
@@ -855,6 +1020,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       if (!event) throw new NotFoundException('Event not found');
       const eventId = event.id;
       this.assertEventOwnership(event, actor);
+      this.assertEventNotEndedForOrganizer(event, actor, 'add time slots');
       if (!event.timeSlotsEnabled) {
         throw new BadRequestException('Enable time-slot booking before adding slots');
       }
@@ -886,6 +1052,254 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async bulkCreateEventTimeSlots(
+    eventIdOrPublicId: number | string,
+    dto: BulkCreateTimeSlotsDto,
+    actor?: ActorContext,
+  ) {
+    const eventWhere = this.buildEventWhere(eventIdOrPublicId);
+    return this.dataSource.transaction(async (manager) => {
+      const eventRepository = manager.getRepository(EventEntity);
+      const timeSlotRepository = manager.getRepository(EventTimeSlot);
+      const event = await eventRepository.findOne({
+        where: eventWhere,
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!event) throw new NotFoundException('Event not found');
+      const eventId = event.id;
+      this.assertEventOwnership(event, actor);
+      this.assertEventNotEndedForOrganizer(event, actor, 'add time slots');
+      if (!event.timeSlotsEnabled) {
+        throw new BadRequestException('Enable time-slot booking before adding slots');
+      }
+
+      const timeZone = this.resolveEventTimeZone(event, dto.timeZone);
+      if (!event.timeZone) {
+        event.timeZone = timeZone;
+        await eventRepository.save(event);
+      }
+
+      const startDatePart = this.parseStrictDatePart(
+        dto.startDate,
+        'Start date must be a valid calendar date',
+      );
+      const endDatePart = this.parseStrictDatePart(
+        dto.endDate,
+        'End date must be a valid calendar date',
+      );
+      if (endDatePart < startDatePart) {
+        throw new BadRequestException('End date must be on or after the start date');
+      }
+
+      const eventStart = this.getDateTimeParts(event.startDate, timeZone);
+      const eventEnd = this.getDateTimeParts(event.endDate, timeZone);
+      if (startDatePart < eventStart.date || endDatePart > eventEnd.date) {
+        throw new BadRequestException(
+          'Bulk date range must fall within the event start and end dates',
+        );
+      }
+
+      this.validateSlotTimes(dto.dayStartTime, dto.dayEndTime);
+      const durationMinutes = Number(dto.durationMinutes);
+      const breakMinutes = Number(dto.breakMinutes ?? 0);
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 480) {
+        throw new BadRequestException('Slot duration must be between 15 and 480 minutes');
+      }
+      if (!Number.isInteger(breakMinutes) || breakMinutes < 0 || breakMinutes > 180) {
+        throw new BadRequestException('Break duration must be between 0 and 180 minutes');
+      }
+
+      const dayStartSec = this.timeToSeconds(dto.dayStartTime);
+      const dayEndSec = this.timeToSeconds(dto.dayEndTime);
+      const durationSec = durationMinutes * 60;
+      const stepSec = (durationMinutes + breakMinutes) * 60;
+      if (dayStartSec + durationSec > dayEndSec) {
+        throw new BadRequestException(
+          'Daily time window is shorter than a single slot duration',
+        );
+      }
+
+      const hasFirstDayOverride = Boolean(dto.firstDayStartTime || dto.firstDayEndTime);
+      let firstDayStartSec = dayStartSec;
+      let firstDayEndSec = dayEndSec;
+      if (hasFirstDayOverride) {
+        const startOverride = dto.firstDayStartTime ?? dto.dayStartTime;
+        const endOverride = dto.firstDayEndTime ?? dto.dayEndTime;
+        this.validateSlotTimes(startOverride, endOverride);
+        firstDayStartSec = this.timeToSeconds(startOverride);
+        firstDayEndSec = this.timeToSeconds(endOverride);
+        if (firstDayStartSec + durationSec > firstDayEndSec) {
+          throw new BadRequestException(
+            'Opening day custom time window is shorter than a single slot duration',
+          );
+        }
+      }
+
+      const allowedDaysSet = Array.isArray(dto.daysOfWeek) && dto.daysOfWeek.length > 0
+        ? new Set(dto.daysOfWeek.map(Number))
+        : null;
+      const alignBoundaryDays = dto.alignBoundaryDays === true;
+      const skipStartedSlots = dto.skipStartedSlots === true;
+
+      const startUtc = new Date(`${startDatePart}T00:00:00.000Z`);
+      const endUtc = new Date(`${endDatePart}T00:00:00.000Z`);
+      const totalDays = Math.floor((endUtc.getTime() - startUtc.getTime()) / 86_400_000) + 1;
+      if (totalDays > 90) {
+        throw new BadRequestException(
+          'Bulk generation supports up to 90 days at a time',
+        );
+      }
+
+      const existingSlots = await timeSlotRepository.find({
+        where: { eventId, isActive: true },
+      });
+      const existingByDate = new Map<string, Array<{ start: number; end: number }>>();
+      for (const slot of existingSlots) {
+        const list = existingByDate.get(slot.slotDate) ?? [];
+        list.push({
+          start: this.timeToSeconds(slot.startTime),
+          end: this.timeToSeconds(slot.endTime),
+        });
+        existingByDate.set(slot.slotDate, list);
+      }
+
+      const formatClock = (seconds: number): string => {
+        const hrs = Math.floor(seconds / 3600);
+        const mins = Math.floor((seconds % 3600) / 60);
+        return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+      };
+
+      const now = new Date();
+      const nowParts = this.getDateTimeParts(now, timeZone);
+      const nowSec = this.timeToSeconds(nowParts.time);
+      const eventStartSec = this.timeToSeconds(eventStart.time);
+      const eventEndSec = this.timeToSeconds(eventEnd.time);
+      const toCreate: EventTimeSlot[] = [];
+      const skippedReasons = {
+        outsideEventHours: 0,
+        inPast: 0,
+        overlap: 0,
+        weekdayExcluded: 0,
+      };
+      let skippedCount = 0;
+
+      for (let dayOffset = 0; dayOffset < totalDays; dayOffset += 1) {
+        const cursorDate = new Date(startUtc.getTime() + dayOffset * 86_400_000);
+        const dateKey = cursorDate.toISOString().slice(0, 10);
+        const weekday = cursorDate.getUTCDay();
+
+        if (allowedDaysSet && !allowedDaysSet.has(weekday)) {
+          skippedReasons.weekdayExcluded += 1;
+          continue;
+        }
+
+        const occupied = existingByDate.get(dateKey) ?? [];
+        const isFirstSelectedDay = dateKey === startDatePart;
+        let effectiveStartSec = isFirstSelectedDay && hasFirstDayOverride
+          ? firstDayStartSec
+          : dayStartSec;
+        let effectiveEndSec = isFirstSelectedDay && hasFirstDayOverride
+          ? firstDayEndSec
+          : dayEndSec;
+
+        if (alignBoundaryDays) {
+          if (dateKey === eventStart.date && eventStartSec > effectiveStartSec) {
+            effectiveStartSec = eventStartSec;
+          }
+          if (dateKey === nowParts.date && skipStartedSlots) {
+            const roundedNowSec = Math.ceil(nowSec / 300) * 300;
+            if (roundedNowSec > effectiveStartSec) {
+              effectiveStartSec = roundedNowSec;
+            }
+          }
+          if (dateKey === eventEnd.date && eventEndSec < effectiveEndSec) {
+            effectiveEndSec = eventEndSec;
+          }
+        }
+
+        if (effectiveStartSec + durationSec > effectiveEndSec) {
+          if (dateKey < nowParts.date || (dateKey === nowParts.date && effectiveStartSec >= effectiveEndSec)) {
+            skippedReasons.inPast += 1;
+          } else {
+            skippedReasons.outsideEventHours += 1;
+          }
+          skippedCount += 1;
+          continue;
+        }
+
+        for (let cursorSec = effectiveStartSec; cursorSec + durationSec <= effectiveEndSec; cursorSec += stepSec) {
+          const endSec = cursorSec + durationSec;
+          const startStr = formatClock(cursorSec);
+          const endStr = formatClock(endSec);
+
+          if (
+            (dateKey === eventStart.date && cursorSec < eventStartSec)
+            || (dateKey === eventEnd.date && endSec > eventEndSec)
+          ) {
+            skippedReasons.outsideEventHours += 1;
+            skippedCount += 1;
+            continue;
+          }
+          if (
+            this.isTimeSlotEnded(dateKey, endStr, timeZone, now)
+            || (skipStartedSlots && dateKey === nowParts.date && cursorSec < nowSec)
+          ) {
+            skippedReasons.inPast += 1;
+            skippedCount += 1;
+            continue;
+          }
+          const overlaps = occupied.some(
+            (interval) => cursorSec < interval.end && endSec > interval.start,
+          );
+          if (overlaps) {
+            skippedReasons.overlap += 1;
+            skippedCount += 1;
+            continue;
+          }
+
+          if (toCreate.length >= 200) {
+            throw new BadRequestException(
+              'A single bulk generation can create at most 200 time slots. Narrow the date range or increase slot duration.',
+            );
+          }
+
+          occupied.push({ start: cursorSec, end: endSec });
+          existingByDate.set(dateKey, occupied);
+          toCreate.push(
+            timeSlotRepository.create({
+              slotDate: dateKey,
+              startTime: startStr,
+              endTime: endStr,
+              eventId,
+              isActive: true,
+            }),
+          );
+        }
+      }
+
+      if (toCreate.length === 0) {
+        const reasonHints: string[] = [];
+        if (skippedReasons.overlap > 0) reasonHints.push(`${skippedReasons.overlap} overlapped existing active slots`);
+        if (skippedReasons.outsideEventHours > 0) reasonHints.push(`${skippedReasons.outsideEventHours} fell outside event start/end hours`);
+        if (skippedReasons.inPast > 0) reasonHints.push(`${skippedReasons.inPast} were in the past`);
+        if (skippedReasons.weekdayExcluded > 0) reasonHints.push(`${skippedReasons.weekdayExcluded} day(s) excluded by weekday filter`);
+        const suffix = reasonHints.length > 0 ? ` (${reasonHints.join(', ')})` : '';
+        throw new BadRequestException(
+          `No new time slots could be generated${suffix}.`,
+        );
+      }
+
+      const saved = await timeSlotRepository.save(toCreate);
+      return {
+        createdCount: saved.length,
+        skippedCount,
+        skippedReasons,
+        slots: saved,
+      };
+    });
+  }
+
   async updateEventTimeSlot(
     eventIdOrPublicId: number | string,
     timeSlotId: number,
@@ -903,6 +1317,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       if (!event) throw new NotFoundException('Event not found');
       const eventId = event.id;
       this.assertEventOwnership(event, actor);
+      this.assertEventNotEndedForOrganizer(event, actor, 'update time slots');
       if (!event.timeSlotsEnabled) {
         throw new BadRequestException('Enable time-slot booking before managing slots');
       }
@@ -984,12 +1399,53 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       if (!event) throw new NotFoundException('Event not found');
       const eventId = event.id;
       this.assertEventOwnership(event, actor);
+      this.assertEventNotEndedForOrganizer(event, actor, 'remove time slots');
 
       const timeSlot = await timeSlotRepository.findOne({
         where: { id: timeSlotId, eventId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!timeSlot) throw new NotFoundException('Time slot not found');
+
+      const timeZone = this.getEventTimeZone(event);
+      const now = new Date();
+      const eventStart = this.getDateTimeParts(event.startDate, timeZone);
+      const eventEnd = this.getDateTimeParts(event.endDate, timeZone);
+      const slotStartSec = this.timeToSeconds(timeSlot.startTime);
+      const slotEndSec = this.timeToSeconds(timeSlot.endTime);
+      const eventStartSec = this.timeToSeconds(eventStart.time);
+      const eventEndSec = this.timeToSeconds(eventEnd.time);
+      const isOutOfRange =
+        timeSlot.slotDate < eventStart.date
+        || timeSlot.slotDate > eventEnd.date
+        || (timeSlot.slotDate === eventStart.date && slotStartSec < eventStartSec)
+        || (timeSlot.slotDate === eventEnd.date && slotEndSec > eventEndSec);
+      const isEnded = this.isTimeSlotEnded(
+        timeSlot.slotDate,
+        timeSlot.endTime,
+        timeZone,
+        now,
+      );
+      const isArchived = isOutOfRange || isEnded;
+
+      if (isArchived) {
+        const pendingReservations = await registrationRepository.count({
+          where: {
+            timeSlotId,
+            status: 'pending',
+          },
+        });
+        if (pendingReservations > 0) {
+          throw new BadRequestException(
+            'This archived time slot still has pending holds; wait for them to expire before removing it',
+          );
+        }
+        if (typeof registrationRepository.update === 'function') {
+          await registrationRepository.update({ timeSlotId }, { timeSlotId: null });
+        }
+        await timeSlotRepository.remove(timeSlot);
+        return { deleted: true as const };
+      }
 
       const activeReservations = await registrationRepository.count({
         where: {
@@ -1025,6 +1481,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Event not found');
     }
     this.assertEventOwnership(event, actor);
+    this.assertEventNotEndedForOrganizer(event, actor, 'add passes');
 
     const pass = this.passRepository.create({
       ...dto,
@@ -1138,6 +1595,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.assertEventOwnership(event, actor);
+    this.assertEventNotEndedForOrganizer(event, actor, 'upload event images');
 
     const previousCardUrl = event.cardImageUrl;
     const previousBannerUrl = event.bannerImageUrl;
@@ -1198,6 +1656,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Event not found');
     }
     this.assertEventOwnership(event, actor);
+    this.assertEventNotEndedForOrganizer(event, actor, 'remove event images');
 
     const previousUrl = slot === 'card' ? event.cardImageUrl : event.bannerImageUrl;
     if (slot === 'card') {
@@ -1225,6 +1684,107 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return { deleted: true };
   }
 
+  async duplicateEvent(idOrPublicId: number | string, actor?: ActorContext) {
+    if (!this.eventRepository) {
+      throw new Error('Event repository is not configured');
+    }
+
+    const source = await this.eventRepository.findOne({
+      where: this.buildEventWhere(idOrPublicId),
+      relations: { passes: true } as any,
+    });
+
+    if (!source) {
+      throw new NotFoundException('Event not found');
+    }
+
+    this.assertEventOwnership(source, actor);
+
+    const sourceStart = new Date(source.startDate);
+    const sourceEnd = new Date(source.endDate);
+    const rawDurationMs =
+      !Number.isNaN(sourceStart.getTime()) && !Number.isNaN(sourceEnd.getTime())
+        ? sourceEnd.getTime() - sourceStart.getTime()
+        : 0;
+    const durationMs = rawDurationMs >= 60 * 60 * 1000 ? rawDurationMs : 8 * 60 * 60 * 1000;
+
+    const nextStart = new Date();
+    nextStart.setUTCDate(nextStart.getUTCDate() + 7);
+    nextStart.setUTCHours(9, 0, 0, 0);
+    const nextEnd = new Date(nextStart.getTime() + durationMs);
+
+    const permissions = this.isOrganizerScope(actor)
+      ? normalizeOrganizerPermissions(actor!.permissions)
+      : null;
+
+    const baseName = `${source.name} (Copy)`;
+    const clonedName = baseName.length > 255 ? `${source.name.slice(0, 248)} (Copy)` : baseName;
+
+    const createdEventId = await this.dataSource.transaction(async (manager) => {
+      const eventRepo = manager.getRepository(EventEntity);
+      const passRepo = manager.getRepository(EventPass);
+      const userRepo = manager.getRepository(User);
+
+      await this.assertMaxActiveEventsQuota(actor, {
+        targetIsPublished: false,
+        eventRepo,
+        userRepo,
+        lockOrganizerRow: true,
+      });
+
+      const clone = eventRepo.create({
+        name: clonedName,
+        description: source.description,
+        location: source.location,
+        startDate: nextStart,
+        endDate: nextEnd,
+        bookingStartDate: null,
+        bookingEndDate: null,
+        bookingMode: 'auto',
+        isPublished: false,
+        isActive: true,
+        timeZone: source.timeZone || 'UTC',
+        timeSlotsEnabled: permissions
+          ? Boolean(source.timeSlotsEnabled && permissions.canUseTimeSlots)
+          : Boolean(source.timeSlotsEnabled),
+        dynamicPricingEnabled: permissions
+          ? Boolean(source.dynamicPricingEnabled && permissions.canUseDynamicPricing)
+          : Boolean(source.dynamicPricingEnabled),
+        highlightsEnabled: false,
+        cardImageUrl: source.cardImageUrl ?? null,
+        bannerImageUrl: source.bannerImageUrl ?? null,
+        organizerId: this.isOrganizerScope(actor)
+          ? actor!.id
+          : (source.organizerId ?? actor?.id ?? null),
+      });
+
+      const savedEvent = await eventRepo.save(clone);
+
+      const sourcePasses = Array.isArray(source.passes)
+        ? source.passes.filter((pass) => !pass.deletedAt)
+        : [];
+      for (const pass of sourcePasses) {
+        const clonedPass = passRepo.create({
+          name: pass.name,
+          description: pass.description,
+          price: pass.price,
+          totalSlots: pass.totalSlots,
+          soldSlots: 0,
+          isActive: pass.isActive !== false,
+          eventId: savedEvent.id,
+        });
+        await passRepo.save(clonedPass);
+      }
+
+      return savedEvent.id;
+    });
+
+    return this.getEventById(createdEventId, {
+      includeUnpublished: true,
+      actor,
+    });
+  }
+
   async updateEvent(
     idOrPublicId: number | string,
     dto: Partial<CreateEventDto>,
@@ -1242,7 +1802,10 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Event not found');
     }
     const id = event.id;
+    const wasEnded = new Date(event.endDate) <= new Date();
+    const wasPublished = event.isPublished !== false;
     this.assertEventOwnership(event, actor);
+    this.assertEventNotEndedForOrganizer(event, actor, 'edit an ended event');
 
     this.assertOrganizerEventFeatures(
       {
@@ -1336,6 +1899,19 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       }
 
       event.isActive = end > new Date();
+    }
+
+    const willBeNonEnded = !Number.isNaN(end.getTime()) && end > new Date();
+    const isPublishingDraft = !wasPublished && event.isPublished !== false;
+    if (
+      this.isOrganizerScope(actor)
+      && willBeNonEnded
+      && (isPublishingDraft || wasEnded)
+    ) {
+      await this.assertMaxActiveEventsQuota(actor, {
+        excludeEventId: id,
+        targetIsPublished: event.isPublished !== false,
+      });
     }
 
     if (
@@ -1437,6 +2013,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('Pass not found for this event');
     }
     this.assertEventOwnership(pass.event, actor);
+    this.assertEventNotEndedForOrganizer(pass.event, actor, 'modify passes');
 
     if (
       dto.totalSlots !== undefined
@@ -1506,29 +2083,36 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       deletedPasses.map((pass) => [pass.id, pass]),
     );
 
-    return registrationData.map((registration) => ({
-      id: registration.id,
-      publicId: registration.publicId ?? null,
-      attendeeName: registration.attendeeName,
-      email: registration.email,
-      phone: registration.phone,
-      quantity: registration.quantity,
-      status: registration.status,
-      createdAt: registration.createdAt,
-      selectedDate: registration.selectedDate,
-      slotStartTime: registration.slotStartTimeSnapshot,
-      slotEndTime: registration.slotEndTimeSnapshot,
-      holdExpiresAt: registration.holdExpiresAt,
-      amount: registration.amount,
-      basePriceSnapshot: registration.basePriceSnapshot,
-      priceIncreasePercentSnapshot: registration.priceIncreasePercentSnapshot,
-      passName:
-        (registration.passNameSnapshot &&
-          registration.passNameSnapshot !== 'Deleted pass'
-          ? registration.passNameSnapshot
-          : undefined) ??
-        (registration.pass?.name !== 'Deleted pass'
-          ? registration.pass?.name
+    return registrationData.map((registration) => {
+      const checkIn = this.getRegistrationCheckInMeta(registration);
+      return {
+        id: registration.id,
+        publicId: registration.publicId ?? null,
+        attendeeName: registration.attendeeName,
+        email: registration.email,
+        phone: registration.phone,
+        quantity: registration.quantity,
+        status: registration.status,
+        isCheckedIn: checkIn.isCheckedIn,
+        checkedInCount: checkIn.checkedInCount,
+        remainingCheckInCount: checkIn.remainingCheckInCount,
+        checkInStatus: checkIn.checkInStatus,
+        scanCount: Number(registration.scanCount ?? 0),
+        createdAt: registration.createdAt,
+        selectedDate: registration.selectedDate,
+        slotStartTime: registration.slotStartTimeSnapshot,
+        slotEndTime: registration.slotEndTimeSnapshot,
+        holdExpiresAt: registration.holdExpiresAt,
+        amount: registration.amount,
+        basePriceSnapshot: registration.basePriceSnapshot,
+        priceIncreasePercentSnapshot: registration.priceIncreasePercentSnapshot,
+        passName:
+          (registration.passNameSnapshot &&
+            registration.passNameSnapshot !== 'Deleted pass'
+            ? registration.passNameSnapshot
+            : undefined) ??
+          (registration.pass?.name !== 'Deleted pass'
+            ? registration.pass?.name
           : undefined) ??
         (registration.passId
           ? deletedPassById.get(registration.passId)?.name
@@ -1581,7 +2165,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           price: registration.passPriceSnapshot ??
             (registration.passId ? deletedPassById.get(registration.passId)?.price : undefined),
         },
-    }));
+      };
+    });
 
   }
 
@@ -1600,7 +2185,64 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       });
       const allOwnedIds = await this.getOwnedEventIds(actor!);
       const now = new Date();
-      const resolvedStates = ownedEvents.map((event) => resolveEventState(event, now));
+      const resolvedStates = ownedEvents.map((event) => ({
+        event,
+        state: resolveEventState(event, now),
+      }));
+      const permissions = normalizeOrganizerPermissions(actor!.permissions);
+      const nonEndedOwned = ownedEvents.filter((event) => {
+        const end = new Date(event.endDate);
+        return !Number.isNaN(end.getTime()) && end > now;
+      });
+      const publishedActiveEvents = nonEndedOwned
+        .filter((event) => event.isPublished !== false)
+        .sort((a, b) => new Date(a.endDate).getTime() - new Date(b.endDate).getTime());
+      const draftActiveEvents = nonEndedOwned.filter((event) => event.isPublished === false);
+      const activeQuotaUsed = publishedActiveEvents.length;
+      const draftQuotaUsed = draftActiveEvents.length;
+      const totalNonEndedQuotaUsed = nonEndedOwned.length;
+      const extraDraftQuota = permissions.maxActiveEvents !== null ? 1 : null;
+      const nextSlotEvent = publishedActiveEvents[0] ?? null;
+      const nextQuotaSlotOpensAt = nextSlotEvent ? new Date(nextSlotEvent.endDate).toISOString() : null;
+      const nextQuotaSlotEventName = nextSlotEvent?.name ?? null;
+      const endedArchivedCount = ownedEvents.length - nonEndedOwned.length;
+      const liveOrUpcomingEntries = resolvedStates.filter(
+        ({ state }) => state.eventPhase !== 'ended',
+      );
+      const eventsWithoutPasses = liveOrUpcomingEntries
+        .filter(({ event }) => {
+          const activePasses = Array.isArray(event.passes)
+            ? event.passes.filter((pass) => pass.isActive !== false)
+            : [];
+          return activePasses.length === 0;
+        })
+        .map(({ event }) => ({
+          id: event.id,
+          publicId: event.publicId ?? null,
+          name: event.name,
+        }));
+      const eventsWithoutTimeSlots = liveOrUpcomingEntries
+        .filter(({ event }) => {
+          if (!event.timeSlotsEnabled) return false;
+          const activeSlots = Array.isArray(event.timeSlots)
+            ? event.timeSlots.filter((slot) => slot.isActive !== false)
+            : [];
+          return activeSlots.length === 0;
+        })
+        .map(({ event }) => ({
+          id: event.id,
+          publicId: event.publicId ?? null,
+          name: event.name,
+        }));
+      const draftsAwaitingApproval = !permissions.canPublishEvents
+        ? liveOrUpcomingEntries
+            .filter(({ state }) => state.bookingState === 'draft')
+            .map(({ event }) => ({
+              id: event.id,
+              publicId: event.publicId ?? null,
+              name: event.name,
+            }))
+        : [];
 
       if (allOwnedIds.length === 0) {
         return {
@@ -1608,6 +2250,12 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           totalPasses: 0,
           totalSoldSlots: 0,
           totalRegistrations: 0,
+          confirmedRegistrations: 0,
+          pendingRegistrations: 0,
+          cancelledRegistrations: 0,
+          checkedInRegistrations: 0,
+          checkedInAttendees: 0,
+          totalExpectedAttendees: 0,
           totalRevenue: 0,
           upcomingEvents: 0,
           scheduledUpcomingEvents: 0,
@@ -1616,10 +2264,21 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           closedEvents: 0,
           draftEvents: 0,
           endedEvents: 0,
+          activeQuotaUsed: 0,
+          draftQuotaUsed: 0,
+          totalNonEndedQuotaUsed: 0,
+          maxActiveEvents: permissions.maxActiveEvents,
+          extraDraftQuota,
+          nextQuotaSlotOpensAt: null,
+          nextQuotaSlotEventName: null,
+          endedArchivedCount: 0,
+          eventsWithoutPasses: [],
+          eventsWithoutTimeSlots: [],
+          draftsAwaitingApproval: [],
         };
       }
 
-      const [passCount, soldSlots, registrationCount, revenue] = await Promise.all([
+      const [passCount, soldSlots, registrationCount, revenue, scopedRegistrations] = await Promise.all([
         this.passRepository.count({ where: { eventId: In(allOwnedIds) } }),
         this.passRepository
           .createQueryBuilder('pass')
@@ -1633,35 +2292,80 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           .where('registration.status = :status', { status: 'confirmed' })
           .andWhere('registration.eventId IN (:...eventIds)', { eventIds: allOwnedIds })
           .getRawOne(),
+        typeof this.registrationRepository.find === 'function'
+          ? this.registrationRepository.find({
+              where: { eventId: In(allOwnedIds) },
+            })
+          : Promise.resolve([] as EventRegistration[]),
       ]);
+
+      let confirmedRegistrations = 0;
+      let pendingRegistrations = 0;
+      let cancelledRegistrations = 0;
+      let checkedInRegistrations = 0;
+      let checkedInAttendees = 0;
+      let totalExpectedAttendees = 0;
+      for (const reg of scopedRegistrations) {
+        const qty = Math.max(1, Number(reg.quantity ?? 1));
+        if (reg.status === 'confirmed') {
+          confirmedRegistrations += 1;
+          totalExpectedAttendees += qty;
+          const checkedInCount = this.getRegistrationCheckedInCount(reg);
+          if (checkedInCount >= qty) {
+            checkedInRegistrations += 1;
+          }
+          checkedInAttendees += checkedInCount;
+        } else if (reg.status === 'pending') {
+          pendingRegistrations += 1;
+        } else if (reg.status === 'cancelled') {
+          cancelledRegistrations += 1;
+        }
+      }
 
       return {
         totalEvents: ownedEvents.length,
         totalPasses: passCount,
         totalSoldSlots: Number(soldSlots?.totalSoldSlots ?? 0),
         totalRegistrations: registrationCount,
+        confirmedRegistrations,
+        pendingRegistrations,
+        cancelledRegistrations,
+        checkedInRegistrations,
+        checkedInAttendees,
+        totalExpectedAttendees,
         totalRevenue: Number(revenue?.totalRevenue ?? 0),
         upcomingEvents: resolvedStates.filter(
-          (state) => state.bookingState === 'upcoming',
+          ({ state }) => state.bookingState === 'upcoming',
         ).length,
         scheduledUpcomingEvents: resolvedStates.filter(
-          (state) => state.eventPhase === 'upcoming' && state.isPublished,
+          ({ state }) => state.eventPhase === 'upcoming' && state.isPublished,
         ).length,
         activeEvents: resolvedStates.filter(
-          (state) => state.bookingState === 'active',
+          ({ state }) => state.bookingState === 'active',
         ).length,
         ongoingEvents: resolvedStates.filter(
-          (state) => state.eventPhase === 'ongoing' && state.isPublished,
+          ({ state }) => state.eventPhase === 'ongoing' && state.isPublished,
         ).length,
         closedEvents: resolvedStates.filter(
-          (state) => state.bookingState === 'closed' || state.bookingState === 'sold_out',
+          ({ state }) => state.bookingState === 'closed' || state.bookingState === 'sold_out',
         ).length,
         draftEvents: resolvedStates.filter(
-          (state) => state.bookingState === 'draft',
+          ({ state }) => state.bookingState === 'draft',
         ).length,
         endedEvents: resolvedStates.filter(
-          (state) => state.bookingState === 'ended',
+          ({ state }) => state.bookingState === 'ended',
         ).length,
+        activeQuotaUsed,
+        draftQuotaUsed,
+        totalNonEndedQuotaUsed,
+        maxActiveEvents: permissions.maxActiveEvents,
+        extraDraftQuota,
+        nextQuotaSlotOpensAt,
+        nextQuotaSlotEventName,
+        endedArchivedCount,
+        eventsWithoutPasses,
+        eventsWithoutTimeSlots,
+        draftsAwaitingApproval,
       };
     }
 
@@ -1985,30 +2689,38 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       deletedPasses.map((pass) => [pass.id, pass]),
     );
 
-    const registrationData = registrations.map((registration) => ({
-      id: registration.id,
-      publicId: registration.publicId ?? null,
-      attendeeName: registration.attendeeName,
-      email: registration.email,
-      quantity: registration.quantity,
-      selectedDate: registration.selectedDate,
-      slotStartTime: registration.slotStartTimeSnapshot,
-      slotEndTime: registration.slotEndTimeSnapshot,
-      holdExpiresAt: registration.holdExpiresAt,
-      createdAt: registration.createdAt,
-      amount: registration.amount,
-      basePriceSnapshot: registration.basePriceSnapshot,
-      priceIncreasePercentSnapshot: registration.priceIncreasePercentSnapshot,
-      organizerId: registration.event?.organizerId ?? null,
-      organizerPublicId: registration.event?.organizer?.publicId ?? null,
-      organizerName: this.formatStaffDisplayName(registration.event?.organizer),
-      passName:
-        (registration.passNameSnapshot &&
-          registration.passNameSnapshot !== 'Deleted pass'
-          ? registration.passNameSnapshot
-          : undefined) ??
-        (registration.pass?.name !== 'Deleted pass'
-          ? registration.pass?.name
+    const registrationData = registrations.map((registration) => {
+      const checkIn = this.getRegistrationCheckInMeta(registration);
+      return {
+        id: registration.id,
+        publicId: registration.publicId ?? null,
+        attendeeName: registration.attendeeName,
+        email: registration.email,
+        phone: registration.phone,
+        quantity: registration.quantity,
+        isCheckedIn: checkIn.isCheckedIn,
+        checkedInCount: checkIn.checkedInCount,
+        remainingCheckInCount: checkIn.remainingCheckInCount,
+        checkInStatus: checkIn.checkInStatus,
+        scanCount: Number(registration.scanCount ?? 0),
+        selectedDate: registration.selectedDate,
+        slotStartTime: registration.slotStartTimeSnapshot,
+        slotEndTime: registration.slotEndTimeSnapshot,
+        holdExpiresAt: registration.holdExpiresAt,
+        createdAt: registration.createdAt,
+        amount: registration.amount,
+        basePriceSnapshot: registration.basePriceSnapshot,
+        priceIncreasePercentSnapshot: registration.priceIncreasePercentSnapshot,
+        organizerId: registration.event?.organizerId ?? null,
+        organizerPublicId: registration.event?.organizer?.publicId ?? null,
+        organizerName: this.formatStaffDisplayName(registration.event?.organizer),
+        passName:
+          (registration.passNameSnapshot &&
+            registration.passNameSnapshot !== 'Deleted pass'
+            ? registration.passNameSnapshot
+            : undefined) ??
+          (registration.pass?.name !== 'Deleted pass'
+            ? registration.pass?.name
           : undefined) ??
         (registration.passId
           ? deletedPassById.get(registration.passId)?.name
@@ -2044,7 +2756,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           (registration.passId ? deletedPassById.get(registration.passId)?.price : undefined),
       },
       status: registration.status,
-    }));
+      };
+    });
 
     return registrationData;
   }
@@ -2101,6 +2814,55 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       }));
   }
 
+  private getRegistrationCheckedInCount(registration: Partial<EventRegistration>): number {
+    const qty = Math.max(1, Number(registration?.quantity ?? 1));
+    const explicit = Number(registration?.checkedInCount);
+    if (Number.isFinite(explicit) && explicit > 0) {
+      return Math.min(qty, Math.floor(explicit));
+    }
+    return registration?.isCheckedIn ? qty : 0;
+  }
+
+  private getRegistrationCheckInMeta(registration: Partial<EventRegistration>) {
+    const qty = Math.max(1, Number(registration?.quantity ?? 1));
+    const checkedInCount = this.getRegistrationCheckedInCount(registration);
+    const remainingCheckInCount = Math.max(0, qty - checkedInCount);
+    const checkInStatus: 'none' | 'partial' | 'full' =
+      checkedInCount >= qty ? 'full' : checkedInCount > 0 ? 'partial' : 'none';
+    return {
+      quantity: qty,
+      checkedInCount,
+      remainingCheckInCount,
+      checkInStatus,
+      isCheckedIn: checkedInCount >= qty,
+    };
+  }
+
+  private async getRecentAllowedEntries(
+    registrationId: number,
+    scanRepo?: Repository<QrScanHistory>,
+  ) {
+    const repo = scanRepo ?? this.qrScanHistoryRepository;
+    if (!repo || typeof repo.find !== 'function') return [];
+    try {
+      const rows = await repo.find({
+        where: { registrationId, scanResult: 'allowed' },
+        relations: { scannedByAdmin: true } as any,
+        order: { scannedAt: 'DESC' },
+        take: 10,
+      });
+      return rows.map((row) => ({
+        scanPublicId: row.publicId ?? null,
+        admittedCount: Number(row.admittedCount || row.quantity || 1),
+        checkedInAfter: row.checkedInAfter ?? null,
+        scannedAt: row.scannedAt,
+        scannedByName: this.formatStaffDisplayName(row.scannedByAdmin),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   async verifyQr(
     qrToken: string,
     userId: number,
@@ -2110,6 +2872,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       verificationMethod?: QrVerificationMethod;
       strictScheduleCheck?: boolean;
       earlyGraceMinutes?: number;
+      admitCount?: number;
+      previewOnly?: boolean;
     } = {},
   ) {
     const cleanedInput = String(qrToken ?? '').trim();
@@ -2462,7 +3226,13 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      if (registration.isCheckedIn) {
+      const totalQty = Math.max(1, Number(registration.quantity ?? 1));
+      const checkedInBefore = this.getRegistrationCheckedInCount(registration);
+      const remainingBefore = Math.max(0, totalQty - checkedInBefore);
+
+      if (remainingBefore <= 0) {
+        registration.isCheckedIn = true;
+        registration.checkedInCount = totalQty;
         registration.scanCount = (registration.scanCount ?? 0) + 1;
         await regRepo.save(registration);
 
@@ -2471,20 +3241,32 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           eventName,
           passName,
           scanResult: 'repeated',
+          admittedCount: 0,
+          checkedInAfter: checkedInBefore,
           verificationMethod,
           scannedByAdminId: userId,
           scanRepo,
         });
+        const previousEntries = await this.getRecentAllowedEntries(registration.id, scanRepo);
 
         return {
           valid: false,
           repeated: true,
+          checkInState: 'full' as const,
+          admittedCount: 0,
+          checkedInCount: checkedInBefore,
+          remainingCount: 0,
+          previousEntries,
+          message:
+            totalQty > 1
+              ? `All ${totalQty} of ${totalQty} group entries have already been checked in.`
+              : 'This pass has already been checked in.',
           registrationPublicId: registration.publicId ?? null,
           scanPublicId: scanRecord?.publicId ?? null,
           attendeeName: registration.attendeeName,
           event: eventName,
           pass: passName,
-          quantity: registration.quantity,
+          quantity: totalQty,
           selectedDate: registration.selectedDate,
           slotStartTime: registration.slotStartTimeSnapshot ?? null,
           slotEndTime: registration.slotEndTimeSnapshot ?? null,
@@ -2494,7 +3276,56 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         };
       }
 
-      registration.isCheckedIn = true;
+      if (options.previewOnly === true && options.admitCount === undefined && totalQty > 1) {
+        const previousEntries = await this.getRecentAllowedEntries(registration.id, scanRepo);
+        return {
+          valid: false,
+          pendingSelection: true,
+          requiresCountSelection: true,
+          checkInState: checkedInBefore > 0 ? ('partial' as const) : ('none' as const),
+          admittedCount: 0,
+          checkedInCount: checkedInBefore,
+          remainingCount: remainingBefore,
+          previousEntries,
+          message:
+            checkedInBefore > 0
+              ? `${checkedInBefore} of ${totalQty} already entered — select how many are arriving now (${remainingBefore} remaining).`
+              : `Group pass for ${totalQty} people — select how many are arriving now.`,
+          registrationPublicId: registration.publicId ?? null,
+          scanPublicId: null,
+          attendeeName: registration.attendeeName,
+          event: eventName,
+          pass: passName,
+          quantity: totalQty,
+          selectedDate: registration.selectedDate,
+          slotStartTime: registration.slotStartTimeSnapshot ?? null,
+          slotEndTime: registration.slotEndTimeSnapshot ?? null,
+          scanCount: registration.scanCount ?? 0,
+          status: registration.status,
+          scannedAt: new Date(),
+        };
+      }
+
+      let toAdmit = remainingBefore;
+      if (options.admitCount !== undefined && options.admitCount !== null) {
+        const requestedAdmit = Number(options.admitCount);
+        if (!Number.isInteger(requestedAdmit) || requestedAdmit < 1) {
+          throw new BadRequestException('Admit count must be a positive whole number');
+        }
+        if (requestedAdmit > remainingBefore) {
+          throw new BadRequestException(
+            `Only ${remainingBefore} ${remainingBefore === 1 ? 'entry' : 'entries'} remaining out of ${totalQty} for this booking.`,
+          );
+        }
+        toAdmit = requestedAdmit;
+      }
+
+      const checkedInAfter = checkedInBefore + toAdmit;
+      const remainingAfter = Math.max(0, totalQty - checkedInAfter);
+      const isFullyCheckedIn = remainingAfter === 0;
+
+      registration.checkedInCount = checkedInAfter;
+      registration.isCheckedIn = isFullyCheckedIn;
       registration.scanCount = (registration.scanCount ?? 0) + 1;
       await regRepo.save(registration);
 
@@ -2503,19 +3334,35 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         eventName,
         passName,
         scanResult: 'allowed',
+        admittedCount: toAdmit,
+        checkedInAfter,
         verificationMethod,
         scannedByAdminId: userId,
         scanRepo,
       });
+      const previousEntries = totalQty > 1
+        ? await this.getRecentAllowedEntries(registration.id, scanRepo)
+        : [];
 
       return {
         valid: true,
+        partial: !isFullyCheckedIn,
+        checkInState: isFullyCheckedIn ? ('full' as const) : ('partial' as const),
+        admittedCount: toAdmit,
+        checkedInCount: checkedInAfter,
+        remainingCount: remainingAfter,
+        previousEntries,
+        message: !isFullyCheckedIn
+          ? `Admitted ${toAdmit} ${toAdmit === 1 ? 'person' : 'people'} — ${checkedInAfter} of ${totalQty} entered (${remainingAfter} remaining).`
+          : totalQty > 1
+            ? `Admitted ${toAdmit} ${toAdmit === 1 ? 'person' : 'people'} — all ${totalQty} of ${totalQty} group entries complete.`
+            : undefined,
         registrationPublicId: registration.publicId ?? null,
         scanPublicId: scanRecord?.publicId ?? null,
         attendeeName: registration.attendeeName,
         event: eventName,
         pass: passName,
-        quantity: registration.quantity,
+        quantity: totalQty,
         selectedDate: registration.selectedDate,
         slotStartTime: registration.slotStartTimeSnapshot ?? null,
         slotEndTime: registration.slotEndTimeSnapshot ?? null,
@@ -2552,6 +3399,80 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return outcome;
   }
 
+  async undoQrCheckIn(scanIdOrPublicId: number | string, actor?: ActorContext) {
+    if (!this.qrScanHistoryRepository) {
+      throw new NotFoundException('Scan history is not configured');
+    }
+    const cleaned = String(scanIdOrPublicId ?? '').trim();
+    if (!cleaned) {
+      throw new BadRequestException('Scan ID is required');
+    }
+    const parsed = parseEntityIdentifier(cleaned, PUBLIC_ID_PREFIXES.scan);
+    const where = parsed.id !== undefined ? { id: parsed.id } : { publicId: parsed.publicId! };
+
+    const executeUndo = async (
+      regRepo: Repository<EventRegistration>,
+      scanRepo: Repository<QrScanHistory>,
+      withLock: boolean,
+    ) => {
+      const scanRecord = await scanRepo.findOne({ where });
+      if (!scanRecord) {
+        throw new NotFoundException('Scan entry not found');
+      }
+      if (scanRecord.scanResult !== 'allowed' || !scanRecord.registrationId) {
+        throw new BadRequestException('Only allowed check-in entries can be undone');
+      }
+
+      const scopedEventIds = await this.getScopedEventIds(actor);
+      if (
+        scopedEventIds !== null
+        && (scanRecord.eventId == null || !scopedEventIds.includes(scanRecord.eventId))
+      ) {
+        throw new ForbiddenException('You do not have permission to undo this scan entry');
+      }
+
+      const registration = await regRepo.findOne({
+        where: { id: scanRecord.registrationId },
+        ...(withLock ? { lock: { mode: 'pessimistic_write' as const } } : {}),
+      });
+      if (!registration) {
+        throw new NotFoundException('Associated registration not found');
+      }
+
+      const totalQty = Math.max(1, Number(registration.quantity ?? 1));
+      const undoCount = Math.max(1, Number(scanRecord.admittedCount || scanRecord.quantity || 1));
+      const currentCheckedIn = this.getRegistrationCheckedInCount(registration);
+      const nextCheckedIn = Math.max(0, currentCheckedIn - undoCount);
+
+      registration.checkedInCount = nextCheckedIn;
+      registration.isCheckedIn = nextCheckedIn >= totalQty;
+      registration.scanCount = Math.max(0, Number(registration.scanCount ?? 1) - 1);
+      await regRepo.save(registration);
+      await scanRepo.softRemove(scanRecord);
+
+      return {
+        undone: true as const,
+        undoneCount: undoCount,
+        registrationPublicId: registration.publicId ?? null,
+        checkedInCount: nextCheckedIn,
+        remainingCount: Math.max(0, totalQty - nextCheckedIn),
+        quantity: totalQty,
+        isCheckedIn: registration.isCheckedIn,
+      };
+    };
+
+    if (typeof this.dataSource?.transaction === 'function') {
+      return this.dataSource.transaction((manager) =>
+        executeUndo(
+          manager.getRepository(EventRegistration),
+          manager.getRepository(QrScanHistory),
+          true,
+        ),
+      );
+    }
+    return executeUndo(this.registrationRepository, this.qrScanHistoryRepository, false);
+  }
+
   private async recordQrScan({
     registration,
     eventId,
@@ -2559,6 +3480,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     passName,
     scanResult,
     failureReason = null,
+    admittedCount = 0,
+    checkedInAfter = null,
     verificationMethod = 'camera',
     inputTokenPreview = null,
     scannedByAdminId,
@@ -2570,6 +3493,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     passName: string;
     scanResult: QrScanResult;
     failureReason?: string | null;
+    admittedCount?: number;
+    checkedInAfter?: number | null;
     verificationMethod?: QrVerificationMethod;
     inputTokenPreview?: string | null;
     scannedByAdminId?: number;
@@ -2593,6 +3518,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       slotStartTimeSnapshot: registration?.slotStartTimeSnapshot ?? null,
       slotEndTimeSnapshot: registration?.slotEndTimeSnapshot ?? null,
       quantity: registration?.quantity ?? 0,
+      admittedCount: scanResult === 'allowed' ? Math.max(1, Number(admittedCount || 1)) : 0,
+      checkedInAfter,
       scanNumber: scanResult === 'rejected' ? 0 : (registration?.scanCount ?? 1),
       scanResult,
       failureReason,
@@ -2746,6 +3673,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     let totalExpectedAttendees = 0;
     let checkedInAttendees = 0;
     let checkedInRegistrations = 0;
+    let partialRegistrations = 0;
     const passMap = new Map<
       string,
       {
@@ -2770,11 +3698,17 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     >();
 
     for (const reg of confirmed) {
-      const qty = Number(reg.quantity ?? 1);
+      const qty = Math.max(1, Number(reg.quantity ?? 1));
+      const checkedInCount = this.getRegistrationCheckedInCount(reg);
+      const isFull = checkedInCount >= qty;
+      const isPartial = checkedInCount > 0 && checkedInCount < qty;
+
       totalExpectedAttendees += qty;
-      if (reg.isCheckedIn) {
+      checkedInAttendees += checkedInCount;
+      if (isFull) {
         checkedInRegistrations += 1;
-        checkedInAttendees += qty;
+      } else if (isPartial) {
+        partialRegistrations += 1;
       }
 
       const passName =
@@ -2795,10 +3729,10 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       };
       existingPass.expectedRegistrations += 1;
       existingPass.expectedAttendees += qty;
-      if (reg.isCheckedIn) {
+      if (isFull) {
         existingPass.checkedInRegistrations += 1;
-        existingPass.checkedInAttendees += qty;
       }
+      existingPass.checkedInAttendees += checkedInCount;
       passMap.set(passKey, existingPass);
 
       if (reg.slotStartTimeSnapshot) {
@@ -2814,9 +3748,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
           checkedInAttendees: 0,
         };
         existingSlot.expectedAttendees += qty;
-        if (reg.isCheckedIn) {
-          existingSlot.checkedInAttendees += qty;
-        }
+        existingSlot.checkedInAttendees += checkedInCount;
         slotMap.set(slotKey, existingSlot);
       }
     }
@@ -2829,6 +3761,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return {
       totalConfirmedRegistrations: confirmed.length,
       checkedInRegistrations,
+      partialRegistrations,
       totalExpectedAttendees,
       checkedInAttendees,
       checkInPercent,
@@ -3071,6 +4004,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         slotStartTime: scan.slotStartTimeSnapshot,
         slotEndTime: scan.slotEndTimeSnapshot,
         quantity: scan.quantity,
+        admittedCount: Number(scan.admittedCount ?? (scan.scanResult === 'allowed' ? scan.quantity : 0)),
+        checkedInAfter: scan.checkedInAfter ?? null,
         scanNumber: scan.scanNumber,
         scanResult: scan.scanResult,
         failureReason: scan.failureReason ?? null,
@@ -3167,6 +4102,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         slotStartTime: scan.slotStartTimeSnapshot,
         slotEndTime: scan.slotEndTimeSnapshot,
         quantity: scan.quantity,
+        admittedCount: Number(scan.admittedCount ?? (scan.scanResult === 'allowed' ? scan.quantity : 0)),
+        checkedInAfter: scan.checkedInAfter ?? null,
         scanNumber: scan.scanNumber,
         scanResult: scan.scanResult,
         scannedAt: scan.scannedAt,
@@ -3285,6 +4222,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     return {
       ...registration,
       publicId: registration.publicId ?? null,
+      isCheckedIn: Boolean(registration.isCheckedIn),
+      scanCount: Number(registration.scanCount ?? 0),
       userPublicId: registration.user?.publicId ?? null,
       slotStartTime: registration.slotStartTimeSnapshot,
       slotEndTime: registration.slotEndTimeSnapshot,
@@ -3413,6 +4352,16 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
 
       if (!event.deletedAt) {
         throw new BadRequestException('Event is not deleted');
+      }
+
+      if (new Date(event.endDate) > new Date()) {
+        await this.assertMaxActiveEventsQuota(actor, {
+          excludeEventId: id,
+          targetIsPublished: event.isPublished !== false,
+          eventRepo,
+          userRepo: manager.getRepository(User),
+          lockOrganizerRow: true,
+        });
       }
 
       await eventRepo.restore(id);

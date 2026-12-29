@@ -409,6 +409,68 @@ describe('EventService', () => {
       .rejects.toThrow('disable it instead');
   });
 
+  it('allows removing an archived/out-of-range slot with historical bookings while detaching timeSlotId', async () => {
+    const archivedSlot = {
+      id: 15,
+      eventId: 7,
+      slotDate: '2020-01-01',
+      startTime: '19:00',
+      endTime: '19:30',
+      bookedSlots: 4,
+      isActive: false,
+    };
+    const fixture = makeRegistrationFixture({ timeSlot: archivedSlot });
+    fixture.registrationRepo.update = vi.fn().mockResolvedValue({ affected: 1 });
+    fixture.registrationRepo.count.mockResolvedValue(0);
+
+    await expect(fixture.service.deleteEventTimeSlot(7, 15))
+      .resolves.toEqual({ deleted: true });
+    expect(fixture.registrationRepo.update).toHaveBeenCalledWith(
+      { timeSlotId: 15 },
+      { timeSlotId: null },
+    );
+    expect(fixture.timeSlotRepo.remove).toHaveBeenCalledWith(archivedSlot);
+  });
+
+  it('supports opening-day custom hours, boundary alignment, and weekday filtering in bulk slot generation', async () => {
+    const fixture = makeRegistrationFixture({
+      eventOverrides: {
+        timeSlotsEnabled: true,
+        timeZone: 'UTC',
+        startDate: '2099-08-10T18:45:00.000Z', // Monday 18:45
+        endDate: '2099-08-12T18:45:00.000Z',   // Wednesday 18:45
+      },
+    });
+    fixture.timeSlotRepo.find.mockResolvedValue([]);
+    fixture.timeSlotRepo.create.mockImplementation((v: any) => ({ ...v }));
+    fixture.timeSlotRepo.save.mockImplementation(async (rows: any[]) =>
+      rows.map((row, idx) => ({ id: idx + 1, ...row })),
+    );
+
+    // 2099-08-10 = Mon (1), 2099-08-11 = Tue (2), 2099-08-12 = Wed (3)
+    const result = await fixture.service.bulkCreateEventTimeSlots(7, {
+      startDate: '2099-08-10',
+      endDate: '2099-08-12',
+      dayStartTime: '09:00',
+      dayEndTime: '12:00',
+      durationMinutes: 60,
+      breakMinutes: 30,
+      daysOfWeek: [1, 3], // Mon & Wed only (skip Tue)
+      alignBoundaryDays: true,
+      firstDayStartTime: '18:45',
+      firstDayEndTime: '22:00',
+    });
+
+    expect(result.createdCount).toBe(4);
+    expect(result.skippedReasons.weekdayExcluded).toBe(1);
+    expect(result.slots.map((s) => `${s.slotDate} ${s.startTime}-${s.endTime}`)).toEqual([
+      '2099-08-10 18:45-19:45',
+      '2099-08-10 20:15-21:15',
+      '2099-08-12 09:00-10:00',
+      '2099-08-12 10:30-11:30',
+    ]);
+  });
+
   it('rejects slot times outside event start and end bounds on boundary dates', async () => {
     const fixture = makeRegistrationFixture({
       eventOverrides: {
@@ -1023,6 +1085,106 @@ describe('EventService', () => {
     }));
   });
 
+  it('supports Approach 1 partial group check-in, preview prompt, over-admit guard, and undo', async () => {
+    const registration: any = {
+      id: 77,
+      publicId: 'REG-GRP010',
+      attendeeName: 'Meera Group',
+      email: 'meera@example.com',
+      phone: '9999999999',
+      quantity: 10,
+      selectedDate: '2099-05-01',
+      status: 'confirmed',
+      isCheckedIn: false,
+      checkedInCount: 0,
+      scanCount: 0,
+      eventId: 10,
+      passId: 2,
+      event: { id: 10, name: 'Music Fest', endDate: new Date('2099-05-02T20:00:00.000Z'), timeZone: 'UTC' },
+      pass: { id: 2, name: 'Group Pass' },
+    };
+    const savedScans: any[] = [];
+    const registrationRepo: any = {
+      findOne: vi.fn().mockImplementation(async () => registration),
+      save: vi.fn().mockImplementation(async (val) => val),
+    };
+    const scanHistoryRepo: any = {
+      create: vi.fn((val) => ({ id: savedScans.length + 1, publicId: `SCN-GRP23${savedScans.length + 2}`, scannedAt: new Date(), ...val })),
+      save: vi.fn().mockImplementation(async (val) => { savedScans.push(val); return val; }),
+      find: vi.fn().mockImplementation(async () => [...savedScans].reverse()),
+      findOne: vi.fn().mockImplementation(async ({ where }: any) =>
+        savedScans.find((s) => (where?.publicId ? s.publicId === where.publicId : s.id === where?.id)) ?? null,
+      ),
+      softRemove: vi.fn().mockImplementation(async (row) => { row.deletedAt = new Date(); return row; }),
+    };
+    const service = new EventService(
+      undefined as any,
+      undefined as any,
+      registrationRepo,
+      undefined as any,
+      undefined as any,
+      scanHistoryRepo,
+    );
+
+    const preview = await service.verifyQr('group-token', 5, undefined, { previewOnly: true });
+    expect(preview).toMatchObject({
+      valid: false,
+      pendingSelection: true,
+      requiresCountSelection: true,
+      checkedInCount: 0,
+      remainingCount: 10,
+      quantity: 10,
+    });
+    expect(registrationRepo.save).not.toHaveBeenCalled();
+
+    const firstBatch = await service.verifyQr('group-token', 5, undefined, { admitCount: 3 });
+    expect(firstBatch).toMatchObject({
+      valid: true,
+      partial: true,
+      checkInState: 'partial',
+      admittedCount: 3,
+      checkedInCount: 3,
+      remainingCount: 7,
+      quantity: 10,
+    });
+    expect(registration.isCheckedIn).toBe(false);
+    expect(registration.checkedInCount).toBe(3);
+
+    await expect(
+      service.verifyQr('group-token', 5, undefined, { admitCount: 8 }),
+    ).rejects.toThrow('Only 7 entries remaining');
+
+    const finalBatch = await service.verifyQr('group-token', 5, undefined, { admitCount: 7 });
+    expect(finalBatch).toMatchObject({
+      valid: true,
+      partial: false,
+      checkInState: 'full',
+      admittedCount: 7,
+      checkedInCount: 10,
+      remainingCount: 0,
+    });
+    expect(registration.isCheckedIn).toBe(true);
+
+    const extraAttempt = await service.verifyQr('group-token', 5, undefined, { previewOnly: true });
+    expect(extraAttempt).toMatchObject({
+      valid: false,
+      repeated: true,
+      checkedInCount: 10,
+      remainingCount: 0,
+    });
+
+    const undone = await service.undoQrCheckIn(finalBatch.scanPublicId!);
+    expect(undone).toMatchObject({
+      undone: true,
+      undoneCount: 7,
+      checkedInCount: 3,
+      remainingCount: 7,
+      isCheckedIn: false,
+    });
+    expect(registration.checkedInCount).toBe(3);
+    expect(registration.isCheckedIn).toBe(false);
+  });
+
   it('computes total and today scan counts from qr_scan_history independently of registrations', async () => {
     const registrationRepo = {
       find: vi.fn().mockResolvedValue([]),
@@ -1565,6 +1727,32 @@ describe('EventService', () => {
       ),
     ).rejects.toThrow('time-slot');
 
+    // 1 published active + 1 extra draft slot is allowed; a 3rd non-ended event is rejected
+    const extraDraftCreated = await service.createEvent(
+      {
+        name: 'Extra Draft Allowed',
+        startDate: '2099-09-10T10:00:00.000Z',
+        endDate: '2099-09-12T10:00:00.000Z',
+        isPublished: false,
+      },
+      restrictedOrganizer,
+    );
+    expect(extraDraftCreated.isPublished).toBe(false);
+
+    eventRepo.find.mockResolvedValueOnce([
+      {
+        id: 1,
+        organizerId: 11,
+        isPublished: true,
+        endDate: '2099-09-20T00:00:00.000Z',
+      },
+      {
+        id: 101,
+        organizerId: 11,
+        isPublished: false,
+        endDate: '2099-09-12T10:00:00.000Z',
+      },
+    ]);
     await expect(
       service.createEvent(
         {
@@ -1575,7 +1763,7 @@ describe('EventService', () => {
         },
         restrictedOrganizer,
       ),
-    ).rejects.toThrow('active event limit');
+    ).rejects.toThrow('event quota (1 active published + 1 extra draft slot)');
   });
 
   it('allows super_admin to reassign an event to another active organizer', async () => {
@@ -2251,5 +2439,428 @@ describe('EventService', () => {
     ).rejects.toThrow('event has already ended');
     const archivedList = await service.getEventHighlights(42, organizerActor);
     expect(archivedList.items).toHaveLength(2);
+  });
+
+  it('includes phone and check-in status in getAllRegistrations and computes per-event analytics on admin getEventById', async () => {
+    const organizerActor: any = { id: 10, role: 'organizer', permissions: { canCreateEvents: true } };
+    const eventRecord: any = {
+      id: 21,
+      publicId: 'EVT-TEST21',
+      name: 'Expo 2099',
+      startDate: new Date('2099-06-01T09:00:00.000Z'),
+      endDate: new Date('2099-06-03T18:00:00.000Z'),
+      isPublished: true,
+      isActive: true,
+      organizerId: 10,
+      passes: [{ id: 1, name: 'Standard', price: 200, totalSlots: 50, soldSlots: 3, isActive: true }],
+      timeSlots: [],
+      highlights: [],
+    };
+    const regs = [
+      {
+        id: 1,
+        publicId: 'REG-AAA111',
+        attendeeName: 'Riya Shah',
+        email: 'riya@example.com',
+        phone: '+919876543210',
+        quantity: 2,
+        amount: 400,
+        status: 'confirmed',
+        isCheckedIn: true,
+        scanCount: 1,
+        selectedDate: '2099-06-01',
+        eventId: 21,
+        event: eventRecord,
+        pass: eventRecord.passes[0],
+        eventNameSnapshot: 'Expo 2099',
+        passNameSnapshot: 'Standard',
+        passPriceSnapshot: '200',
+      },
+      {
+        id: 2,
+        publicId: 'REG-BBB222',
+        attendeeName: 'Kabir Mehta',
+        email: 'kabir@example.com',
+        phone: '+919800001111',
+        quantity: 1,
+        amount: 200,
+        status: 'pending',
+        isCheckedIn: false,
+        scanCount: 0,
+        selectedDate: '2099-06-02',
+        eventId: 21,
+        event: eventRecord,
+        pass: eventRecord.passes[0],
+        eventNameSnapshot: 'Expo 2099',
+        passNameSnapshot: 'Standard',
+        passPriceSnapshot: '200',
+      },
+    ];
+    const eventRepo = {
+      find: vi.fn().mockResolvedValue([eventRecord]),
+      findOne: vi.fn().mockResolvedValue(eventRecord),
+      update: vi.fn().mockResolvedValue({ affected: 0 }),
+    };
+    const passRepo = {
+      find: vi.fn().mockResolvedValue([]),
+    };
+    const regRepo = {
+      find: vi.fn().mockResolvedValue(regs),
+    };
+    const mockDataSource = {
+      transaction: vi.fn().mockImplementation(async (cb: any) =>
+        cb({
+          getRepository: () => ({
+            find: vi.fn().mockResolvedValue([]),
+            save: vi.fn(),
+          }),
+        }),
+      ),
+    };
+
+    const service = new EventService(
+      mockDataSource as any,
+      passRepo as any,
+      regRepo as any,
+      eventRepo as any,
+      {} as any,
+    );
+
+    const allRegs = await service.getAllRegistrations(organizerActor);
+    expect(allRegs[0]).toMatchObject({
+      phone: '+919876543210',
+      isCheckedIn: true,
+      scanCount: 1,
+    });
+    expect(allRegs[1]).toMatchObject({
+      phone: '+919800001111',
+      isCheckedIn: false,
+      scanCount: 0,
+    });
+
+    const detail = await service.getEventById(21, { includeUnpublished: true, actor: organizerActor });
+    expect((detail as any).analytics).toEqual({
+      confirmedRegistrations: 1,
+      pendingRegistrations: 1,
+      cancelledRegistrations: 0,
+      confirmedRevenue: 400,
+      expectedAttendees: 2,
+      checkedInRegistrations: 1,
+      partialCheckInRegistrations: 0,
+      checkedInAttendees: 2,
+    });
+  });
+
+  it('locks ended-event mutations for organizers while supporting duplicateEvent, pause pass, quota on restore, and bulk time slots', async () => {
+    const organizerActor: any = {
+      id: 15,
+      role: 'organizer',
+      permissions: {
+        canCreateEvents: true,
+        canPublishEvents: true,
+        canUseTimeSlots: true,
+        canUseDynamicPricing: true,
+        maxActiveEvents: 2,
+      },
+    };
+    const endedEvent: any = {
+      id: 30,
+      publicId: 'EVT-ENDED1',
+      name: 'Past Summit',
+      description: 'Archived summit',
+      location: 'Mumbai',
+      startDate: new Date('2020-01-10T09:00:00.000Z'),
+      endDate: new Date('2020-01-10T18:00:00.000Z'),
+      isActive: false,
+      isPublished: true,
+      timeSlotsEnabled: true,
+      dynamicPricingEnabled: false,
+      timeZone: 'UTC',
+      organizerId: 15,
+      passes: [
+        { id: 301, eventId: 30, name: 'General', description: 'Entry', price: 150, totalSlots: 100, soldSlots: 40, isActive: true },
+      ],
+      timeSlots: [],
+      highlights: [],
+    };
+    const futureEvent: any = {
+      id: 31,
+      publicId: 'EVT-FUT001',
+      name: 'Future Summit',
+      description: 'Upcoming summit',
+      location: 'Pune',
+      startDate: new Date('2099-08-10T09:00:00.000Z'),
+      endDate: new Date('2099-08-11T18:00:00.000Z'),
+      isActive: true,
+      isPublished: false,
+      timeSlotsEnabled: true,
+      dynamicPricingEnabled: false,
+      timeZone: 'UTC',
+      organizerId: 15,
+      passes: [],
+      timeSlots: [],
+      highlights: [],
+    };
+
+    const createdEvents: any[] = [endedEvent, futureEvent];
+    const createdPasses: any[] = [...endedEvent.passes];
+    const createdSlots: any[] = [
+      { id: 1, eventId: 31, slotDate: '2099-08-10', startTime: '10:00', endTime: '11:00', isActive: true, bookedSlots: 0 },
+    ];
+
+    const eventRepo: any = {
+      find: vi.fn().mockImplementation(async () => createdEvents.filter((e) => !e.deletedAt)),
+      findOne: vi.fn().mockImplementation(async ({ where }: any) => {
+        const id = where?.id;
+        return createdEvents.find((e) => e.id === id) ?? null;
+      }),
+      create: vi.fn((val) => ({ ...val })),
+      save: vi.fn().mockImplementation(async (val) => {
+        if (!val.id) {
+          val.id = 99;
+          val.publicId = 'EVT-CLONE1';
+          val.passes = [];
+          val.timeSlots = [];
+          val.highlights = [];
+          createdEvents.push(val);
+        }
+        return val;
+      }),
+      restore: vi.fn(),
+      update: vi.fn().mockResolvedValue({ affected: 0 }),
+    };
+    const passRepo: any = {
+      find: vi.fn().mockResolvedValue([]),
+      findOne: vi.fn().mockImplementation(async ({ where }: any) => {
+        const found = createdPasses.find((p) => p.id === where?.id);
+        return found ? { ...found, event: createdEvents.find((e) => e.id === found.eventId) } : null;
+      }),
+      create: vi.fn((val) => ({ ...val })),
+      save: vi.fn().mockImplementation(async (val) => {
+        if (!val.id) {
+          val.id = createdPasses.length + 400;
+          createdPasses.push(val);
+          const parent = createdEvents.find((e) => e.id === val.eventId);
+          if (parent) parent.passes = [...(parent.passes ?? []), val];
+        }
+        return val;
+      }),
+    };
+    const slotRepo: any = {
+      find: vi.fn().mockImplementation(async ({ where }: any) =>
+        createdSlots.filter((s) => s.eventId === where?.eventId && s.isActive),
+      ),
+      create: vi.fn((val) => ({ ...val })),
+      save: vi.fn().mockImplementation(async (val) => {
+        if (Array.isArray(val)) {
+          return val.map((item, idx) => {
+            const saved = { id: 500 + idx, ...item };
+            createdSlots.push(saved);
+            return saved;
+          });
+        }
+        return val;
+      }),
+    };
+    const regRepo: any = {
+      find: vi.fn().mockResolvedValue([]),
+      count: vi.fn().mockResolvedValue(0),
+    };
+    const mockDataSource: any = {
+      transaction: vi.fn().mockImplementation(async (cb: any) =>
+        cb({
+          getRepository: (entity: any) => {
+            if (entity === EventEntity) return eventRepo;
+            if (entity === EventPass) return passRepo;
+            if (entity === EventTimeSlot) return slotRepo;
+            return regRepo;
+          },
+        }),
+      ),
+    };
+
+    const service = new EventService(
+      mockDataSource,
+      passRepo,
+      regRepo,
+      eventRepo,
+      slotRepo,
+    );
+
+    // 1. Ended event is locked for organizer mutations
+    await expect(
+      service.createPass(30, { name: 'VIP', description: 'Late', price: 500, totalSlots: 10 }, organizerActor),
+    ).rejects.toThrow('event has already ended');
+    await expect(
+      service.updatePass(30, 301, { isActive: false }, organizerActor),
+    ).rejects.toThrow('event has already ended');
+    await expect(
+      service.createEventTimeSlot(30, { slotDate: '2020-01-10', startTime: '10:00', endTime: '11:00' }, organizerActor),
+    ).rejects.toThrow('event has already ended');
+    await expect(
+      service.updateEvent(30, { name: 'Renamed Past Summit' }, organizerActor),
+    ).rejects.toThrow('event has already ended');
+
+    // 2. Duplicate ended event creates an unpublished draft with cloned passes (0 soldSlots)
+    const duplicated = await service.duplicateEvent(30, organizerActor);
+    expect(duplicated.name).toBe('Past Summit (Copy)');
+    expect(duplicated.isPublished).toBe(false);
+    expect(duplicated.passes).toHaveLength(1);
+    expect(duplicated.passes[0]).toMatchObject({ name: 'General', soldSlots: 0, isActive: true });
+
+    // 3. Restoring a deleted active event respects published + 1 draft quota (maxActiveEvents=2 => max 3 total non-ended)
+    const extraPublishedActive: any = {
+      id: 33,
+      name: 'Live Event 33',
+      startDate: new Date('2099-08-15T09:00:00.000Z'),
+      endDate: new Date('2099-08-16T18:00:00.000Z'),
+      isPublished: true,
+      organizerId: 15,
+    };
+    createdEvents.push(extraPublishedActive);
+    const deletedActiveEvent: any = {
+      id: 32,
+      name: 'Deleted Upcoming',
+      startDate: new Date('2099-09-01T09:00:00.000Z'),
+      endDate: new Date('2099-09-02T18:00:00.000Z'),
+      isPublished: true,
+      organizerId: 15,
+      deletedAt: new Date(),
+    };
+    createdEvents.push(deletedActiveEvent);
+    await expect(service.restoreEvent(32, organizerActor)).rejects.toThrow(
+      'event quota (2 active published + 1 extra draft slot)',
+    );
+
+    // 4. Bulk time slots generates non-overlapping future slots and skips overlapping 10:00-11:00
+    const bulkResult = await service.bulkCreateEventTimeSlots(
+      31,
+      {
+        startDate: '2099-08-10',
+        endDate: '2099-08-10',
+        dayStartTime: '09:00',
+        dayEndTime: '13:00',
+        durationMinutes: 60,
+        breakMinutes: 0,
+      },
+      organizerActor,
+    );
+    expect(bulkResult.createdCount).toBe(3);
+    expect(bulkResult.skippedCount).toBe(1);
+    expect(bulkResult.slots.map((s) => `${s.startTime}-${s.endTime}`)).toEqual([
+      '09:00-10:00',
+      '11:00-12:00',
+      '12:00-13:00',
+    ]);
+  });
+
+  it('enforces published non-ended quota plus 1 extra draft slot and excludes ended events', async () => {
+    const organizerActor: any = {
+      id: 50,
+      role: 'organizer',
+      permissions: {
+        canCreateEvents: true,
+        canPublishEvents: true,
+        maxActiveEvents: 1,
+      },
+    };
+    const storedEvents: any[] = [
+      {
+        id: 1,
+        name: 'Ended Event (Free)',
+        startDate: new Date('2020-01-01T09:00:00.000Z'),
+        endDate: new Date('2020-01-02T18:00:00.000Z'),
+        isPublished: true,
+        organizerId: 50,
+      },
+      {
+        id: 2,
+        name: 'Published Active Event',
+        startDate: new Date('2099-06-01T09:00:00.000Z'),
+        endDate: new Date('2099-06-02T18:00:00.000Z'),
+        isPublished: true,
+        organizerId: 50,
+      },
+    ];
+    const eventRepo: any = {
+      find: vi.fn().mockImplementation(async () => storedEvents),
+      findOne: vi.fn().mockImplementation(async ({ where }: any) =>
+        storedEvents.find((e) => e.id === where?.id) ?? null,
+      ),
+      create: vi.fn((val) => ({ ...val })),
+      save: vi.fn().mockImplementation(async (val) => {
+        if (!val.id) {
+          val.id = storedEvents.length + 1;
+          storedEvents.push(val);
+        }
+        return val;
+      }),
+    };
+    const userRepo: any = {
+      findOne: vi.fn().mockResolvedValue({
+        id: 50,
+        role: 'organizer',
+        permissions: organizerActor.permissions,
+      }),
+    };
+    const mockDataSource: any = {
+      transaction: vi.fn().mockImplementation(async (cb: any) =>
+        cb({
+          getRepository: (entity: any) => (entity === EventEntity ? eventRepo : userRepo),
+        }),
+      ),
+    };
+    const service = new EventService(
+      mockDataSource,
+      {} as any,
+      {} as any,
+      eventRepo,
+      {} as any,
+      undefined,
+      userRepo,
+    );
+
+    // At 1/1 published + 0/1 draft: creating a 2nd published event is blocked
+    await expect(
+      service.createEvent(
+        {
+          name: 'Second Published',
+          startDate: '2099-07-01T10:00:00.000Z',
+          endDate: '2099-07-01T18:00:00.000Z',
+          isPublished: true,
+        } as any,
+        organizerActor,
+      ),
+    ).rejects.toThrow('active published event limit (1)');
+
+    // Creating 1 extra unpublished draft SUCCEEDS!
+    const extraDraft = await service.createEvent(
+      {
+        name: 'Extra Draft Event',
+        startDate: '2099-07-10T10:00:00.000Z',
+        endDate: '2099-07-10T18:00:00.000Z',
+        isPublished: false,
+      } as any,
+      organizerActor,
+    );
+    expect(extraDraft.isPublished).toBe(false);
+
+    // Publishing that draft while at 1/1 published is blocked
+    await expect(
+      service.updateEvent(extraDraft.id, { isPublished: true }, organizerActor),
+    ).rejects.toThrow('active published event limit (1)');
+
+    // Creating a 2nd draft (total would be 3 > 1+1) is blocked
+    await expect(
+      service.createEvent(
+        {
+          name: 'Overflow Draft',
+          startDate: '2099-07-15T10:00:00.000Z',
+          endDate: '2099-07-15T18:00:00.000Z',
+          isPublished: false,
+        } as any,
+        organizerActor,
+      ),
+    ).rejects.toThrow('1 active published + 1 extra draft slot');
   });
 });

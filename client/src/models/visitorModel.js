@@ -51,6 +51,18 @@ export const visitorModel = {
     }
   },
 
+  async getPlatformStatus() {
+    try {
+      const result = await request('/events/platform-status', { cache: 'no-store' })
+      return {
+        bookingsPaused: Boolean(result?.bookingsPaused),
+        maintenanceNotice: typeof result?.maintenanceNotice === 'string' ? result.maintenanceNotice : '',
+      }
+    } catch {
+      return { bookingsPaused: false, maintenanceNotice: '' }
+    }
+  },
+
   getEvent(id) {
     return request(`/events/${id}`)
   },

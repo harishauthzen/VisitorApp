@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { playScanFeedback } from '../utils/scanAudio.js'
+import { getEventStateMeta } from '../utils/eventState.js'
 import {
   createQrScannerController,
   describeCameraError,
@@ -62,13 +63,19 @@ export default function AdminQrScanner({ admin }) {
 
   // Gate controls
   const [lockedEventId, setLockedEventId] = useState('')
+  const [showArchivedEvents, setShowArchivedEvents] = useState(false)
   const [continuousMode, setContinuousMode] = useState(false)
   const [strictScheduleCheck, setStrictScheduleCheck] = useState(true)
+  const [expressSingleAdmit, setExpressSingleAdmit] = useState(false)
   const [soundEnabled, setSoundEnabled] = useState(true)
   const [autoResumePaused, setAutoResumePaused] = useState(false)
+  const [pendingGroupScan, setPendingGroupScan] = useState(null) // { code, verificationMethod }
+  const [groupAdmitCount, setGroupAdmitCount] = useState(1)
+  const [undoBusy, setUndoBusy] = useState(false)
 
   const lockedEventRef = useRef(lockedEventId)
   const strictScheduleRef = useRef(strictScheduleCheck)
+  const expressSingleAdmitRef = useRef(expressSingleAdmit)
   const soundEnabledRef = useRef(soundEnabled)
   const continuousModeRef = useRef(continuousMode)
   const selectedCameraIdRef = useRef(selectedCameraId)
@@ -77,6 +84,7 @@ export default function AdminQrScanner({ admin }) {
 
   useEffect(() => { lockedEventRef.current = lockedEventId }, [lockedEventId])
   useEffect(() => { strictScheduleRef.current = strictScheduleCheck }, [strictScheduleCheck])
+  useEffect(() => { expressSingleAdmitRef.current = expressSingleAdmit }, [expressSingleAdmit])
   useEffect(() => { soundEnabledRef.current = soundEnabled }, [soundEnabled])
   useEffect(() => { continuousModeRef.current = continuousMode }, [continuousMode])
   useEffect(() => { selectedCameraIdRef.current = selectedCameraId }, [selectedCameraId])
@@ -86,6 +94,19 @@ export default function AdminQrScanner({ admin }) {
   const result = admin.qrResult
   const scanCount = admin.totalScanCount
   const progress = admin.checkInProgress
+  const { activeLockEvents, archivedLockEvents } = useMemo(() => {
+    const active = []
+    const archived = []
+    for (const evt of admin.events || []) {
+      const meta = getEventStateMeta(evt)
+      if (meta.bookingState === 'ended' || meta.bookingState === 'draft') {
+        archived.push(evt)
+      } else {
+        active.push(evt)
+      }
+    }
+    return { activeLockEvents: active, archivedLockEvents: archived }
+  }, [admin.events])
   const lockedEvent = admin.events.find(
     (item) => String(item.publicId || item.id) === String(lockedEventId),
   )
@@ -115,7 +136,11 @@ export default function AdminQrScanner({ admin }) {
   }, [])
 
   const triggerFeedbackFromResult = useCallback((verified) => {
-    if (verified?.valid) {
+    if (verified?.requiresCountSelection) {
+      playScanFeedback('prompt', { soundEnabled: soundEnabledRef.current })
+    } else if (verified?.valid && verified?.partial) {
+      playScanFeedback('partial', { soundEnabled: soundEnabledRef.current })
+    } else if (verified?.valid) {
       playScanFeedback('allowed', { soundEnabled: soundEnabledRef.current })
     } else if (verified?.repeated) {
       playScanFeedback('repeated', { soundEnabled: soundEnabledRef.current })
@@ -144,9 +169,10 @@ export default function AdminQrScanner({ admin }) {
     if (!cleaned || processingRef.current) return
 
     const now = Date.now()
+    const cooldownMs = expressSingleAdmitRef.current ? 2500 : 1400
     if (
       lastDecodedRef.current.value === cleaned
-      && now - lastDecodedRef.current.at < 1200
+      && now - lastDecodedRef.current.at < cooldownMs
     ) {
       return
     }
@@ -164,12 +190,20 @@ export default function AdminQrScanner({ admin }) {
         expectedEventId: lockedEventRef.current || undefined,
         verificationMethod: 'camera',
         strictScheduleCheck: strictScheduleRef.current,
+        ...(expressSingleAdmitRef.current ? { admitCount: 1 } : { previewOnly: true }),
       })
       if (mountedRef.current) {
+        if (verified?.requiresCountSelection) {
+          setPendingGroupScan({ code: cleaned, verificationMethod: 'camera' })
+          setGroupAdmitCount(1)
+        } else {
+          setPendingGroupScan(null)
+        }
         triggerFeedbackFromResult(verified)
       }
     } catch {
       if (mountedRef.current) {
+        setPendingGroupScan(null)
         triggerFeedbackFromResult(null)
       }
     }
@@ -271,6 +305,8 @@ export default function AdminQrScanner({ admin }) {
   const handleScanNext = useCallback(async () => {
     clearAutoNextTimer()
     setAutoResumePaused(false)
+    setPendingGroupScan(null)
+    setGroupAdmitCount(1)
     resetQrRef.current()
     processingRef.current = false
     setScannerError('')
@@ -279,10 +315,16 @@ export default function AdminQrScanner({ admin }) {
     await startScanner()
   }, [clearAutoNextTimer, startScanner])
 
-  // Continuous fast-scan auto-resume in camera mode (instant warm resume!)
+  // Continuous fast-scan auto-resume in camera mode (paused while selecting group entry count!)
   useEffect(() => {
     clearAutoNextTimer()
-    if (!continuousMode || mode !== 'camera' || !showingResult || autoResumePaused) {
+    if (
+      !continuousMode
+      || mode !== 'camera'
+      || !showingResult
+      || autoResumePaused
+      || result?.requiresCountSelection
+    ) {
       return undefined
     }
     autoNextTimerRef.current = window.setTimeout(() => {
@@ -290,7 +332,15 @@ export default function AdminQrScanner({ admin }) {
       void handleScanNext()
     }, 2400)
     return () => clearAutoNextTimer()
-  }, [continuousMode, mode, showingResult, autoResumePaused, clearAutoNextTimer, handleScanNext])
+  }, [
+    continuousMode,
+    mode,
+    showingResult,
+    autoResumePaused,
+    result?.requiresCountSelection,
+    clearAutoNextTimer,
+    handleScanNext,
+  ])
 
   // Pause camera cleanly if browser tab is backgrounded, resume when foregrounded
   useEffect(() => {
@@ -390,14 +440,52 @@ export default function AdminQrScanner({ admin }) {
     await stopCameraFully()
 
     const isBookingCode = /^REG-[2-9A-HJ-NP-Z]{6}$/i.test(cleaned)
+    const verificationMethod = isBookingCode ? 'booking_code' : 'manual_token'
     const verified = await admin.verifyQr(cleaned, {
       expectedEventId: lockedEventId || undefined,
-      verificationMethod: isBookingCode ? 'booking_code' : 'manual_token',
+      verificationMethod,
       strictScheduleCheck,
+      ...(expressSingleAdmit ? { admitCount: 1 } : { previewOnly: true }),
     })
+    if (verified?.requiresCountSelection) {
+      setPendingGroupScan({ code: cleaned, verificationMethod })
+      setGroupAdmitCount(1)
+    } else {
+      setPendingGroupScan(null)
+    }
     triggerFeedbackFromResult(verified)
     if (verified) {
       setTokenInput('')
+    }
+  }
+
+  async function handleConfirmGroupAdmit(countToAdmit) {
+    const code = pendingGroupScan?.code || result?.registrationPublicId
+    if (!code) return
+    const safeCount = Math.max(1, Math.min(Number(result?.remainingCount || 1), Number(countToAdmit) || 1))
+    clearAutoNextTimer()
+    const verified = await admin.verifyQr(code, {
+      expectedEventId: lockedEventId || undefined,
+      verificationMethod: pendingGroupScan?.verificationMethod || 'manual_token',
+      strictScheduleCheck,
+      admitCount: safeCount,
+    })
+    setPendingGroupScan(null)
+    setGroupAdmitCount(1)
+    triggerFeedbackFromResult(verified)
+  }
+
+  async function handleUndoLastEntry() {
+    if (!result?.scanPublicId || undoBusy) return
+    clearAutoNextTimer()
+    setAutoResumePaused(true)
+    setUndoBusy(true)
+    try {
+      await admin.undoQrCheckIn(result.scanPublicId, {
+        expectedEventId: lockedEventId || undefined,
+      })
+    } finally {
+      setUndoBusy(false)
     }
   }
 
@@ -479,16 +567,54 @@ export default function AdminQrScanner({ admin }) {
             }}
             aria-label="Lock scanner to a specific event"
           >
-            <option value="">All assigned events ({admin.events.length})</option>
-            {admin.events.map((eventItem) => (
-              <option key={eventItem.id} value={eventItem.publicId || eventItem.id}>
-                {eventItem.name}{eventItem.publicId ? ` (${eventItem.publicId})` : ''}
-              </option>
-            ))}
+            <option value="">
+              All assigned events ({activeLockEvents.length} active{archivedLockEvents.length > 0 ? ` · ${admin.events.length} total` : ''})
+            </option>
+            {activeLockEvents.length > 0 && (
+              <optgroup label="Active & Upcoming Events">
+                {activeLockEvents.map((eventItem) => (
+                  <option key={eventItem.id} value={eventItem.publicId || eventItem.id}>
+                    {eventItem.name}{eventItem.publicId ? ` (${eventItem.publicId})` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {(showArchivedEvents || activeLockEvents.length === 0) && archivedLockEvents.length > 0 && (
+              <optgroup label="Ended & Draft Events">
+                {archivedLockEvents.map((eventItem) => {
+                  const stateLabel = getEventStateMeta(eventItem).label
+                  return (
+                    <option key={eventItem.id} value={eventItem.publicId || eventItem.id}>
+                      {eventItem.name}{eventItem.publicId ? ` (${eventItem.publicId})` : ''} · {stateLabel}
+                    </option>
+                  )
+                })}
+              </optgroup>
+            )}
           </select>
         </label>
 
         <div className="qr-gate-toggles">
+          {archivedLockEvents.length > 0 && activeLockEvents.length > 0 && (
+            <label
+              className={`qr-gate-checkbox${showArchivedEvents ? ' is-checked' : ''}`}
+              title="Include ended or draft events in the event lock dropdown"
+            >
+              <input
+                type="checkbox"
+                checked={showArchivedEvents}
+                onChange={(event) => {
+                  const checked = event.target.checked
+                  setShowArchivedEvents(checked)
+                  if (!checked && lockedEvent && archivedLockEvents.some((item) => item.id === lockedEvent.id)) {
+                    setLockedEventId('')
+                    admin.resetQrVerification()
+                  }
+                }}
+              />
+              <span>Show ended/draft</span>
+            </label>
+          )}
           <label
             className={`qr-gate-checkbox${continuousMode ? ' is-checked' : ''}`}
             title="Automatically resume camera 2.4 seconds after each scan"
@@ -514,6 +640,18 @@ export default function AdminQrScanner({ admin }) {
               onChange={(event) => setStrictScheduleCheck(event.target.checked)}
             />
             <span>Strict date &amp; time</span>
+          </label>
+
+          <label
+            className={`qr-gate-checkbox${expressSingleAdmit ? ' is-checked' : ''}`}
+            title="For group passes (quantity > 1), automatically admit 1 person per scan without asking for count"
+          >
+            <input
+              type="checkbox"
+              checked={expressSingleAdmit}
+              onChange={(event) => setExpressSingleAdmit(event.target.checked)}
+            />
+            <span>Express 1-by-1</span>
           </label>
 
           <button
@@ -797,138 +935,322 @@ export default function AdminQrScanner({ admin }) {
               </div>
             )}
 
-            {/* Verification result */}
-            {showingResult && (
-              <div
-                className={`qr-result ${
-                  result?.valid
+            {/* Verification result / Group entry count prompt */}
+            {showingResult && (() => {
+              const isGroupPrompt = Boolean(result?.requiresCountSelection)
+              const isPartialAllowed = Boolean(result?.valid && result?.partial)
+              const isFullAllowed = Boolean(result?.valid && !result?.partial)
+              const isUndone = Boolean(result?.undone)
+              const isExpired = result?.failureReason === 'expired'
+                || result?.failureReason === 'event_ended'
+                || /expired/i.test(admin.qrError || '')
+              const totalQty = Math.max(1, Number(result?.quantity ?? 1))
+              const checkedInCount = Number(result?.checkedInCount ?? (result?.valid ? totalQty : 0))
+              const remainingCount = Number(result?.remainingCount ?? Math.max(0, totalQty - checkedInCount))
+              const groupPct = totalQty > 0 ? Math.min(100, Math.round((checkedInCount / totalQty) * 100)) : 0
+              const showGroupMeter = totalQty > 1 && (isGroupPrompt || isPartialAllowed || isFullAllowed || result?.repeated || isUndone)
+              const previousEntries = Array.isArray(result?.previousEntries) ? result.previousEntries : []
+
+              const resultToneClass = isGroupPrompt
+                ? 'qr-result-group-prompt'
+                : isPartialAllowed
+                  ? 'qr-result-partial'
+                  : isFullAllowed
                     ? 'qr-result-success'
-                    : result?.repeated
-                      ? 'qr-result-warning'
-                      : result?.failureReason === 'expired'
-                        || result?.failureReason === 'event_ended'
-                        || /expired/i.test(admin.qrError || '')
-                        ? 'qr-result-expired'
-                        : 'qr-result-error'
-                }`}
-                role="status"
-              >
-                <div className="qr-result-top">
-                  <span className="qr-result-symbol">
-                    {result?.valid ? '✓' : result?.repeated ? '!' : '×'}
-                  </span>
-                  <div>
-                    <h2>
-                      {result?.valid
-                        ? 'Entry allowed'
-                        : result?.repeated
-                          ? 'Already checked in'
-                          : result?.rejected
-                            ? 'Entry blocked'
-                            : 'Verification failed'}
-                    </h2>
-                    <div className="qr-result-badges">
-                      {(result?.valid || result?.repeated) && (
-                        <span className="qr-result-badge">
-                          Check-in #{result?.scanCount ?? 1}
-                        </span>
-                      )}
-                      {failureBadge && (
-                        <span className="qr-result-badge">{failureBadge}</span>
-                      )}
-                    </div>
+                    : isUndone
+                      ? 'qr-result-undone'
+                      : result?.repeated
+                        ? 'qr-result-warning'
+                        : isExpired
+                          ? 'qr-result-expired'
+                          : 'qr-result-error'
+
+              const resultFlagLabel = isGroupPrompt
+                ? 'GROUP PASS · SELECT COUNT'
+                : isPartialAllowed
+                  ? `PARTIAL ENTRY · +${result?.admittedCount ?? 1} ADMITTED`
+                  : isFullAllowed
+                    ? (totalQty > 1 ? `GROUP COMPLETE · +${result?.admittedCount ?? totalQty} ADMITTED` : 'ENTRY ALLOWED')
+                    : isUndone
+                      ? 'ENTRY UNDONE'
+                      : result?.repeated
+                        ? (totalQty > 1 ? 'ALL ENTRIES USED' : 'ALREADY CHECKED IN')
+                        : isExpired
+                          ? 'EXPIRED PASS'
+                          : 'ENTRY BLOCKED'
+
+              const resultHeading = isGroupPrompt
+                ? 'Select arriving guests'
+                : isPartialAllowed
+                  ? `Partial entry allowed (${checkedInCount} / ${totalQty})`
+                  : isFullAllowed
+                    ? (totalQty > 1 ? `Group check-in complete (${totalQty} / ${totalQty})` : 'Entry allowed')
+                    : isUndone
+                      ? 'Check-in reverted'
+                      : result?.repeated
+                        ? (totalQty > 1 ? `All ${totalQty} entries used` : 'Already checked in')
+                        : result?.rejected
+                          ? 'Entry blocked'
+                          : 'Verification failed'
+
+              const resultSymbol = isGroupPrompt
+                ? '👥'
+                : isPartialAllowed
+                  ? '✓'
+                  : isFullAllowed
+                    ? '✓'
+                    : isUndone
+                      ? '↺'
+                      : result?.repeated
+                        ? '!'
+                        : '×'
+
+              const clampedAdmit = Math.max(1, Math.min(Math.max(1, remainingCount), Number(groupAdmitCount) || 1))
+
+              return (
+                <div className={`qr-result ${resultToneClass}`} role="status">
+                  <div className="qr-result-flag-strip">
+                    <span className="qr-result-flag-pill">{resultFlagLabel}</span>
+                    {showGroupMeter && (
+                      <span className="qr-result-quota-pill">
+                        {checkedInCount} / {totalQty} entered · {remainingCount} left
+                      </span>
+                    )}
                   </div>
-                </div>
 
-                {(result?.message || admin.qrError) && (
-                  <p className="qr-result-message">{result?.message || admin.qrError}</p>
-                )}
-
-                {(result?.attendeeName || result?.event || result?.pass || result?.quantity != null || result?.selectedDate) && (
-                  <dl className="qr-result-details">
-                    {result?.registrationPublicId && (
-                      <div><dt>Booking ID</dt><dd>{result.registrationPublicId}</dd></div>
-                    )}
-                    {result?.scanPublicId && (
-                      <div><dt>Scan ID</dt><dd>{result.scanPublicId}</dd></div>
-                    )}
-                    {result?.attendeeName && (
-                      <div><dt>Attendee</dt><dd>{result.attendeeName}</dd></div>
-                    )}
-                    {result?.event && (
-                      <div><dt>Event</dt><dd>{result.event}</dd></div>
-                    )}
-                    {result?.pass && (
-                      <div><dt>Pass</dt><dd>{result.pass}</dd></div>
-                    )}
-                    {result?.quantity != null && (
-                      <div><dt>Quantity</dt><dd>{result.quantity} {Number(result.quantity) === 1 ? 'person' : 'people'}</dd></div>
-                    )}
-                    {result?.selectedDate && (
-                      <div>
-                        <dt>Visit date</dt>
-                        <dd>
-                          {formatVisitDate(result.selectedDate)}
-                          {result.slotStartTime
-                            ? ` · ${String(result.slotStartTime).slice(0, 5)}–${String(result.slotEndTime || '').slice(0, 5)}`
-                            : ''}
-                        </dd>
+                  <div className="qr-result-top">
+                    <span className="qr-result-symbol">{resultSymbol}</span>
+                    <div className="qr-result-heading-block">
+                      <h2>{resultHeading}</h2>
+                      <div className="qr-result-badges">
+                        {(result?.valid || result?.repeated) && (
+                          <span className="qr-result-badge">
+                            Scan #{result?.scanCount ?? 1}
+                          </span>
+                        )}
+                        {failureBadge && (
+                          <span className="qr-result-badge">{failureBadge}</span>
+                        )}
                       </div>
-                    )}
-                    {result?.status && (
-                      <div><dt>Status</dt><dd className="qr-result-status-text">{result.status}</dd></div>
-                    )}
-                  </dl>
-                )}
-
-                {continuousMode && mode === 'camera' && !autoResumePaused && (
-                  <div className="qr-autoresume-wrap" aria-live="polite">
-                    <div className="qr-autoresume-bar">
-                      <span className="qr-autoresume-fill" />
-                    </div>
-                    <div className="qr-autoresume-row">
-                      <span>Auto-resuming camera for next visitor…</span>
-                      <button
-                        type="button"
-                        className="qr-autoresume-pause"
-                        onClick={() => {
-                          clearAutoNextTimer()
-                          setAutoResumePaused(true)
-                        }}
-                      >
-                        Pause
-                      </button>
                     </div>
                   </div>
-                )}
 
-                <div className="qr-result-actions">
-                  <button
-                    type="button"
-                    className="admin-primary-button"
-                    onClick={() => void handleScanNext()}
-                  >
-                    Scan next QR
-                  </button>
-                  <button
-                    type="button"
-                    className="admin-secondary-button"
-                    onClick={handleVerifyAnotherToken}
-                  >
-                    Verify another code
-                  </button>
-                  {cameraState === 'paused' && (
+                  {showGroupMeter && (
+                    <div className="qr-group-meter">
+                      <div className="qr-group-meter-track" aria-hidden="true">
+                        <span style={{ width: `${groupPct}%` }} />
+                      </div>
+                      <div className="qr-group-meter-labels">
+                        <span><strong>{checkedInCount}</strong> checked in</span>
+                        <span><strong>{remainingCount}</strong> remaining of {totalQty}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {(result?.message || admin.qrError) && (
+                    <p className="qr-result-message">{result?.message || admin.qrError}</p>
+                  )}
+
+                  {isGroupPrompt && remainingCount > 0 && (
+                    <div className="qr-group-admit-box" role="group" aria-label="Select number of guests entering now">
+                      <div className="qr-group-admit-quick">
+                        <button
+                          type="button"
+                          className="admin-primary-button qr-admit-one-btn"
+                          onClick={() => void handleConfirmGroupAdmit(1)}
+                          disabled={admin.qrLoading}
+                        >
+                          Admit 1 guest
+                        </button>
+                        {remainingCount > 1 && (
+                          <button
+                            type="button"
+                            className="admin-secondary-button qr-admit-all-btn"
+                            onClick={() => void handleConfirmGroupAdmit(remainingCount)}
+                            disabled={admin.qrLoading}
+                          >
+                            Admit all remaining ({remainingCount})
+                          </button>
+                        )}
+                      </div>
+
+                      {remainingCount > 2 && (
+                        <div className="qr-group-stepper-row">
+                          <span className="qr-group-stepper-label">Custom group count</span>
+                          <div className="qr-group-stepper-controls">
+                            <button
+                              type="button"
+                              className="qr-stepper-btn"
+                              onClick={() => setGroupAdmitCount(Math.max(1, clampedAdmit - 1))}
+                              disabled={clampedAdmit <= 1 || admin.qrLoading}
+                              aria-label="Decrease guest count"
+                            >
+                              −
+                            </button>
+                            <input
+                              type="number"
+                              className="qr-stepper-input"
+                              min={1}
+                              max={remainingCount}
+                              value={clampedAdmit}
+                              onChange={(e) => {
+                                const val = Math.floor(Number(e.target.value) || 1)
+                                setGroupAdmitCount(Math.max(1, Math.min(remainingCount, val)))
+                              }}
+                              aria-label="Number of guests arriving now"
+                            />
+                            <button
+                              type="button"
+                              className="qr-stepper-btn"
+                              onClick={() => setGroupAdmitCount(Math.min(remainingCount, clampedAdmit + 1))}
+                              disabled={clampedAdmit >= remainingCount || admin.qrLoading}
+                              aria-label="Increase guest count"
+                            >
+                              +
+                            </button>
+                            <button
+                              type="button"
+                              className="admin-primary-button qr-stepper-confirm-btn"
+                              onClick={() => void handleConfirmGroupAdmit(clampedAdmit)}
+                              disabled={admin.qrLoading}
+                            >
+                              Admit {clampedAdmit}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(result?.attendeeName || result?.event || result?.pass || result?.quantity != null || result?.selectedDate) && (
+                    <dl className="qr-result-details">
+                      {result?.registrationPublicId && (
+                        <div><dt>Booking ID</dt><dd>{result.registrationPublicId}</dd></div>
+                      )}
+                      {result?.scanPublicId && (
+                        <div><dt>Scan ID</dt><dd>{result.scanPublicId}</dd></div>
+                      )}
+                      {result?.attendeeName && (
+                        <div><dt>Attendee</dt><dd>{result.attendeeName}</dd></div>
+                      )}
+                      {result?.event && (
+                        <div><dt>Event</dt><dd>{result.event}</dd></div>
+                      )}
+                      {result?.pass && (
+                        <div><dt>Pass</dt><dd>{result.pass}</dd></div>
+                      )}
+                      {result?.quantity != null && (
+                        <div>
+                          <dt>Group size</dt>
+                          <dd>
+                            {totalQty} {totalQty === 1 ? 'person' : 'people'}
+                            {totalQty > 1 ? ` (${checkedInCount}/${totalQty} in)` : ''}
+                          </dd>
+                        </div>
+                      )}
+                      {result?.selectedDate && (
+                        <div>
+                          <dt>Visit date</dt>
+                          <dd>
+                            {formatVisitDate(result.selectedDate)}
+                            {result.slotStartTime
+                              ? ` · ${String(result.slotStartTime).slice(0, 5)}–${String(result.slotEndTime || '').slice(0, 5)}`
+                              : ''}
+                          </dd>
+                        </div>
+                      )}
+                      {result?.status && (
+                        <div><dt>Status</dt><dd className="qr-result-status-text">{result.status}</dd></div>
+                      )}
+                    </dl>
+                  )}
+
+                  {previousEntries.length > 0 && (isGroupPrompt || isPartialAllowed || result?.repeated) && (
+                    <div className="qr-prev-entries">
+                      <span className="qr-prev-entries-title">
+                        Entry log ({previousEntries.length} {previousEntries.length === 1 ? 'arrival' : 'arrivals'})
+                      </span>
+                      <ul>
+                        {previousEntries.slice(0, 5).map((entry, idx) => (
+                          <li key={entry.scanPublicId || idx}>
+                            <strong>+{entry.admittedCount}</strong>
+                            <span>
+                              {entry.checkedInAfter != null ? `(${entry.checkedInAfter}/${totalQty})` : ''}
+                              {entry.scannedByName ? ` · ${entry.scannedByName}` : ''}
+                            </span>
+                            <time>
+                              {entry.scannedAt
+                                ? new Date(entry.scannedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+                                : ''}
+                            </time>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {continuousMode && mode === 'camera' && !autoResumePaused && !isGroupPrompt && (
+                    <div className="qr-autoresume-wrap" aria-live="polite">
+                      <div className="qr-autoresume-bar">
+                        <span className="qr-autoresume-fill" />
+                      </div>
+                      <div className="qr-autoresume-row">
+                        <span>Auto-resuming camera for next visitor…</span>
+                        <button
+                          type="button"
+                          className="qr-autoresume-pause"
+                          onClick={() => {
+                            clearAutoNextTimer()
+                            setAutoResumePaused(true)
+                          }}
+                        >
+                          Pause
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="qr-result-actions">
                     <button
                       type="button"
-                      className="admin-secondary-button qr-stop-inline-btn"
-                      onClick={handleStopScan}
+                      className={isGroupPrompt ? 'admin-secondary-button' : 'admin-primary-button'}
+                      onClick={() => void handleScanNext()}
                     >
-                      Stop camera
+                      {isGroupPrompt ? 'Cancel & scan next' : 'Scan next QR'}
                     </button>
-                  )}
+                    {!isGroupPrompt && (
+                      <button
+                        type="button"
+                        className="admin-secondary-button"
+                        onClick={handleVerifyAnotherToken}
+                      >
+                        Verify another code
+                      </button>
+                    )}
+                    {result?.valid && result?.scanPublicId && (
+                      <button
+                        type="button"
+                        className="admin-secondary-button qr-undo-btn"
+                        onClick={() => void handleUndoLastEntry()}
+                        disabled={undoBusy || admin.qrLoading}
+                        title="Revert this check-in if the wrong number of guests was entered"
+                      >
+                        {undoBusy ? 'Undoing…' : `Undo (+${result.admittedCount ?? 1})`}
+                      </button>
+                    )}
+                    {cameraState === 'paused' && (
+                      <button
+                        type="button"
+                        className="admin-secondary-button qr-stop-inline-btn"
+                        onClick={handleStopScan}
+                      >
+                        Stop camera
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )
+            })()}
           </div>
         </div>
 

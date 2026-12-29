@@ -1,3 +1,7 @@
 #root {
   min-height: 100vh;
 }
+
+button:disabled {
+  cursor: not-allowed;
+}

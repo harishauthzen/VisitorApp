@@ -154,6 +154,10 @@ export function isGateStaffRole(role: unknown): boolean {
   return normalizeUserRole(role) === 'gate_staff';
 }
 
+export function isSuperAdminRole(role: unknown): boolean {
+  return normalizeUserRole(role) === 'super_admin';
+}
+
 export function normalizeAssignedEventIds(value: unknown): number[] | null {
   if (!Array.isArray(value)) return null;
   const cleaned = [

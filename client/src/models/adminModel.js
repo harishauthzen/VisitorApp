@@ -87,6 +87,14 @@ export const adminModel = {
     })
   },
 
+  bulkCreateTimeSlots(eventId, details, token) {
+    return request(`/events/${eventId}/slots/bulk`, {
+      token,
+      method: 'POST',
+      body: JSON.stringify(details),
+    })
+  },
+
   updateTimeSlot(eventId, slotId, details, token) {
     return request(`/events/${eventId}/slots/${slotId}`, {
       token,
@@ -117,7 +125,19 @@ export const adminModel = {
         ...(options.earlyGraceMinutes !== undefined
           ? { earlyGraceMinutes: Number(options.earlyGraceMinutes) }
           : {}),
+        ...(options.admitCount !== undefined
+          ? { admitCount: Number(options.admitCount) }
+          : {}),
+        ...(options.previewOnly ? { previewOnly: true } : {}),
       }),
+    })
+  },
+
+  undoQrCheckIn(scanId, token) {
+    return request('/events/registrations/undo-checkin', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ scanId }),
     })
   },
 
@@ -206,6 +226,10 @@ export const adminModel = {
     return request('/events', { token, method: 'POST', body: JSON.stringify(details) })
   },
 
+  duplicateEvent(id, token) {
+    return request(`/events/${id}/duplicate`, { token, method: 'POST' })
+  },
+
   updateEvent(id, details, token) {
     return request(`/events/${id}`, { token, method: 'PATCH', body: JSON.stringify(details) })
   },
@@ -281,11 +305,32 @@ export const adminModel = {
   async getAuditLogs(token, filters = {}) {
     const params = new URLSearchParams()
     if (filters.action && filters.action !== 'all') params.set('action', filters.action)
+    if (filters.dateRange && filters.dateRange !== 'all') params.set('dateRange', filters.dateRange)
     if (filters.search) params.set('search', filters.search)
     if (filters.page) params.set('page', String(filters.page))
     if (filters.limit) params.set('limit', String(filters.limit))
     const query = params.toString() ? `?${params.toString()}` : ''
     return request(`/admin/audit-logs${query}`, { token, cache: 'no-store' })
+  },
+
+  deleteAuditLog(id, token) {
+    return request(`/admin/audit-logs/${id}`, { token, method: 'DELETE' })
+  },
+
+  bulkDeleteAuditLogs(ids, token) {
+    return request('/admin/audit-logs/bulk-delete', {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    })
+  },
+
+  purgeAuditLogs(payload, token) {
+    return request('/admin/audit-logs/purge', {
+      token,
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
   },
 
   async getOrganizers(token) {
@@ -506,6 +551,159 @@ export const adminModel = {
     return request(`/events/${eventId}/highlights/${highlightId}`, {
       token,
       method: 'DELETE',
+    })
+  },
+
+  async getApprovals(token, filters = {}) {
+    const params = new URLSearchParams()
+    if (filters.search) params.set('search', filters.search)
+    if (filters.organizerId && filters.organizerId !== 'all') {
+      params.set('organizerId', String(filters.organizerId))
+    }
+    const query = params.toString() ? `?${params.toString()}` : ''
+    return request(`/admin/approvals${query}`, { token, cache: 'no-store' })
+  },
+
+  reviewQuotaRequest(requestId, payload, token) {
+    return request(`/admin/quota-requests/${requestId}/review`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  createQuotaRequest(payload, token) {
+    return request('/admin/quota-requests', {
+      token,
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  async getMyQuotaRequests(token) {
+    try {
+      const rows = await request('/admin/quota-requests/mine', { token, cache: 'no-store' })
+      return Array.isArray(rows) ? rows : []
+    } catch {
+      return []
+    }
+  },
+
+  cancelMyQuotaRequest(requestId, token) {
+    return request(`/admin/quota-requests/${requestId}`, {
+      token,
+      method: 'DELETE',
+    })
+  },
+
+  async getSupportSummary(token) {
+    try {
+      return await request('/support/summary', { token, cache: 'no-store' })
+    } catch {
+      return {
+        total: 0,
+        open: 0,
+        inProgress: 0,
+        waitingOnRequester: 0,
+        resolved: 0,
+        closed: 0,
+        urgentOpen: 0,
+        unreadCount: 0,
+        teamCount: 0,
+        needsAttentionCount: 0,
+      }
+    }
+  },
+
+  async getSupportContextEvents(token) {
+    try {
+      const rows = await request('/support/context-events', { token, cache: 'no-store' })
+      return Array.isArray(rows) ? rows : []
+    } catch {
+      return []
+    }
+  },
+
+  async getSupportTickets(token, filters = {}) {
+    const params = new URLSearchParams()
+    if (filters.status && filters.status !== 'all') params.set('status', filters.status)
+    if (filters.priority && filters.priority !== 'all') params.set('priority', filters.priority)
+    if (filters.category && filters.category !== 'all') params.set('category', filters.category)
+    if (filters.role && filters.role !== 'all') params.set('role', filters.role)
+    if (filters.scope && filters.scope !== 'all') params.set('scope', filters.scope)
+    if (filters.search) params.set('search', filters.search)
+    if (filters.sortBy) params.set('sortBy', filters.sortBy)
+    if (filters.sortDir) params.set('sortDir', filters.sortDir)
+    const query = params.toString() ? `?${params.toString()}` : ''
+    return request(`/support/tickets${query}`, { token, cache: 'no-store' })
+  },
+
+  getSupportTicket(id, token) {
+    return request(`/support/tickets/${id}`, { token, cache: 'no-store' })
+  },
+
+  createSupportTicket(payload, attachmentFile, token) {
+    const formData = new FormData()
+    formData.append('subject', payload.subject)
+    formData.append('description', payload.description)
+    if (payload.category) formData.append('category', payload.category)
+    if (payload.priority) formData.append('priority', payload.priority)
+    if (payload.relatedEventId) formData.append('relatedEventId', String(payload.relatedEventId))
+    if (payload.relatedRef) formData.append('relatedRef', payload.relatedRef)
+    if (payload.requestedPermission) formData.append('requestedPermission', payload.requestedPermission)
+    if (attachmentFile) formData.append('attachment', attachmentFile)
+    return request('/support/tickets', {
+      token,
+      method: 'POST',
+      body: formData,
+    })
+  },
+
+  replySupportTicket(id, payload, attachmentFile, token) {
+    const formData = new FormData()
+    if (payload.body) formData.append('body', payload.body)
+    if (payload.isInternal) formData.append('isInternal', 'true')
+    if (payload.replyToMessageId) formData.append('replyToMessageId', String(payload.replyToMessageId))
+    if (attachmentFile) formData.append('attachment', attachmentFile)
+    return request(`/support/tickets/${id}/messages`, {
+      token,
+      method: 'POST',
+      body: formData,
+    })
+  },
+
+  updateSupportTicket(id, payload, token) {
+    return request(`/support/tickets/${id}`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  deleteSupportTicket(id, token) {
+    return request(`/support/tickets/${id}`, {
+      token,
+      method: 'DELETE',
+    })
+  },
+
+  bulkDeleteSupportTickets(ids, token) {
+    return request('/support/tickets/bulk-delete', {
+      token,
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    })
+  },
+
+  purgeClosedSupportTickets(olderThanDays, token) {
+    return request('/support/tickets/purge-closed', {
+      token,
+      method: 'POST',
+      body: JSON.stringify(
+        olderThanDays !== undefined && olderThanDays !== null && olderThanDays !== ''
+          ? { olderThanDays: Number(olderThanDays) }
+          : {},
+      ),
     })
   },
 }

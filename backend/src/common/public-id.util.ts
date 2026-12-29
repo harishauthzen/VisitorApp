@@ -8,6 +8,8 @@ export const PUBLIC_ID_PREFIXES = {
   scan: 'SCN',
   user: 'USR',
   highlight: 'GST',
+  quotaRequest: 'QTR',
+  supportTicket: 'SUP',
 } as const;
 
 export type PublicIdPrefix = (typeof PUBLIC_ID_PREFIXES)[keyof typeof PUBLIC_ID_PREFIXES];
@@ -30,7 +32,7 @@ export function isPublicId(value: string, expectedPrefix?: PublicIdPrefix): bool
   if (expectedPrefix) {
     return new RegExp(`^${expectedPrefix}-[2-9A-HJ-NP-Z]{${CODE_LENGTH}}$`).test(trimmed);
   }
-  return new RegExp(`^(EVT|PAS|REG|SCN|USR|GST)-[2-9A-HJ-NP-Z]{${CODE_LENGTH}}$`).test(trimmed);
+  return new RegExp(`^(EVT|PAS|REG|SCN|USR|GST|QTR|SUP)-[2-9A-HJ-NP-Z]{${CODE_LENGTH}}$`).test(trimmed);
 }
 
 export function parseEntityIdentifier(

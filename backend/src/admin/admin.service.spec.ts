@@ -14,11 +14,13 @@ function unwrapFindValue(val: any): string {
 function makeAdminServiceFixture(overrides: {
   users?: any[];
   events?: any[];
+  quotaRequests?: any[];
   registrationsCount?: number;
   revenueRaw?: string;
 } = {}) {
   const users = overrides.users ?? [];
   const events = overrides.events ?? [];
+  const quotaRequests = overrides.quotaRequests ?? [];
 
   const userRepo = {
     find: vi.fn().mockResolvedValue(users),
@@ -75,6 +77,8 @@ function makeAdminServiceFixture(overrides: {
     create: vi.fn((data) => ({ id: 1, createdAt: new Date(), ...data })),
     save: vi.fn().mockImplementation(async (v) => v),
     count: vi.fn().mockResolvedValue(0),
+    findOne: vi.fn().mockResolvedValue({ id: 7, action: 'platform_settings_updated' }),
+    delete: vi.fn().mockResolvedValue({ affected: 1 }),
   };
 
   let settingsState: any = {
@@ -97,6 +101,45 @@ function makeAdminServiceFixture(overrides: {
     }),
   };
 
+  const quotaRequestRepo = {
+    find: vi.fn().mockImplementation(async ({ where } = {} as any) => {
+      return quotaRequests.filter((item) => {
+        if (where?.organizerId != null && item.organizerId !== where.organizerId) return false;
+        if (where?.status != null && item.status !== where.status) return false;
+        return true;
+      });
+    }),
+    findOne: vi.fn().mockImplementation(async ({ where } = {} as any) => {
+      return (
+        quotaRequests.find((item) => {
+          if (where?.id != null && item.id !== where.id) return false;
+          if (where?.publicId != null && item.publicId !== where.publicId) return false;
+          if (where?.organizerId != null && item.organizerId !== where.organizerId) return false;
+          if (where?.status != null && item.status !== where.status) return false;
+          return true;
+        }) ?? null
+      );
+    }),
+    create: vi.fn((data) => ({
+      id: quotaRequests.length + 1,
+      publicId: `QTR-TEST0${quotaRequests.length + 1}`,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...data,
+    })),
+    save: vi.fn().mockImplementation(async (val) => {
+      const idx = quotaRequests.findIndex((item) => item.id === val.id);
+      if (idx >= 0) quotaRequests[idx] = val;
+      else quotaRequests.push(val);
+      return val;
+    }),
+    remove: vi.fn().mockImplementation(async (val) => {
+      const idx = quotaRequests.findIndex((item) => item.id === val.id);
+      if (idx >= 0) quotaRequests.splice(idx, 1);
+      return val;
+    }),
+  };
+
   const service = new AdminService(
     userRepo as any,
     eventRepo as any,
@@ -105,9 +148,11 @@ function makeAdminServiceFixture(overrides: {
     scanHistoryRepo as any,
     auditLogRepo as any,
     platformSettingsRepo as any,
+    undefined,
+    quotaRequestRepo as any,
   );
 
-  return { service, userRepo, eventRepo, auditLogRepo, platformSettingsRepo };
+  return { service, userRepo, eventRepo, auditLogRepo, platformSettingsRepo, quotaRequestRepo };
 }
 
 describe('AdminService', () => {
@@ -648,5 +693,203 @@ describe('AdminService', () => {
     expect(users[1].permissions?.maxActiveEvents).toBe(9);
     expect(users[2].role).toBe('gate_staff');
     expect(users[2].managedByAdminId).toBe(20);
+  });
+
+  it('supports organizer quota increase requests and unified Super Admin approvals review', async () => {
+    const users: any[] = [
+      { id: 1, firstName: 'Root', lastName: 'Admin', email: 'super@example.com', role: 'super_admin', isActive: true },
+      {
+        id: 30,
+        publicId: 'USR-ORG030',
+        firstName: 'Meera',
+        lastName: 'Nair',
+        email: 'meera@example.com',
+        role: 'organizer',
+        isActive: true,
+        permissions: { ...DEFAULT_ORGANIZER_PERMISSIONS, canPublishEvents: false, maxActiveEvents: 2 },
+      },
+      {
+        id: 31,
+        publicId: 'USR-ORG031',
+        firstName: 'Dev',
+        lastName: 'Patel',
+        email: 'dev@example.com',
+        role: 'organizer',
+        isActive: true,
+        permissions: { ...DEFAULT_ORGANIZER_PERMISSIONS, canPublishEvents: true, maxActiveEvents: 5 },
+      },
+    ];
+    const events: any[] = [
+      {
+        id: 101,
+        publicId: 'EVT-DRF101',
+        name: 'Winter Design Expo',
+        location: 'Bengaluru',
+        startDate: new Date('2099-11-10T09:00:00.000Z'),
+        endDate: new Date('2099-11-12T18:00:00.000Z'),
+        isPublished: false,
+        organizerId: 30,
+        organizer: users[1],
+        passes: [{ id: 1, isActive: true }],
+        createdAt: new Date(),
+      },
+      {
+        id: 102,
+        publicId: 'EVT-DRF102',
+        name: 'Private Self-Publish Draft',
+        location: 'Mumbai',
+        startDate: new Date('2099-12-01T09:00:00.000Z'),
+        endDate: new Date('2099-12-02T18:00:00.000Z'),
+        isPublished: false,
+        organizerId: 31,
+        organizer: users[2],
+        passes: [{ id: 2, isActive: true }],
+        createdAt: new Date(),
+      },
+    ];
+
+    const { service, auditLogRepo } = makeAdminServiceFixture({ users, events });
+    const orgActor = { id: 30, email: 'meera@example.com', role: 'organizer' as const };
+    const superActor = { id: 1, email: 'super@example.com', role: 'super_admin' as const };
+
+    // Rejects limit <= currentLimit
+    await expect(
+      service.createQuotaRequest({ requestedLimit: 2, reason: 'Need more events' }, orgActor),
+    ).rejects.toThrow(BadRequestException);
+
+    // Creates pending quota request
+    const created = await service.createQuotaRequest(
+      { requestedLimit: 5, reason: 'Running 5 holiday workshops across cities' },
+      orgActor,
+    );
+    expect(created).toMatchObject({
+      organizerId: 30,
+      currentLimit: 2,
+      requestedLimit: 5,
+      status: 'pending',
+    });
+
+    // Rejects duplicate pending request
+    await expect(
+      service.createQuotaRequest({ requestedLimit: 6, reason: 'Another request' }, orgActor),
+    ).rejects.toThrow(ConflictException);
+
+    // Unified approvals queue returns ONLY drafts from organizers without canPublishEvents + quota requests
+    const approvals = await service.getApprovals();
+    expect(approvals.summary).toEqual({
+      pendingDraftsCount: 1,
+      pendingQuotaRequestsCount: 1,
+      totalPendingApprovals: 2,
+      reviewedQuotaRequestsCount: 0,
+    });
+    expect(approvals.draftEvents).toHaveLength(1);
+    expect(approvals.draftEvents[0].id).toBe(101);
+    expect(approvals.quotaRequests).toHaveLength(1);
+
+    // Super Admin approves with adjusted limit = 4
+    const reviewed = await service.reviewQuotaRequest(
+      String(created.id),
+      { decision: 'approved', approvedLimit: 4, reviewNote: 'Approved for Q4 schedule' },
+      superActor,
+    );
+    expect(reviewed).toMatchObject({
+      status: 'approved',
+      approvedLimit: 4,
+      reviewNote: 'Approved for Q4 schedule',
+    });
+    expect(users[1].permissions.maxActiveEvents).toBe(4);
+    expect(auditLogRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'organizer_quota_approved' }),
+    );
+
+    // Organizer can create a new request and cancel it while pending
+    const secondReq = await service.createQuotaRequest(
+      { requestedLimit: 8, reason: 'Expanding next quarter' },
+      orgActor,
+    );
+    await expect(service.cancelMyQuotaRequest(String(secondReq.id), orgActor)).resolves.toEqual({
+      cancelled: true,
+    });
+    expect(await service.listMyQuotaRequests(orgActor)).toHaveLength(1);
+  });
+
+  it('logs accurate onboarding defaults changes in audit logs and supports deleting and purging audit logs', async () => {
+    const adminPasswordHash = await bcrypt.hash('SuperSecret123!', 10);
+    const users: any[] = [
+      {
+        id: 1,
+        firstName: 'Root',
+        lastName: 'Admin',
+        email: 'super@example.com',
+        password: adminPasswordHash,
+        role: 'super_admin',
+        isActive: true,
+      },
+    ];
+    const { service, auditLogRepo } = makeAdminServiceFixture({ users });
+    const superActor = { id: 1, email: 'super@example.com', role: 'super_admin' as const };
+
+    // 1. Saving onboarding defaults logs onboarding-specific details (not booking hold)
+    await service.updatePlatformSettings(
+      {
+        defaultOrganizerPermissions: {
+          ...DEFAULT_ORGANIZER_PERMISSIONS,
+          canPublishEvents: false,
+          maxActiveEvents: 5,
+        },
+      },
+      superActor,
+    );
+    expect(auditLogRepo.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'platform_settings_updated',
+        targetLabel: 'Onboarding Defaults',
+        summary: expect.stringContaining('Updated organizer onboarding defaults'),
+      }),
+    );
+    const onboardingCall = auditLogRepo.save.mock.calls.at(-1)?.[0];
+    expect(onboardingCall.summary).toContain('disabled: Publish events');
+    expect(onboardingCall.summary).toContain('Unlimited → 5');
+    expect(onboardingCall.summary).not.toContain('hold 10m');
+
+    // 2. Resetting onboarding defaults logs reset summary
+    await service.updatePlatformSettings(
+      {
+        defaultOrganizerPermissions: { ...DEFAULT_ORGANIZER_PERMISSIONS },
+        resetOnboardingDefaults: true,
+      },
+      superActor,
+    );
+    expect(auditLogRepo.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetLabel: 'Onboarding Defaults',
+        summary: expect.stringContaining('Reset organizer onboarding defaults to recommended'),
+      }),
+    );
+
+    // 3. Delete single and bulk audit log entries
+    await expect(service.deleteAuditLog(7)).resolves.toEqual({ deleted: true, id: 7 });
+    auditLogRepo.delete.mockResolvedValueOnce({ affected: 3 });
+    await expect(service.bulkDeleteAuditLogs({ ids: [1, 2, 3] })).resolves.toEqual({
+      deletedCount: 3,
+    });
+
+    // 4. Purge verifies Super Admin password and records audit_logs_purged
+    await expect(
+      service.purgeAuditLogs({ olderThanDays: 30, adminPassword: 'WrongPassword' }, superActor),
+    ).rejects.toThrow('Incorrect Super Admin password');
+
+    auditLogRepo.delete.mockResolvedValueOnce({ affected: 12 });
+    const purgeResult = await service.purgeAuditLogs(
+      { olderThanDays: 30, adminPassword: 'SuperSecret123!' },
+      superActor,
+    );
+    expect(purgeResult).toEqual({ deletedCount: 12 });
+    expect(auditLogRepo.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'audit_logs_purged',
+        summary: expect.stringContaining('Pruned 12 audit log entries older than 30 days'),
+      }),
+    );
   });
 });

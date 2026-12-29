@@ -173,19 +173,41 @@ function HighlightEditorDialog({
 }) {
   const confirmAction = useAdminConfirm()
   const isEditing = Boolean(item?.id)
-  const [category, setCategory] = useState(item?.category || defaultCategory)
-  const [name, setName] = useState(item?.name || '')
-  const [roleTitle, setRoleTitle] = useState(item?.roleTitle || '')
-  const [description, setDescription] = useState(item?.description || '')
-  const [sortOrder, setSortOrder] = useState(
-    item?.sortOrder != null ? String(item.sortOrder) : String(defaultSortOrder),
-  )
-  const [isActive, setIsActive] = useState(item ? item.isActive !== false : true)
+  const initialCategory = item?.category || defaultCategory
+  const initialName = item?.name || ''
+  const initialRoleTitle = item?.roleTitle || ''
+  const initialDescription = item?.description || ''
+  const initialSortOrder = item?.sortOrder != null ? String(item.sortOrder) : String(defaultSortOrder)
+  const initialIsActive = item ? item.isActive !== false : true
+
+  const [category, setCategory] = useState(initialCategory)
+  const [name, setName] = useState(initialName)
+  const [roleTitle, setRoleTitle] = useState(initialRoleTitle)
+  const [description, setDescription] = useState(initialDescription)
+  const [sortOrder, setSortOrder] = useState(initialSortOrder)
+  const [isActive, setIsActive] = useState(initialIsActive)
   const [currentImageUrl, setCurrentImageUrl] = useState(item?.imageUrl || '')
   const [pendingFile, setPendingFile] = useState(null)
   const [mediaBusyAction, setMediaBusyAction] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  const parsedSortOrder = Number(sortOrder)
+  const isFormValid = Boolean(
+    name.trim()
+    && sortOrder !== ''
+    && Number.isInteger(parsedSortOrder)
+    && parsedSortOrder >= 0
+    && parsedSortOrder <= 9999,
+  )
+  const hasChanges = !isEditing || (
+    category !== initialCategory
+    || name.trim() !== initialName.trim()
+    || roleTitle.trim() !== initialRoleTitle.trim()
+    || description.trim() !== initialDescription.trim()
+    || Number(sortOrder) !== Number(initialSortOrder)
+    || isActive !== initialIsActive
+  )
 
   const pendingPreviewUrl = useMemo(
     () => (pendingFile ? URL.createObjectURL(pendingFile) : ''),
@@ -534,7 +556,8 @@ function HighlightEditorDialog({
             <button
               type="submit"
               className="admin-primary-button"
-              disabled={saving || Boolean(mediaBusyAction)}
+              disabled={saving || Boolean(mediaBusyAction) || !isFormValid || (isEditing && !hasChanges)}
+              title={isEditing && !hasChanges ? 'Make a change before saving' : undefined}
             >
               {saving ? 'Saving…' : isEditing ? 'Save changes' : 'Add to event'}
             </button>
@@ -573,6 +596,8 @@ export default function EventHighlightsSection({ admin }) {
   const isSelectedEventEnded = Boolean(
     selectedEvent && getEventStateMeta(selectedEvent).bookingState === 'ended',
   )
+  const isPermissionRestricted = !admin.canEnableHighlights
+  const isReadOnly = isSelectedEventEnded || isPermissionRestricted
   const { getEventHighlights } = admin
 
   const [items, setItems] = useState([])
@@ -657,7 +682,7 @@ export default function EventHighlightsSection({ admin }) {
   )
 
   async function handleMoveOrder(item, direction) {
-    if (isSearchActive || isSelectedEventEnded) return
+    if (isSearchActive || isReadOnly) return
     const idx = reorderScope.findIndex((entry) => entry.id === item.id)
     const swapIdx = idx + direction
     if (idx < 0 || swapIdx < 0 || swapIdx >= reorderScope.length) return
@@ -686,7 +711,7 @@ export default function EventHighlightsSection({ admin }) {
   }
 
   async function handleToggleActive(item) {
-    if (isSelectedEventEnded) return
+    if (isReadOnly) return
     const updated = await admin.updateEventHighlight(
       selectedEventId,
       item.publicId || item.id,
@@ -698,7 +723,7 @@ export default function EventHighlightsSection({ admin }) {
   }
 
   async function handleDelete(item) {
-    if (isSelectedEventEnded) return
+    if (isReadOnly) return
     const ok = await confirmAction({
       kicker: 'DELETE ENTRY',
       title: `Delete “${item.name}”?`,
@@ -764,8 +789,12 @@ export default function EventHighlightsSection({ admin }) {
               defaultCategory: categoryFilter !== 'all' ? categoryFilter : 'sponsor',
               defaultSortOrder: items.length,
             })}
-            disabled={!selectedEventId || isSelectedEventEnded}
-            title={isSelectedEventEnded ? 'Ended events are archived and cannot add new sponsors or guests' : undefined}
+            disabled={!selectedEventId || isReadOnly}
+            title={isSelectedEventEnded
+              ? 'Ended events are archived and cannot add new sponsors or guests'
+              : isPermissionRestricted
+                ? 'Sponsors & Guests editing is restricted by your Super Admin permissions'
+                : undefined}
           >
             + Add Sponsor / Guest
           </button>
@@ -805,6 +834,15 @@ export default function EventHighlightsSection({ admin }) {
           <span className="admin-status is-ended">Event Ended</span>
           <p>
             This event has already ended. Saved sponsors and guests are shown in read-only archive mode and can no longer be added, edited, reordered, or deleted.
+          </p>
+        </div>
+      )}
+
+      {!isSelectedEventEnded && isPermissionRestricted && (
+        <div className="highlights-ended-banner" role="status">
+          <span className="admin-status is-closed">Read-Only</span>
+          <p>
+            Sponsors &amp; Guests editing has been restricted for your account by the Super Admin. Existing entries remain visible here in read-only mode.
           </p>
         </div>
       )}
@@ -865,8 +903,8 @@ export default function EventHighlightsSection({ admin }) {
             const imgSrc = resolveMediaUrl(item.imageUrl)
             const isSponsor = item.category === 'sponsor'
             const scopeIndex = reorderScope.findIndex((entry) => entry.id === item.id)
-            const canMoveUp = !isSearchActive && !isSelectedEventEnded && scopeIndex > 0
-            const canMoveDown = !isSearchActive && !isSelectedEventEnded && scopeIndex >= 0 && scopeIndex < reorderScope.length - 1
+            const canMoveUp = !isSearchActive && !isReadOnly && scopeIndex > 0
+            const canMoveDown = !isSearchActive && !isReadOnly && scopeIndex >= 0 && scopeIndex < reorderScope.length - 1
             const displayPosition = scopeIndex >= 0 ? scopeIndex + 1 : Number(item.sortOrder ?? 0) + 1
             return (
               <article
@@ -881,7 +919,7 @@ export default function EventHighlightsSection({ admin }) {
                       <span>{getHighlightInitials(item.name)}</span>
                     </div>
                   )}
-                  {!isSelectedEventEnded && (
+                  {!isReadOnly && (
                     <div className="highlight-admin-order-controls" aria-label="Change display order">
                       <button
                         type="button"
@@ -926,7 +964,7 @@ export default function EventHighlightsSection({ admin }) {
                   </small>
                 </div>
 
-                {!isSelectedEventEnded && (
+                {!isReadOnly && (
                   <div className="highlight-admin-actions">
                     <button
                       type="button"
@@ -969,7 +1007,7 @@ export default function EventHighlightsSection({ admin }) {
               : 'Add sponsors, chief guests, anchors, celebrities, or speakers to feature them on your event details page.'}
           </p>
           {items.length === 0 ? (
-            !isSelectedEventEnded && (
+            !isReadOnly && (
               <button
                 type="button"
                 className="admin-primary-button"

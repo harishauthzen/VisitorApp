@@ -555,7 +555,7 @@ h1,
 
 .primary-button:disabled {
   opacity: .6;
-  cursor: wait;
+  cursor: not-allowed;
 }
 
 .hero-cta-row {
@@ -1663,6 +1663,7 @@ h1,
 .event-detail-page {
   min-height: calc(100vh - 168px);
   background: #f7faf8;
+  overflow-x: clip;
 }
 
 .event-detail-toolbar {
@@ -1857,6 +1858,7 @@ h1,
 }
 
 .event-detail-body {
+  position: relative;
   padding: 32px clamp(24px, 7.2vw, 112px) 84px;
 }
 
@@ -3174,6 +3176,7 @@ h1,
 .event-pass-cta:disabled {
   color: #8b9690;
   background: #e9eeeb;
+  cursor: not-allowed;
 }
 
 .event-no-passes {
@@ -3975,10 +3978,11 @@ h1,
   position: fixed;
   z-index: 20;
   inset: 0;
-  padding: 22px;
+  padding: clamp(14px, 3vh, 28px) 16px;
   display: grid;
   place-items: center;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: rgba(12, 34, 29, .58);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -3986,7 +3990,12 @@ h1,
 }
 
 .modal-top {
-  z-index: 100;
+  z-index: 320;
+}
+
+.booking-modal-backdrop {
+  overflow: hidden;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
 }
 
 .dialog {
@@ -4179,10 +4188,104 @@ h1,
   font-size: 13.5px;
 }
 
-.auth-dialog,
-.booking-dialog {
+.auth-dialog {
   width: min(100%, 500px);
   padding: 36px 38px 32px;
+}
+
+.booking-dialog {
+  width: min(100%, 540px);
+  max-height: min(88dvh, 760px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.booking-dialog-header {
+  flex: 0 0 auto;
+  padding: 24px 28px 16px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  border-bottom: 1px solid #e6eee9;
+  background: #ffffff;
+}
+
+.booking-dialog-header-copy {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.booking-dialog-header-copy .eyebrow {
+  margin: 0;
+}
+
+.booking-dialog-close {
+  position: static;
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.booking-dialog-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.booking-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 18px 28px 22px;
+  scrollbar-width: thin;
+  scrollbar-color: #c5d6cc transparent;
+}
+
+.booking-dialog-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.booking-dialog-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.booking-dialog-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #c8d8cf;
+}
+
+.booking-dialog-body::-webkit-scrollbar-thumb:hover {
+  background: #a5beb0;
+}
+
+.booking-dialog .form-stack .dtp-trigger {
+  min-height: 44px;
+  border: 1px solid #d5e1da;
+  border-radius: 9px;
+  padding: 0 13px;
+  background: #fbfdfb;
+  font-size: 14.5px;
+}
+
+.booking-dialog .form-stack-single {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.booking-dialog-footer {
+  flex: 0 0 auto;
+  padding: 14px 28px 18px;
+  border-top: 1px solid #e6eee9;
+  background: #f9fcfa;
+  display: grid;
+  gap: 11px;
 }
 
 .auth-symbol {
@@ -4331,17 +4434,51 @@ h1,
   line-height: 1.5;
 }
 
+.booking-next-slot-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid #cfe3d8;
+  border-radius: 8px;
+  background: #f3faf6;
+  color: #244a3c;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.booking-next-slot-btn {
+  border: 1px solid #b5d4c5;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: #ffffff;
+  color: #165e45;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s ease, border-color .15s ease;
+}
+
+.booking-next-slot-btn:hover {
+  background: #e6f4ec;
+  border-color: #28735f;
+}
+
 .booking-dialog>.eyebrow {
   margin-top: 3px;
 }
 
 .booking-summary {
-  margin: 18px 0 20px;
-  padding: 14px 16px;
+  margin: 0 0 18px;
+  padding: 13px 15px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px 14px;
   border: 1px solid #dce8e1;
   border-radius: 12px;
   background: linear-gradient(135deg, #f4f9f6, #eef5f0);
@@ -4382,17 +4519,38 @@ h1,
 }
 
 .booking-total {
-  margin-top: 4px;
-  padding: 13px 16px;
+  margin: 0;
+  padding: 11px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   border: 1px solid #dfe9e3;
   border-radius: 10px;
-  background: #f6faf7;
+  background: #ffffff;
   color: #5b6e66;
   font-size: 14px;
   font-weight: 600;
+}
+
+.booking-dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin: 0;
+}
+
+.booking-dialog-actions .secondary-button {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding-inline: 18px;
+}
+
+.booking-dialog-actions .primary-button {
+  flex: 1 1 auto;
+  min-height: 44px;
+  justify-content: center;
 }
 
 .booking-total strong {
@@ -4400,8 +4558,80 @@ h1,
   font: 800 18px 'Manrope', sans-serif;
 }
 
-.booking-fineprint {
-  margin: -4px 0 0;
+.booking-dialog-footer .booking-fineprint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #6b7c74;
+}
+
+@media (max-width: 640px) {
+  .modal-backdrop.booking-modal-backdrop {
+    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .booking-dialog {
+    max-height: calc(100dvh - 24px);
+    border-radius: 16px;
+  }
+
+  .booking-dialog-header {
+    padding: 18px 18px 14px;
+  }
+
+  .booking-dialog-header h2 {
+    font-size: 22px;
+  }
+
+  .booking-dialog-body {
+    padding: 14px 18px 18px;
+  }
+
+  .booking-dialog-footer {
+    padding: 12px 18px 15px;
+    gap: 10px;
+  }
+}
+
+@media (max-width: 520px) {
+  .booking-dialog .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+
+@media (max-width: 480px) {
+  .booking-dialog-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .booking-dialog-actions > button,
+  .booking-dialog-actions .primary-button,
+  .booking-dialog-actions .secondary-button {
+    width: 100%;
+    flex: 0 0 auto;
+    justify-content: center;
+  }
+}
+
+@media (max-height: 620px) {
+  .booking-dialog-header {
+    padding: 14px 20px 11px;
+  }
+
+  .booking-dialog-header h2 {
+    font-size: 21px;
+  }
+
+  .booking-dialog-body {
+    padding: 12px 20px 14px;
+  }
+
+  .booking-dialog-footer {
+    padding: 10px 20px 12px;
+    gap: 8px;
+  }
 }
 
 .notice {
@@ -4742,7 +4972,7 @@ h1,
 }
 
 .registration-cancel-button:disabled {
-  cursor: wait;
+  cursor: not-allowed;
   opacity: .6;
 }
 
@@ -6639,8 +6869,7 @@ h1,
     gap: 14px;
   }
 
-  .auth-dialog,
-  .booking-dialog {
+  .auth-dialog {
     padding: 31px 23px 25px;
   }
 
@@ -6816,6 +7045,19 @@ h1,
   .profile-form-buttons > .secondary-button,
   .profile-form-buttons > .primary-button {
     width: 100%;
+    flex: 0 0 auto;
+    justify-content: center;
+  }
+
+  .password-dialog-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .password-dialog-actions > button {
+    width: 100%;
+    flex: 0 0 auto;
+    justify-content: center;
   }
 
   .primary-button>span {
@@ -6905,6 +7147,717 @@ h1,
   }
 }
 
+/* ============================================================================
+   Production Maintenance Mode — Card Strip, Hero Ribbon, Notice & CTA State
+   ============================================================================ */
+@keyframes maint-bar-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes maint-cog-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes maint-btn-gloss {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(320%) skewX(-18deg);
+  }
+}
+
+@keyframes maint-tape-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes maint-tape-scroll-reverse {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* Floating Crossed Black & Yellow Maintenance Marquee Overlay (Event Details) */
+.detail-maint-tape-overlay {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 67vh;
+  top: 67dvh;
+  transform: translateY(calc(-50% + 16px)) scale(.985);
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity .45s cubic-bezier(.22, 1, .36, 1),
+    transform .45s cubic-bezier(.22, 1, .36, 1),
+    visibility .45s ease;
+  z-index: 12;
+  overflow-x: clip;
+  overflow-y: visible;
+  pointer-events: none;
+  user-select: none;
+}
+
+.detail-maint-tape-overlay.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(-50%) scale(1);
+}
+
+.detail-maint-tape-stage {
+  position: relative;
+  width: 100%;
+  height: 112px;
+  display: grid;
+  place-items: center;
+}
+
+.detail-maint-ribbon {
+  position: absolute;
+  left: -8%;
+  width: 116%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+.detail-maint-ribbon::before,
+.detail-maint-ribbon::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  pointer-events: none;
+}
+
+.detail-maint-ribbon::before {
+  top: 0;
+}
+
+.detail-maint-ribbon::after {
+  bottom: 0;
+}
+
+.detail-maint-ribbon.is-back {
+  z-index: 1;
+  height: 44px;
+  background: linear-gradient(180deg, #1b1d22 0%, #111317 100%);
+  color: #facc15;
+  transform: rotate(-2.2deg) translateY(12px);
+  opacity: .94;
+  box-shadow: 0 12px 28px rgba(10, 12, 16, .22);
+}
+
+.detail-maint-ribbon.is-back::before,
+.detail-maint-ribbon.is-back::after {
+  height: 3.5px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #facc15 0 10px,
+    #14161a 10px 20px
+  );
+  opacity: .88;
+}
+
+.detail-maint-ribbon.is-front {
+  z-index: 2;
+  height: 48px;
+  background: linear-gradient(90deg, #f3b508 0%, #facc15 48%, #f3b508 100%);
+  color: #111316;
+  transform: rotate(2.2deg) translateY(-8px);
+  box-shadow:
+    0 18px 36px rgba(10, 12, 16, .28),
+    0 4px 12px rgba(10, 12, 16, .18);
+}
+
+.detail-maint-ribbon.is-front::before,
+.detail-maint-ribbon.is-front::after {
+  background: repeating-linear-gradient(
+    -45deg,
+    #111316 0 11px,
+    #facc15 11px 22px
+  );
+}
+
+.detail-maint-marquee-track {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  will-change: transform;
+  animation: maint-tape-scroll 28s linear infinite;
+}
+
+.detail-maint-marquee-track.is-reverse {
+  animation: maint-tape-scroll-reverse 34s linear infinite;
+}
+
+.detail-maint-marquee-group {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.detail-maint-marquee-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+  padding-right: 20px;
+  white-space: nowrap;
+}
+
+.detail-maint-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'Manrope', sans-serif;
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.detail-maint-ribbon.is-back .detail-maint-item {
+  font-size: 12.5px;
+  letter-spacing: .11em;
+}
+
+.detail-maint-sep {
+  font-family: 'Manrope', sans-serif;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: .04em;
+  opacity: .55;
+}
+
+.detail-maint-tape-icon,
+.detail-maint-tape-cog {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+
+.detail-maint-tape-cog {
+  animation: maint-cog-spin 7s linear infinite;
+}
+
+.maint-svg-icon,
+.maint-badge-icon,
+.maint-btn-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.maint-btn-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.maint-strip-cog {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  animation: maint-cog-spin 7s linear infinite;
+}
+
+.maint-loading-track {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 3px;
+  overflow: hidden;
+  background: rgba(217, 119, 6, .16);
+}
+
+.maint-loading-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 40%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent 0%, #f59e0b 35%, #d97706 65%, transparent 100%);
+  animation: maint-bar-sweep 2.2s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+
+/* Event Card Maintenance State */
+.event-card.event-card-maintenance {
+  border-color: #ecd1a2;
+  box-shadow: 0 10px 28px -18px rgba(180, 102, 14, .24);
+}
+
+.event-card.event-card-maintenance:hover {
+  border-color: #dfa958;
+}
+
+.event-card.event-card-maintenance .image-arrow {
+  bottom: 42px;
+}
+
+.image-category.badge-maintenance {
+  background: rgba(255, 248, 232, .96);
+  color: #924d0b;
+  border: 1px solid rgba(217, 119, 6, .34);
+  box-shadow: 0 6px 18px rgba(120, 63, 8, .14);
+}
+
+.card-maintenance-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  display: grid;
+  background: rgba(34, 24, 12, .84);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #fde9c4;
+  border-top: 1px solid rgba(245, 180, 66, .36);
+}
+
+.card-maintenance-strip-inner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  font-size: 11.8px;
+  font-weight: 600;
+  letter-spacing: .015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-maintenance-strip .maint-strip-cog {
+  color: #fbbf24;
+}
+
+.card-maintenance-strip .maint-loading-track {
+  height: 2.5px;
+  background: rgba(251, 191, 36, .18);
+}
+
+.event-card-cta-pill.is-maintenance-view {
+  border-color: #e9c993;
+  background: #fff9ed;
+  color: #8a490c;
+}
+
+.event-card-cta-pill.is-maintenance-view:hover {
+  border-color: #d4963a;
+  background: #fef0d3;
+  color: #703907;
+}
+
+.detail-state-maintenance {
+  color: #9a520c !important;
+}
+
+/* Event Details Hero Maintenance Ribbon */
+.hero-maintenance-ribbon {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: grid;
+  background: rgba(34, 23, 10, .82);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgba(251, 191, 36, .34);
+  color: #fef3d9;
+}
+
+.hero-maintenance-ribbon-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 24px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.hero-maintenance-ribbon-copy strong {
+  color: #fde09e;
+  font-weight: 700;
+}
+
+.hero-maintenance-ribbon .maint-strip-cog {
+  color: #fbbf24;
+}
+
+/* Event Details Maintenance Notice Callout */
+.event-maintenance-banner {
+  margin-bottom: 24px;
+  padding: 18px 22px;
+  border: 1px solid #edd4a6;
+  border-left: 4px solid #d97706;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #fffcf6 0%, #fef6e4 100%);
+  box-shadow: 0 10px 26px -18px rgba(180, 102, 14, .22);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
+}
+
+.event-maintenance-banner-main {
+  flex: 1 1 360px;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 15px;
+}
+
+.event-maintenance-icon-badge {
+  position: relative;
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #fde8be, #fcd68d);
+  border: 1px solid #eab760;
+  color: #8f4a07;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 14px -8px rgba(180, 102, 14, .32);
+}
+
+.maint-badge-cog {
+  width: 24px;
+  height: 24px;
+  opacity: .28;
+  animation: maint-cog-spin 9s linear infinite;
+}
+
+.maint-badge-wrench {
+  position: absolute;
+  width: 19px;
+  height: 19px;
+}
+
+.event-maintenance-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.event-maintenance-kicker {
+  color: #a6590c;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+
+.event-maintenance-copy strong {
+  color: #5c2e05;
+  font: 700 16.5px/1.3 'Manrope', sans-serif;
+}
+
+.event-maintenance-copy p {
+  margin: 0;
+  color: #744415;
+  font-size: 13.8px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.maint-help-jump {
+  flex: 0 0 auto;
+  border-color: #e6bf7c !important;
+  background: #ffffff !important;
+  color: #864509 !important;
+  white-space: nowrap;
+}
+
+.maint-help-jump:hover {
+  border-color: #d4963a !important;
+  background: #fff9ed !important;
+}
+
+/* Maintenance Disabled CTA Buttons (Pass Cards & Sidebar) */
+.event-pass-card.is-pass-maintenance {
+  border-color: #ecd9b5;
+  background: linear-gradient(180deg, #ffffff 0%, #fffdf8 100%);
+}
+
+.event-summary-aside-card.is-aside-maintenance {
+  border-color: #ecd5a9;
+  box-shadow: 0 12px 30px -20px rgba(180, 102, 14, .22);
+}
+
+.primary-button.is-maintenance-btn,
+.primary-button.is-maintenance-btn:disabled {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: linear-gradient(135deg, #fef3db 0%, #fde7be 100%) !important;
+  border: 1px solid #e7bd73 !important;
+  color: #8c4808 !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+  cursor: not-allowed !important;
+}
+
+.primary-button.is-maintenance-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 36%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
+  animation: maint-btn-gloss 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.fact-maint-icon {
+  width: 18px;
+  height: 18px;
+  color: #b4620e;
+}
+
+@media (max-width: 768px) {
+  .detail-maint-tape-overlay {
+    top: 72vh;
+    top: 72dvh;
+  }
+
+  .detail-maint-tape-stage {
+    height: 102px;
+  }
+
+  .detail-maint-ribbon {
+    left: -12%;
+    width: 124%;
+  }
+
+  .detail-maint-ribbon::before,
+  .detail-maint-ribbon::after {
+    height: 3px;
+  }
+
+  .detail-maint-ribbon.is-back {
+    height: 36px;
+    transform: rotate(-3.4deg) translateY(10px);
+  }
+
+  .detail-maint-ribbon.is-back::before,
+  .detail-maint-ribbon.is-back::after {
+    height: 3px;
+    background: repeating-linear-gradient(
+      -45deg,
+      #facc15 0 8px,
+      #14161a 8px 16px
+    );
+  }
+
+  .detail-maint-ribbon.is-front {
+    height: 40px;
+    transform: rotate(3.4deg) translateY(-7px);
+    box-shadow:
+      0 14px 26px rgba(10, 12, 16, .24),
+      0 3px 8px rgba(10, 12, 16, .16);
+  }
+
+  .detail-maint-ribbon.is-front::before,
+  .detail-maint-ribbon.is-front::after {
+    background: repeating-linear-gradient(
+      -45deg,
+      #111316 0 9px,
+      #facc15 9px 18px
+    );
+  }
+
+  .detail-maint-marquee-track {
+    animation-duration: 24s;
+  }
+
+  .detail-maint-marquee-track.is-reverse {
+    animation-duration: 30s;
+  }
+
+  .detail-maint-item {
+    font-size: 11.8px;
+    letter-spacing: .09em;
+    gap: 7px;
+  }
+
+  .detail-maint-ribbon.is-back .detail-maint-item {
+    font-size: 11px;
+  }
+
+  .detail-maint-marquee-segment {
+    gap: 14px;
+    padding-right: 14px;
+  }
+
+  .hero-maintenance-ribbon-copy {
+    padding: 8px 16px;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .event-maintenance-banner {
+    padding: 15px 16px;
+  }
+
+  .event-maintenance-banner-main {
+    gap: 12px;
+  }
+
+  .event-maintenance-icon-badge {
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+  }
+
+  .maint-badge-cog {
+    width: 21px;
+    height: 21px;
+  }
+
+  .maint-badge-wrench {
+    width: 17px;
+    height: 17px;
+  }
+
+  .event-maintenance-copy strong {
+    font-size: 15.5px;
+  }
+
+  .maint-help-jump {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 480px) {
+  .detail-maint-tape-overlay {
+    top: 75vh;
+    top: 75dvh;
+  }
+
+  .detail-maint-tape-stage {
+    height: 92px;
+  }
+
+  .detail-maint-ribbon {
+    left: -14%;
+    width: 128%;
+  }
+
+  .detail-maint-ribbon::before,
+  .detail-maint-ribbon::after,
+  .detail-maint-ribbon.is-back::before,
+  .detail-maint-ribbon.is-back::after {
+    height: 2.5px;
+  }
+
+  .detail-maint-ribbon.is-back {
+    height: 32px;
+    transform: rotate(-4.4deg) translateY(9px);
+  }
+
+  .detail-maint-ribbon.is-front {
+    height: 36px;
+    transform: rotate(4.4deg) translateY(-7px);
+  }
+
+  .detail-maint-marquee-track {
+    animation-duration: 21s;
+  }
+
+  .detail-maint-marquee-track.is-reverse {
+    animation-duration: 26s;
+  }
+
+  .detail-maint-marquee-segment {
+    gap: 12px;
+    padding-right: 12px;
+  }
+
+  .detail-maint-item {
+    font-size: 10.8px;
+    letter-spacing: .08em;
+    gap: 6px;
+  }
+
+  .detail-maint-ribbon.is-back .detail-maint-item {
+    font-size: 10.2px;
+  }
+
+  .detail-maint-sep {
+    font-size: 10.5px;
+  }
+
+  .detail-maint-tape-icon,
+  .detail-maint-tape-cog {
+    width: 13px;
+    height: 13px;
+  }
+
+  .hero-maintenance-ribbon-copy {
+    padding: 7px 14px;
+    font-size: 11.4px;
+    gap: 6px 8px;
+  }
+
+  .card-maintenance-strip-inner {
+    font-size: 11.2px;
+    padding: 6px 10px;
+  }
+
+  .event-maintenance-banner-main {
+    flex-direction: column;
+    gap: 10px;
+  }
+}
+
+@media (max-height: 520px) {
+  .detail-maint-tape-overlay {
+    top: 76vh;
+    top: 76dvh;
+  }
+
+  .detail-maint-tape-stage {
+    height: 78px;
+  }
+
+  .detail-maint-ribbon.is-back {
+    height: 30px;
+  }
+
+  .detail-maint-ribbon.is-front {
+    height: 34px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
 
   *,
@@ -6930,7 +7883,13 @@ h1,
   .gather-marquee-track,
   .gather-marquee-copy i,
   .visitor-sponsor-marquee-track,
-  .account-state .state-symbol {
+  .account-state .state-symbol,
+  .maint-loading-bar,
+  .maint-strip-cog,
+  .maint-badge-cog,
+  .detail-maint-marquee-track,
+  .detail-maint-tape-cog,
+  .primary-button.is-maintenance-btn::after {
     animation: none !important;
   }
 

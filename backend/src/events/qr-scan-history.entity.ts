@@ -86,6 +86,12 @@ export class QrScanHistory {
   @Column({ type: 'int', default: 1 })
   quantity: number;
 
+  @Column({ name: 'admitted_count', type: 'int', default: 0 })
+  admittedCount: number;
+
+  @Column({ name: 'checked_in_after', type: 'int', nullable: true })
+  checkedInAfter: number | null;
+
   @Column({ name: 'scan_number', type: 'int', default: 1 })
   scanNumber: number;
 

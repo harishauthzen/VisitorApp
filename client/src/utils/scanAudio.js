@@ -31,6 +31,8 @@ export function playScanFeedback(kind, { soundEnabled = true } = {}) {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       if (kind === 'allowed') navigator.vibrate(60)
+      else if (kind === 'partial') navigator.vibrate([45, 35, 45])
+      else if (kind === 'prompt') navigator.vibrate(35)
       else if (kind === 'repeated') navigator.vibrate([70, 50, 70])
       else navigator.vibrate([120, 55, 120])
     }
@@ -46,6 +48,12 @@ export function playScanFeedback(kind, { soundEnabled = true } = {}) {
     if (kind === 'allowed') {
       playTone(ctx, { freq: 880, startOffset: 0, duration: 0.11, type: 'sine', gain: 0.15 })
       playTone(ctx, { freq: 1175, startOffset: 0.1, duration: 0.16, type: 'sine', gain: 0.15 })
+    } else if (kind === 'partial') {
+      playTone(ctx, { freq: 740, startOffset: 0, duration: 0.09, type: 'sine', gain: 0.14 })
+      playTone(ctx, { freq: 988, startOffset: 0.09, duration: 0.1, type: 'sine', gain: 0.14 })
+      playTone(ctx, { freq: 1175, startOffset: 0.18, duration: 0.12, type: 'sine', gain: 0.12 })
+    } else if (kind === 'prompt') {
+      playTone(ctx, { freq: 660, startOffset: 0, duration: 0.1, type: 'sine', gain: 0.12 })
     } else if (kind === 'repeated') {
       playTone(ctx, { freq: 520, startOffset: 0, duration: 0.12, type: 'triangle', gain: 0.16 })
       playTone(ctx, { freq: 440, startOffset: 0.14, duration: 0.16, type: 'triangle', gain: 0.16 })

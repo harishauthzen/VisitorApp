@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import bcrypt from 'bcrypt';
-import { DataSource, ILike, In, IsNull, Not, Repository } from 'typeorm';
+import { DataSource, ILike, In, IsNull, LessThan, Not, Repository } from 'typeorm';
 import { User } from '../users/user.entity.js';
 import { EventEntity } from '../events/event.entity.js';
 import { EventPass } from '../events/event-pass.entity.js';
@@ -17,6 +17,7 @@ import { EventRegistration } from '../events/event-registration.entity.js';
 import { QrScanHistory } from '../events/qr-scan-history.entity.js';
 import { AdminAuditLog } from './admin-audit-log.entity.js';
 import { PlatformSettings } from './platform-settings.entity.js';
+import { QuotaRequest } from './quota-request.entity.js';
 import { resolveEventState } from '../events/event-state.js';
 import { getCloudinaryConfig } from '../events/event-media.util.js';
 import {
@@ -38,9 +39,15 @@ import { TransferOwnershipDto } from './dto/transfer-ownership.dto.js';
 import { ResetGateStaffPasswordDto } from './dto/reset-gate-staff-password.dto.js';
 import {
   AdminResetUserPasswordDto,
+  BulkDeleteAuditLogsDto,
+  PurgeAuditLogsDto,
   UpdateOrganizerProfileDto,
   UpdatePlatformSettingsDto,
 } from './dto/super-admin-governance.dto.js';
+import {
+  CreateQuotaRequestDto,
+  ReviewQuotaRequestDto,
+} from './dto/quota-request.dto.js';
 import { parseEntityIdentifier, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
 
 @Injectable()
@@ -64,6 +71,9 @@ export class AdminService {
     private readonly platformSettingsRepository?: Repository<PlatformSettings>,
     @Optional()
     private readonly dataSource?: DataSource,
+    @Optional()
+    @InjectRepository(QuotaRequest)
+    private readonly quotaRequestRepository?: Repository<QuotaRequest>,
   ) {}
 
   private sanitizeUser(
@@ -71,6 +81,7 @@ export class AdminService {
     extra: {
       eventCount?: number;
       activeEventCount?: number;
+      draftEventCount?: number;
       registrationCount?: number;
       confirmedRevenue?: number;
       gateStaffCount?: number;
@@ -212,11 +223,25 @@ export class AdminService {
       throw new BadRequestException('Platform settings storage is not configured');
     }
 
+    const prevHold = current.bookingHoldMinutes;
+    const prevMaxTickets = current.maxTicketsPerBooking;
+    const prevPaused = Boolean(current.bookingsPaused);
+    const prevNotice = current.maintenanceNotice ?? null;
+    const prevPerms = normalizeOrganizerPermissions(
+      current.defaultOrganizerPermissions ?? DEFAULT_ORGANIZER_PERMISSIONS,
+    );
+
     const togglingPause =
-      dto.bookingsPaused !== undefined && Boolean(dto.bookingsPaused) !== Boolean(current.bookingsPaused);
+      dto.bookingsPaused !== undefined && Boolean(dto.bookingsPaused) !== prevPaused;
     if (togglingPause) {
       await this.verifySuperAdminPassword(actor.id, dto.adminPassword);
     }
+
+    const updatingBookingPolicy =
+      dto.bookingHoldMinutes !== undefined
+      || dto.maxTicketsPerBooking !== undefined
+      || dto.maintenanceNotice !== undefined;
+    const updatingOnboarding = dto.defaultOrganizerPermissions !== undefined;
 
     if (dto.bookingHoldMinutes !== undefined) {
       current.bookingHoldMinutes = dto.bookingHoldMinutes;
@@ -230,36 +255,137 @@ export class AdminService {
     if (dto.maintenanceNotice !== undefined) {
       current.maintenanceNotice = dto.maintenanceNotice?.trim() || null;
     }
-    if (dto.defaultOrganizerPermissions !== undefined) {
+    if (updatingOnboarding) {
       current.defaultOrganizerPermissions = normalizeOrganizerPermissions({
-        ...normalizeOrganizerPermissions(current.defaultOrganizerPermissions),
+        ...prevPerms,
         ...dto.defaultOrganizerPermissions,
       });
     }
     current.updatedByAdminId = actor.id;
 
     const saved = await this.platformSettingsRepository.save(current);
+    const nextPerms = normalizeOrganizerPermissions(
+      saved.defaultOrganizerPermissions ?? DEFAULT_ORGANIZER_PERMISSIONS,
+    );
+
+    const PERMISSION_LABELS = {
+      canCreateEvents: 'Create events',
+      canPublishEvents: 'Publish events',
+      canUseTimeSlots: 'Time-slot booking',
+      canUseDynamicPricing: 'Dynamic pricing',
+      canManageHighlights: 'Sponsors & Guests',
+      canScanQr: 'QR check-in',
+      canViewScanHistory: 'View scan history',
+      canDeleteRecords: 'Soft delete records',
+      canDeleteScanHistory: 'Delete scan history',
+      canPermanentlyDelete: 'Permanent delete',
+    } as const;
+
+    const summaryParts: string[] = [];
+    const metadata: Record<string, unknown> = {};
+
+    if (togglingPause) {
+      summaryParts.push(
+        saved.bookingsPaused
+          ? 'Paused platform-wide new ticket registrations (maintenance mode enabled)'
+          : 'Resumed platform-wide ticket registrations (maintenance mode disabled)',
+      );
+      metadata.bookingsPaused = saved.bookingsPaused;
+    }
+
+    if (updatingBookingPolicy) {
+      const bookingChanges: string[] = [];
+      if (dto.bookingHoldMinutes !== undefined && saved.bookingHoldMinutes !== prevHold) {
+        bookingChanges.push(`payment hold ${prevHold}m → ${saved.bookingHoldMinutes}m`);
+      }
+      if (dto.maxTicketsPerBooking !== undefined && saved.maxTicketsPerBooking !== prevMaxTickets) {
+        bookingChanges.push(`max tickets/booking ${prevMaxTickets} → ${saved.maxTicketsPerBooking}`);
+      }
+      if (dto.maintenanceNotice !== undefined && (saved.maintenanceNotice ?? null) !== prevNotice) {
+        bookingChanges.push(
+          saved.maintenanceNotice ? 'maintenance notice updated' : 'maintenance notice cleared',
+        );
+      }
+      if (bookingChanges.length > 0) {
+        summaryParts.push(`Updated booking controls (${bookingChanges.join(', ')})`);
+      } else if (!togglingPause && !updatingOnboarding) {
+        summaryParts.push(
+          `Saved booking controls (hold ${saved.bookingHoldMinutes}m, max ${saved.maxTicketsPerBooking} tickets/booking)`,
+        );
+      }
+      metadata.bookingHoldMinutes = saved.bookingHoldMinutes;
+      metadata.maxTicketsPerBooking = saved.maxTicketsPerBooking;
+      metadata.maintenanceNotice = saved.maintenanceNotice ?? '';
+    }
+
+    if (updatingOnboarding) {
+      const enabledDiffs: string[] = [];
+      const disabledDiffs: string[] = [];
+      let enabledCount = 0;
+      const permKeys = Object.keys(PERMISSION_LABELS) as Array<keyof typeof PERMISSION_LABELS>;
+      for (const key of permKeys) {
+        if (nextPerms[key]) enabledCount += 1;
+        if (Boolean(prevPerms[key]) !== Boolean(nextPerms[key])) {
+          if (nextPerms[key]) enabledDiffs.push(PERMISSION_LABELS[key]);
+          else disabledDiffs.push(PERMISSION_LABELS[key]);
+        }
+      }
+      const quotaLabel = (val: number | null) => (val === null ? 'Unlimited' : String(val));
+      const quotaChanged = prevPerms.maxActiveEvents !== nextPerms.maxActiveEvents;
+
+      const onboardingDetails: string[] = [`${enabledCount}/${permKeys.length} capabilities`];
+      if (enabledDiffs.length > 0) onboardingDetails.push(`enabled: ${enabledDiffs.join(', ')}`);
+      if (disabledDiffs.length > 0) onboardingDetails.push(`disabled: ${disabledDiffs.join(', ')}`);
+      if (quotaChanged) {
+        onboardingDetails.push(
+          `default active quota: ${quotaLabel(prevPerms.maxActiveEvents)} → ${quotaLabel(nextPerms.maxActiveEvents)}`,
+        );
+      } else {
+        onboardingDetails.push(`default active quota: ${quotaLabel(nextPerms.maxActiveEvents)}`);
+      }
+
+      summaryParts.push(
+        dto.resetOnboardingDefaults
+          ? `Reset organizer onboarding defaults to recommended (${onboardingDetails.join('; ')})`
+          : `Updated organizer onboarding defaults (${onboardingDetails.join('; ')})`,
+      );
+      metadata.onboardingDefaults = {
+        enabledCapabilities: enabledCount,
+        totalCapabilities: permKeys.length,
+        enabled: enabledDiffs,
+        disabled: disabledDiffs,
+        previousMaxActiveEvents: prevPerms.maxActiveEvents,
+        maxActiveEvents: nextPerms.maxActiveEvents,
+        resetToRecommended: Boolean(dto.resetOnboardingDefaults),
+      };
+    }
+
+    const targetLabel =
+      updatingOnboarding && !updatingBookingPolicy && !togglingPause
+        ? 'Onboarding Defaults'
+        : !updatingOnboarding && (updatingBookingPolicy || togglingPause)
+          ? 'Booking Safeguards'
+          : 'Platform Settings';
+
     await this.recordAuditLog({
       actor,
       action: 'platform_settings_updated',
       targetType: 'platform',
-      targetLabel: 'Platform Settings',
-      summary: togglingPause
-        ? saved.bookingsPaused
-          ? 'Paused platform-wide new ticket registrations (maintenance mode enabled).'
-          : 'Resumed platform-wide ticket registrations (maintenance mode disabled).'
-        : `Updated platform defaults (hold ${saved.bookingHoldMinutes}m, max ${saved.maxTicketsPerBooking} tickets/booking).`,
-      metadata: {
-        bookingHoldMinutes: saved.bookingHoldMinutes,
-        maxTicketsPerBooking: saved.maxTicketsPerBooking,
-        bookingsPaused: saved.bookingsPaused,
-      },
+      targetLabel,
+      summary: `${summaryParts.join(' · ') || 'Saved platform settings'}.`,
+      metadata,
     });
     return this.serializePlatformSettings(saved);
   }
 
   async listAuditLogs(
-    filters: { action?: string; search?: string; page?: number; limit?: number } = {},
+    filters: {
+      action?: string;
+      search?: string;
+      dateRange?: string;
+      page?: number;
+      limit?: number;
+    } = {},
   ) {
     const page = Math.max(1, Number(filters.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(filters.limit) || 20));
@@ -277,6 +403,20 @@ export class AdminService {
 
     if (filters.action && filters.action !== 'all') {
       qb.andWhere('log.action = :action', { action: filters.action });
+    }
+    if (filters.dateRange && filters.dateRange !== 'all') {
+      const now = new Date();
+      let since: Date | null = null;
+      if (filters.dateRange === 'today') {
+        since = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      } else if (filters.dateRange === '7d') {
+        since = new Date(now.getTime() - 7 * 86_400_000);
+      } else if (filters.dateRange === '30d') {
+        since = new Date(now.getTime() - 30 * 86_400_000);
+      }
+      if (since) {
+        qb.andWhere('log.createdAt >= :since', { since });
+      }
     }
     const q = filters.search?.trim();
     if (q) {
@@ -301,6 +441,84 @@ export class AdminService {
         pageCount: Math.max(1, Math.ceil(total / limit)),
       },
     };
+  }
+
+  async deleteAuditLog(id: number) {
+    if (!this.auditLogRepository) {
+      throw new NotFoundException('Audit log storage is not configured');
+    }
+    const existing = await this.auditLogRepository.findOne({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('Audit log entry not found');
+    }
+    await this.auditLogRepository.delete(id);
+    return { deleted: true as const, id };
+  }
+
+  async bulkDeleteAuditLogs(dto: BulkDeleteAuditLogsDto) {
+    if (!this.auditLogRepository) {
+      throw new NotFoundException('Audit log storage is not configured');
+    }
+    const uniqueIds = [...new Set(dto.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Select at least one audit log entry to delete');
+    }
+    const result = await this.auditLogRepository.delete({ id: In(uniqueIds) });
+    return { deletedCount: Number(result?.affected ?? uniqueIds.length) };
+  }
+
+  async purgeAuditLogs(
+    dto: PurgeAuditLogsDto,
+    actor: ActorContext & { firstName?: string | null; lastName?: string | null },
+  ) {
+    if (!this.auditLogRepository) {
+      throw new NotFoundException('Audit log storage is not configured');
+    }
+    const password = typeof dto.adminPassword === 'string' ? dto.adminPassword : '';
+    if (!password.trim()) {
+      throw new BadRequestException('Enter your Super Admin password to confirm');
+    }
+    const adminUser = await this.userRepository.findOne({
+      where: { id: actor.id },
+      select: { id: true, email: true, password: true, isActive: true, role: true },
+    });
+    if (!adminUser || !adminUser.password || adminUser.isActive === false) {
+      throw new BadRequestException('Unable to verify your Super Admin credentials');
+    }
+    const matched = await bcrypt.compare(password, adminUser.password);
+    if (!matched) {
+      throw new BadRequestException('Incorrect Super Admin password. Verification failed.');
+    }
+
+    const days = Number(dto.olderThanDays);
+    let deletedCount = 0;
+    if (days === 0) {
+      const result = await this.auditLogRepository.delete({});
+      deletedCount = Number(result?.affected ?? 0);
+    } else {
+      const cutoff = new Date(Date.now() - days * 86_400_000);
+      const result = await this.auditLogRepository.delete({
+        createdAt: LessThan(cutoff),
+      });
+      deletedCount = Number(result?.affected ?? 0);
+    }
+
+    await this.recordAuditLog({
+      actor,
+      action: 'audit_logs_purged',
+      targetType: 'platform',
+      targetLabel: 'Admin Audit Log',
+      summary:
+        days === 0
+          ? `Cleared ${deletedCount} audit log ${deletedCount === 1 ? 'entry' : 'entries'} from the platform audit log.`
+          : `Pruned ${deletedCount} audit log ${deletedCount === 1 ? 'entry' : 'entries'} older than ${days} days.`,
+      metadata: {
+        olderThanDays: days,
+        deletedCount,
+      },
+    });
+
+    return { deletedCount };
   }
 
   private async countActiveSuperAdmins(): Promise<number> {
@@ -349,6 +567,12 @@ export class AdminService {
     };
   }
 
+  private isEventAwaitingPublishApproval(event: EventEntity): boolean {
+    if (!event.organizer) return false;
+    if (normalizeUserRole(event.organizer.role) !== 'organizer') return false;
+    return !normalizeOrganizerPermissions(event.organizer.permissions).canPublishEvents;
+  }
+
   async getPlatformOverview() {
     const [
       accountCounts,
@@ -364,6 +588,7 @@ export class AdminService {
       systemHealth,
       settings,
       auditLogCount,
+      pendingQuotaRequests,
     ] = await Promise.all([
       this.getAccountRoleCounts(),
       this.eventRepository.find({
@@ -397,6 +622,13 @@ export class AdminService {
       this.checkSystemHealth(),
       this.getPlatformSettings(),
       this.auditLogRepository ? this.auditLogRepository.count() : Promise.resolve(0),
+      this.quotaRequestRepository
+        ? this.quotaRequestRepository.find({
+            where: { status: 'pending' },
+            relations: { organizer: true } as any,
+            order: { createdAt: 'DESC' },
+          })
+        : Promise.resolve([] as QuotaRequest[]),
     ]);
 
     const now = new Date();
@@ -406,23 +638,34 @@ export class AdminService {
     }));
     const resolvedStates = eventWithStates.map((entry) => entry.state);
 
-    const pendingDrafts = eventWithStates
-      .filter(({ state }) => state.bookingState === 'draft')
-      .slice(0, 8)
-      .map(({ event }) => ({
-        id: event.id,
-        publicId: event.publicId ?? null,
-        name: event.name,
-        location: event.location ?? null,
-        startDate: event.startDate,
-        endDate: event.endDate,
-        organizerName: event.organizer
-          ? [event.organizer.firstName, event.organizer.lastName].filter(Boolean).join(' ').trim()
-            || event.organizer.email
-          : 'Platform',
-        organizerPublicId: event.organizer?.publicId ?? null,
-        createdAt: event.createdAt,
-      }));
+    const allPendingDrafts = eventWithStates.filter(
+      ({ event, state }) =>
+        state.bookingState === 'draft'
+        && state.eventPhase !== 'ended'
+        && this.isEventAwaitingPublishApproval(event),
+    );
+    const pendingDraftsCount = allPendingDrafts.length;
+    const pendingDrafts = allPendingDrafts.slice(0, 3).map(({ event }) => ({
+      id: event.id,
+      publicId: event.publicId ?? null,
+      name: event.name,
+      location: event.location ?? null,
+      startDate: event.startDate,
+      endDate: event.endDate,
+      organizerId: event.organizerId ?? null,
+      organizerName: event.organizer
+        ? [event.organizer.firstName, event.organizer.lastName].filter(Boolean).join(' ').trim()
+          || event.organizer.email
+        : 'Platform',
+      organizerPublicId: event.organizer?.publicId ?? null,
+      createdAt: event.createdAt,
+    }));
+
+    const pendingQuotaRequestsCount = pendingQuotaRequests.length;
+    const recentQuotaRequests = pendingQuotaRequests.slice(0, 3).map((req) =>
+      this.serializeQuotaRequest(req),
+    );
+    const totalPendingApprovals = pendingDraftsCount + pendingQuotaRequestsCount;
 
     const actionableTrashTotal = deletedEvents + deletedPasses + deletedRegistrations;
 
@@ -439,6 +682,12 @@ export class AdminService {
         ended: resolvedStates.filter((s) => s.bookingState === 'ended').length,
       },
       pendingDrafts,
+      recentQuotaRequests,
+      approvalsSummary: {
+        pendingDraftsCount,
+        pendingQuotaRequestsCount,
+        totalPendingApprovals,
+      },
       systemHealth,
       settings,
       auditLogCount,
@@ -510,7 +759,10 @@ export class AdminService {
       await this.userRepository.find({ order: { createdAt: 'DESC' } })
     ).filter((user) => normalizeUserRole(user.role) === 'organizer');
 
-    const eventCountByOrganizer = new Map<number, { total: number; active: number }>();
+    const eventCountByOrganizer = new Map<
+      number,
+      { total: number; active: number; draft: number }
+    >();
     const regStatsByOrganizer = new Map<number, { registrations: number; revenue: number }>();
     const gateStaffCountByOrganizer = new Map<number, number>();
 
@@ -520,7 +772,14 @@ export class AdminService {
           .createQueryBuilder('e')
           .select('e.organizerId', 'organizerId')
           .addSelect('COUNT(*)', 'total')
-          .addSelect('SUM(CASE WHEN e.endDate > :now THEN 1 ELSE 0 END)', 'active')
+          .addSelect(
+            'SUM(CASE WHEN e.endDate > :now AND e.isPublished = true THEN 1 ELSE 0 END)',
+            'active',
+          )
+          .addSelect(
+            'SUM(CASE WHEN e.endDate > :now AND e.isPublished = false THEN 1 ELSE 0 END)',
+            'draft',
+          )
           .where('e.organizerId IS NOT NULL')
           .setParameter('now', now)
           .groupBy('e.organizerId')
@@ -555,6 +814,7 @@ export class AdminService {
           eventCountByOrganizer.set(oid, {
             total: Number(row.total ?? 0),
             active: Number(row.active ?? 0),
+            draft: Number(row.draft ?? 0),
           });
         }
       }
@@ -580,11 +840,16 @@ export class AdminService {
         const bucket = eventCountByOrganizer.get(event.organizerId) ?? {
           total: 0,
           active: 0,
+          draft: 0,
         };
         bucket.total += 1;
         const end = new Date(event.endDate);
         if (!Number.isNaN(end.getTime()) && end > now) {
-          bucket.active += 1;
+          if (event.isPublished === false) {
+            bucket.draft += 1;
+          } else {
+            bucket.active += 1;
+          }
         }
         eventCountByOrganizer.set(event.organizerId, bucket);
       }
@@ -615,7 +880,7 @@ export class AdminService {
     }
 
     return organizersOnly.map((user) => {
-      const counts = eventCountByOrganizer.get(user.id) ?? { total: 0, active: 0 };
+      const counts = eventCountByOrganizer.get(user.id) ?? { total: 0, active: 0, draft: 0 };
       const regStats = regStatsByOrganizer.get(user.id) ?? { registrations: 0, revenue: 0 };
       const staffStats = gateStaffStatsByOrganizer.get(user.id) ?? {
         total: 0,
@@ -625,6 +890,7 @@ export class AdminService {
       return this.sanitizeUser(user, {
         eventCount: counts.total,
         activeEventCount: counts.active,
+        draftEventCount: counts.draft,
         registrationCount: regStats.registrations,
         confirmedRevenue: regStats.revenue,
         gateStaffCount: staffStats.total,
@@ -1911,5 +2177,330 @@ export class AdminService {
       transferredEventCount,
       transferredStaffCount,
     };
+  }
+
+  private serializeQuotaRequest(
+    req: QuotaRequest,
+    usage?: { activePublishedCount?: number; draftCount?: number },
+  ) {
+    const organizerName = req.organizer
+      ? [req.organizer.firstName, req.organizer.lastName].filter(Boolean).join(' ').trim()
+        || req.organizer.email
+      : `Organizer #${req.organizerId}`;
+    const reviewerName = req.reviewedByAdmin
+      ? [req.reviewedByAdmin.firstName, req.reviewedByAdmin.lastName]
+          .filter(Boolean)
+          .join(' ')
+          .trim() || req.reviewedByAdmin.email
+      : null;
+    return {
+      id: req.id,
+      publicId: req.publicId ?? null,
+      organizerId: req.organizerId,
+      organizerPublicId: req.organizer?.publicId ?? null,
+      organizerName,
+      organizerEmail: req.organizer?.email ?? null,
+      organizerCompany: req.organizer?.company ?? null,
+      currentLimit: req.currentLimit,
+      requestedLimit: req.requestedLimit,
+      approvedLimit: req.approvedLimit ?? null,
+      reason: req.reason,
+      status: req.status,
+      reviewNote: req.reviewNote ?? null,
+      reviewedByAdminId: req.reviewedByAdminId ?? null,
+      reviewedByName: reviewerName,
+      reviewedAt: req.reviewedAt ?? null,
+      createdAt: req.createdAt,
+      updatedAt: req.updatedAt,
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  private async resolveQuotaRequest(idOrPublicId: string): Promise<QuotaRequest> {
+    if (!this.quotaRequestRepository) {
+      throw new NotFoundException('Quota requests are not configured');
+    }
+    const parsed = parseEntityIdentifier(idOrPublicId, PUBLIC_ID_PREFIXES.quotaRequest);
+    const found = await this.quotaRequestRepository.findOne({
+      where: parsed.id !== undefined ? { id: parsed.id } : { publicId: parsed.publicId! },
+      relations: { organizer: true, reviewedByAdmin: true } as any,
+    });
+    if (!found) {
+      throw new NotFoundException('Quota request not found');
+    }
+    return found;
+  }
+
+  async createQuotaRequest(dto: CreateQuotaRequestDto, actor: ActorContext) {
+    if (!this.quotaRequestRepository) {
+      throw new Error('Quota request repository is not configured');
+    }
+    if (normalizeUserRole(actor.role) !== 'organizer') {
+      throw new ForbiddenException('Only Event Organizers can submit quota increase requests');
+    }
+
+    const organizer = await this.userRepository.findOne({ where: { id: actor.id } });
+    if (!organizer || organizer.isActive === false) {
+      throw new ForbiddenException('Organizer account is not active');
+    }
+
+    const permissions = normalizeOrganizerPermissions(organizer.permissions);
+    if (permissions.maxActiveEvents === null) {
+      throw new BadRequestException(
+        'Your organizer account already has unlimited active events.',
+      );
+    }
+
+    const requestedLimit = Number(dto.requestedLimit);
+    if (!Number.isInteger(requestedLimit) || requestedLimit <= permissions.maxActiveEvents) {
+      throw new BadRequestException(
+        `Requested active event limit must be greater than your current limit (${permissions.maxActiveEvents}).`,
+      );
+    }
+
+    const existingPending = await this.quotaRequestRepository.findOne({
+      where: { organizerId: organizer.id, status: 'pending' },
+    });
+    if (existingPending) {
+      throw new ConflictException(
+        'You already have a pending quota increase request awaiting Super Admin review.',
+      );
+    }
+
+    const entity = this.quotaRequestRepository.create({
+      organizerId: organizer.id,
+      organizer,
+      currentLimit: permissions.maxActiveEvents,
+      requestedLimit,
+      approvedLimit: null,
+      reason: dto.reason.trim(),
+      status: 'pending',
+    });
+    const saved = await this.quotaRequestRepository.save(entity);
+    saved.organizer = organizer;
+    return this.serializeQuotaRequest(saved);
+  }
+
+  async listMyQuotaRequests(actor: ActorContext) {
+    if (!this.quotaRequestRepository) return [];
+    const rows = await this.quotaRequestRepository.find({
+      where: { organizerId: actor.id },
+      relations: { organizer: true, reviewedByAdmin: true } as any,
+      order: { createdAt: 'DESC', id: 'DESC' },
+    });
+    return rows.map((row) => this.serializeQuotaRequest(row));
+  }
+
+  async cancelMyQuotaRequest(idOrPublicId: string, actor: ActorContext) {
+    const req = await this.resolveQuotaRequest(idOrPublicId);
+    if (Number(req.organizerId) !== Number(actor.id)) {
+      throw new ForbiddenException('You can only cancel your own quota requests');
+    }
+    if (req.status !== 'pending') {
+      throw new BadRequestException('Only pending quota requests can be cancelled');
+    }
+    await this.quotaRequestRepository!.remove(req);
+    return { cancelled: true as const };
+  }
+
+  async getApprovals(filters: { search?: string; organizerId?: string } = {}) {
+    const now = new Date();
+    const [allEvents, allRequests] = await Promise.all([
+      this.eventRepository.find({
+        relations: { passes: true, organizer: true } as any,
+        order: { createdAt: 'DESC' },
+      }),
+      this.quotaRequestRepository
+        ? this.quotaRequestRepository.find({
+            relations: { organizer: true, reviewedByAdmin: true } as any,
+            order: { createdAt: 'DESC', id: 'DESC' },
+          })
+        : Promise.resolve([] as QuotaRequest[]),
+    ]);
+
+    const usageByOrg = new Map<number, { activePublishedCount: number; draftCount: number }>();
+    for (const evt of allEvents) {
+      if (!evt.organizerId) continue;
+      const end = new Date(evt.endDate);
+      if (Number.isNaN(end.getTime()) || end <= now) continue;
+      const bucket = usageByOrg.get(evt.organizerId) ?? {
+        activePublishedCount: 0,
+        draftCount: 0,
+      };
+      if (evt.isPublished === false) bucket.draftCount += 1;
+      else bucket.activePublishedCount += 1;
+      usageByOrg.set(evt.organizerId, bucket);
+    }
+
+    const q = (filters.search || '').trim().toLowerCase();
+    const orgFilter = filters.organizerId && filters.organizerId !== 'all'
+      ? String(filters.organizerId)
+      : '';
+
+    const allPendingDrafts = allEvents
+      .filter((event) => {
+        const state = resolveEventState(event, now);
+        return (
+          state.bookingState === 'draft'
+          && state.eventPhase !== 'ended'
+          && this.isEventAwaitingPublishApproval(event)
+        );
+      })
+      .map((event) => {
+        const orgPerms = event.organizer
+          ? normalizeOrganizerPermissions(event.organizer.permissions)
+          : null;
+        const usage = event.organizerId
+          ? (usageByOrg.get(event.organizerId) ?? { activePublishedCount: 0, draftCount: 0 })
+          : { activePublishedCount: 0, draftCount: 0 };
+        const organizerName = event.organizer
+          ? [event.organizer.firstName, event.organizer.lastName].filter(Boolean).join(' ').trim()
+            || event.organizer.email
+          : 'Platform';
+        return {
+          id: event.id,
+          publicId: event.publicId ?? null,
+          name: event.name,
+          location: event.location ?? null,
+          startDate: event.startDate,
+          endDate: event.endDate,
+          passesCount: Array.isArray(event.passes)
+            ? event.passes.filter((pass) => pass.isActive !== false).length
+            : 0,
+          organizerId: event.organizerId ?? null,
+          organizerPublicId: event.organizer?.publicId ?? null,
+          organizerName,
+          organizerEmail: event.organizer?.email ?? null,
+          organizerMaxActiveEvents: orgPerms?.maxActiveEvents ?? null,
+          organizerActivePublishedCount: usage.activePublishedCount,
+          organizerDraftCount: usage.draftCount,
+          createdAt: event.createdAt,
+        };
+      });
+
+    const filteredDrafts = allPendingDrafts.filter((draft) => {
+      if (orgFilter && String(draft.organizerId ?? '') !== orgFilter) return false;
+      if (!q) return true;
+      const haystack = `${draft.publicId || ''} ${draft.name} ${draft.location || ''} ${draft.organizerName} ${draft.organizerEmail || ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+
+    const serializedRequests = allRequests.map((req) =>
+      this.serializeQuotaRequest(
+        req,
+        usageByOrg.get(req.organizerId) ?? { activePublishedCount: 0, draftCount: 0 },
+      ),
+    );
+    const filteredRequests = serializedRequests.filter((req) => {
+      if (orgFilter && String(req.organizerId ?? '') !== orgFilter) return false;
+      if (!q) return true;
+      const haystack = `${req.publicId || ''} ${req.organizerName} ${req.organizerEmail || ''} ${req.reason || ''} ${req.reviewNote || ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+
+    const pendingDraftsCount = allPendingDrafts.length;
+    const pendingQuotaRequestsCount = allRequests.filter((r) => r.status === 'pending').length;
+    const reviewedQuotaRequestsCount = allRequests.filter((r) => r.status !== 'pending').length;
+
+    return {
+      summary: {
+        pendingDraftsCount,
+        pendingQuotaRequestsCount,
+        totalPendingApprovals: pendingDraftsCount + pendingQuotaRequestsCount,
+        reviewedQuotaRequestsCount,
+      },
+      draftEvents: filteredDrafts,
+      quotaRequests: filteredRequests,
+    };
+  }
+
+  async reviewQuotaRequest(
+    idOrPublicId: string,
+    dto: ReviewQuotaRequestDto,
+    actor: ActorContext,
+  ) {
+    const req = await this.resolveQuotaRequest(idOrPublicId);
+    if (req.status !== 'pending') {
+      throw new BadRequestException('This quota request has already been reviewed');
+    }
+
+    const organizer = await this.userRepository.findOne({ where: { id: req.organizerId } });
+    if (!organizer) {
+      throw new NotFoundException('Organizer account not found');
+    }
+
+    const note = dto.reviewNote?.trim() || null;
+    const now = new Date();
+    const orgName =
+      [organizer.firstName, organizer.lastName].filter(Boolean).join(' ').trim() ||
+      organizer.email;
+
+    if (dto.decision === 'approved') {
+      const finalLimit = Number(dto.approvedLimit ?? req.requestedLimit);
+      if (!Number.isInteger(finalLimit) || finalLimit < 1 || finalLimit > 1000) {
+        throw new BadRequestException('Approved active event limit must be between 1 and 1000');
+      }
+      const nextPerms = normalizeOrganizerPermissions({
+        ...(organizer.permissions as any),
+        maxActiveEvents: finalLimit,
+      });
+      organizer.permissions = nextPerms;
+      await this.userRepository.save(organizer);
+
+      req.status = 'approved';
+      req.approvedLimit = finalLimit;
+      req.reviewNote = note;
+      req.reviewedByAdminId = actor.id;
+      req.reviewedAt = now;
+      const saved = await this.quotaRequestRepository!.save(req);
+
+      await this.recordAuditLog({
+        actor,
+        actorId: actor.id,
+        action: 'organizer_quota_approved',
+        targetType: 'organizer',
+        targetId: organizer.id,
+        targetPublicId: organizer.publicId ?? null,
+        targetLabel: orgName,
+        summary: `Approved quota request ${req.publicId || `#${req.id}`} for ${orgName}: updated active event limit from ${req.currentLimit ?? 'Unlimited'} to ${finalLimit}${note ? ` (${note})` : ''}.`,
+        metadata: {
+          quotaRequestId: req.id,
+          quotaRequestPublicId: req.publicId,
+          previousLimit: req.currentLimit,
+          requestedLimit: req.requestedLimit,
+          approvedLimit: finalLimit,
+          reviewNote: note,
+        },
+      });
+
+      return this.serializeQuotaRequest(saved);
+    }
+
+    req.status = 'declined';
+    req.approvedLimit = null;
+    req.reviewNote = note;
+    req.reviewedByAdminId = actor.id;
+    req.reviewedAt = now;
+    const saved = await this.quotaRequestRepository!.save(req);
+
+    await this.recordAuditLog({
+      actor,
+      actorId: actor.id,
+      action: 'organizer_quota_declined',
+      targetType: 'organizer',
+      targetId: organizer.id,
+      targetPublicId: organizer.publicId ?? null,
+      targetLabel: orgName,
+      summary: `Declined quota request ${req.publicId || `#${req.id}`} for ${orgName} (requested ${req.requestedLimit})${note ? `: ${note}` : '.'}`,
+      metadata: {
+        quotaRequestId: req.id,
+        quotaRequestPublicId: req.publicId,
+        previousLimit: req.currentLimit,
+        requestedLimit: req.requestedLimit,
+        reviewNote: note,
+      },
+    });
+
+    return this.serializeQuotaRequest(saved);
   }
 }

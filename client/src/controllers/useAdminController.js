@@ -11,6 +11,7 @@ import {
   EVENT_ID_PATTERN,
   getEntityRouteId,
   REGISTRATION_ID_PATTERN,
+  SUPPORT_TICKET_ID_PATTERN,
 } from '../utils/publicId.js'
 
 const sections = [
@@ -22,40 +23,48 @@ const sections = [
   'scanner',
   'scan-history',
   'gate-staff',
+  'support',
+  'approvals',
   'organizers',
   'users',
   'audit-logs',
   'settings',
 ]
-const superAdminOnlySections = ['organizers', 'users', 'audit-logs', 'settings']
-const gateStaffAllowedSections = ['scanner', 'scan-history']
+const superAdminOnlySections = ['approvals', 'organizers', 'users', 'audit-logs', 'settings']
+const gateStaffAllowedSections = ['scanner', 'scan-history', 'support']
 
 const ADMIN_MANAGE_EVENT_REGEX = new RegExp(`^/admin/events/(${EVENT_ID_PATTERN})/manage$`, 'i')
 const ADMIN_EVENT_REGISTRATIONS_REGEX = new RegExp(`^/admin/events/(${EVENT_ID_PATTERN})/registrations$`, 'i')
 const ADMIN_REGISTRATION_REGEX = new RegExp(`^/admin/registrations/(${REGISTRATION_ID_PATTERN})$`, 'i')
+const ADMIN_SUPPORT_TICKET_REGEX = new RegExp(`^/admin/support/(${SUPPORT_TICKET_ID_PATTERN})$`, 'i')
 
 function getAdminRoute(pathname) {
   if (pathname === '/admin/events/new') {
-    return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'new', managedEventId: '' }
+    return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'new', managedEventId: '', supportTicketId: '' }
   }
 
   const manageEvent = pathname.match(ADMIN_MANAGE_EVENT_REGEX)
   if (manageEvent) {
-    return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'manage', managedEventId: manageEvent[1] }
+    return { section: 'events', eventId: '', registrationId: '', eventEditorMode: 'manage', managedEventId: manageEvent[1], supportTicketId: '' }
   }
 
   const eventRegistrations = pathname.match(ADMIN_EVENT_REGISTRATIONS_REGEX)
   if (eventRegistrations) {
-    return { section: 'registrations', eventId: eventRegistrations[1], registrationId: '', eventEditorMode: '', managedEventId: '' }
+    return { section: 'registrations', eventId: eventRegistrations[1], registrationId: '', eventEditorMode: '', managedEventId: '', supportTicketId: '' }
   }
 
   const registration = pathname.match(ADMIN_REGISTRATION_REGEX)
   if (registration) {
-    return { section: 'registrations', eventId: '', registrationId: registration[1], eventEditorMode: '', managedEventId: '' }
+    return { section: 'registrations', eventId: '', registrationId: registration[1], eventEditorMode: '', managedEventId: '', supportTicketId: '' }
   }
 
-  const section = pathname.match(/^\/admin\/(events|highlights|registrations|trash|scanner|scan-history|gate-staff|organizers|users|audit-logs|settings)$/)?.[1] || 'overview'
-  return { section, eventId: '', registrationId: '', eventEditorMode: '', managedEventId: '' }
+  const supportTicket = pathname.match(ADMIN_SUPPORT_TICKET_REGEX)
+  if (supportTicket) {
+    return { section: 'support', eventId: '', registrationId: '', eventEditorMode: '', managedEventId: '', supportTicketId: supportTicket[1] }
+  }
+
+  const section = pathname.match(/^\/admin\/(events|highlights|registrations|trash|scanner|scan-history|gate-staff|support|approvals|organizers|users|audit-logs|settings)$/)?.[1] || 'overview'
+  return { section, eventId: '', registrationId: '', eventEditorMode: '', managedEventId: '', supportTicketId: '' }
 }
 
 export function useAdminController(token, role = 'super_admin', rawPermissions = null) {
@@ -81,7 +90,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
   const routeInitialized = useRef(false)
   const lastActionErrorRef = useRef('')
   const loadedEventRegsKeyRef = useRef('')
-  const { section, registrationId, eventId, eventEditorMode, managedEventId } = route
+  const { section, registrationId, eventId, eventEditorMode, managedEventId, supportTicketId } = route
   const [summary, setSummary] = useState(null)
   const [events, setEvents] = useState([])
   const [registrations, setRegistrations] = useState([])
@@ -101,6 +110,31 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
   const [organizers, setOrganizers] = useState([])
   const [users, setUsers] = useState([])
   const [gateStaff, setGateStaff] = useState([])
+  const [approvals, setApprovals] = useState({
+    summary: {
+      pendingDraftsCount: 0,
+      pendingQuotaRequestsCount: 0,
+      totalPendingApprovals: 0,
+      reviewedQuotaRequestsCount: 0,
+    },
+    draftEvents: [],
+    quotaRequests: [],
+  })
+  const [myQuotaRequests, setMyQuotaRequests] = useState([])
+  const [supportTickets, setSupportTickets] = useState([])
+  const [supportSummary, setSupportSummary] = useState({
+    total: 0,
+    open: 0,
+    inProgress: 0,
+    waitingOnRequester: 0,
+    resolved: 0,
+    closed: 0,
+    urgentOpen: 0,
+    unreadCount: 0,
+    teamCount: 0,
+    needsAttentionCount: 0,
+  })
+  const [supportContextEvents, setSupportContextEvents] = useState([])
   const [formerGateTeam, setFormerGateTeam] = useState({
     previousOrganizer: null,
     formerGateStaff: [],
@@ -122,6 +156,42 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const highlightsEnabledEvents = events.filter((item) => Boolean(item.highlightsEnabled))
   const canManageHighlights = isOrganizer && highlightsEnabledEvents.length > 0
+  const trashCount = deletedEvents.length
+    + deletedPasses.length
+    + deletedRegistrations.length
+    + (canDeleteScanHistory ? deletedScanHistory.length : 0)
+  const canSeeTrash = isSuperAdmin || canDeleteRecords || trashCount > 0
+  const maxActiveEvents = isOrganizer
+    ? (summary?.maxActiveEvents ?? permissions?.maxActiveEvents ?? null)
+    : null
+  const nowTimestamp = Date.now()
+  const nonEndedEvents = events.filter((item) => {
+    const end = Date.parse(item.endDate)
+    return !Number.isNaN(end) && end > nowTimestamp
+  })
+  const activeQuotaUsed = isOrganizer
+    ? (summary?.activeQuotaUsed ?? nonEndedEvents.filter((item) => item.isPublished !== false).length)
+    : 0
+  const draftQuotaUsed = isOrganizer
+    ? (summary?.draftQuotaUsed ?? nonEndedEvents.filter((item) => item.isPublished === false).length)
+    : 0
+  const totalNonEndedQuotaUsed = isOrganizer
+    ? (summary?.totalNonEndedQuotaUsed ?? (activeQuotaUsed + draftQuotaUsed))
+    : 0
+  const extraDraftQuota = isOrganizer && maxActiveEvents !== null ? 1 : null
+  const maxTotalNonEndedEvents = isOrganizer && maxActiveEvents !== null ? maxActiveEvents + 1 : null
+  const isPublishedQuotaReached = isOrganizer && maxActiveEvents !== null && activeQuotaUsed >= maxActiveEvents
+  const canCreateExtraDraft = isOrganizer && maxActiveEvents !== null && totalNonEndedQuotaUsed < maxActiveEvents + 1
+  const isQuotaReached = isOrganizer && maxActiveEvents !== null && totalNonEndedQuotaUsed >= maxActiveEvents + 1
+  const pendingQuotaRequest = myQuotaRequests.find((item) => item.status === 'pending') || null
+  const endedArchivedCount = isOrganizer
+    ? (summary?.endedArchivedCount ?? Math.max(0, events.length - nonEndedEvents.length))
+    : 0
+  const earliestActivePublished = nonEndedEvents
+    .filter((item) => item.isPublished !== false)
+    .sort((a, b) => (Date.parse(a.endDate) || 0) - (Date.parse(b.endDate) || 0))[0] || null
+  const nextQuotaSlotOpensAt = summary?.nextQuotaSlotOpensAt ?? earliestActivePublished?.endDate ?? null
+  const nextQuotaSlotEventName = summary?.nextQuotaSlotEventName ?? earliestActivePublished?.name ?? null
 
   useEffect(() => {
     if (!notice) return undefined
@@ -261,6 +331,44 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     return result
   }, [token, isSuperAdmin])
 
+  const loadApprovals = useCallback(async (filters = {}) => {
+    if (!isSuperAdmin) return null
+    const result = await adminModel.getApprovals(token, filters)
+    if (result) setApprovals(result)
+    return result
+  }, [token, isSuperAdmin])
+
+  const loadMyQuotaRequests = useCallback(async () => {
+    if (!isOrganizer) return []
+    const result = await adminModel.getMyQuotaRequests(token)
+    setMyQuotaRequests(result)
+    return result
+  }, [token, isOrganizer])
+
+  const loadSupportSummary = useCallback(async () => {
+    if (!token) return null
+    const result = await adminModel.getSupportSummary(token)
+    if (result) setSupportSummary(result)
+    return result
+  }, [token])
+
+  const loadSupportContextEvents = useCallback(async () => {
+    if (!token) return []
+    const result = await adminModel.getSupportContextEvents(token)
+    setSupportContextEvents(result)
+    return result
+  }, [token])
+
+  const loadSupportTickets = useCallback(async (filters = {}) => {
+    if (!token) return null
+    const result = await adminModel.getSupportTickets(token, filters)
+    if (result) {
+      setSupportTickets(Array.isArray(result.tickets) ? result.tickets : [])
+      if (result.summary) setSupportSummary(result.summary)
+    }
+    return result
+  }, [token])
+
   useEffect(() => {
     if (isGateStaff) {
       if (!gateStaffAllowedSections.includes(section) || registrationId || eventEditorMode) {
@@ -284,10 +392,12 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       navigate('/admin', { replace: true })
     } else if (section === 'gate-staff' && !canManageGateStaff) {
       navigate('/admin', { replace: true })
-    } else if (eventEditorMode === 'new' && !canCreateEvents) {
+    } else if (section === 'trash' && !loading && !canSeeTrash) {
+      navigate('/admin', { replace: true })
+    } else if (eventEditorMode === 'new' && (!canCreateEvents || (!loading && isQuotaReached))) {
       navigate('/admin/events', { replace: true })
     }
-  }, [isGateStaff, isSuperAdmin, isOrganizer, loading, section, registrationId, eventEditorMode, canScanQr, canViewScanHistory, canManageGateStaff, canManageHighlights, canCreateEvents, navigate])
+  }, [isGateStaff, isSuperAdmin, isOrganizer, loading, section, registrationId, eventEditorMode, canScanQr, canViewScanHistory, canManageGateStaff, canManageHighlights, canSeeTrash, canCreateEvents, isQuotaReached, navigate])
 
   async function refresh() {
     setLoading(true);
@@ -295,8 +405,12 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
 
     try {
       if (isGateStaff) {
-        const nextEvents = await adminModel.getEvents(token)
+        const [nextEvents, nextSupportSummary] = await Promise.all([
+          adminModel.getEvents(token),
+          adminModel.getSupportSummary(token),
+        ])
         setEvents(nextEvents)
+        if (nextSupportSummary) setSupportSummary(nextSupportSummary)
         if (canViewScanHistory) {
           await Promise.all([
             scanCount(),
@@ -304,6 +418,9 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
           ])
         }
         if (route.section === 'scan-history' && canViewScanHistory) await loadScanHistory()
+        if (route.section === 'support') {
+          await Promise.all([loadSupportTickets(), loadSupportContextEvents()])
+        }
         setDetailRefreshKey((key) => key + 1)
         return
       }
@@ -320,15 +437,21 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       setSummary(nextSummary);
       setEvents(nextEvents);
       setRegistrations(nextRegistrations);
+      await loadDeletedRecords()
       if (canViewScanHistory) {
         await Promise.all([scanCount(), loadCheckInProgress()])
       }
-      if (route.section === 'trash') await loadDeletedRecords()
       if (route.section === 'scan-history' && canViewScanHistory) await loadScanHistory()
-      if (route.section === 'gate-staff' && canManageGateStaff) await loadGateStaff()
+      if (canManageGateStaff) await loadGateStaff()
+      if (isOrganizer) await loadMyQuotaRequests()
       if (isSuperAdmin) {
         await loadPlatformOverview()
       }
+      await loadSupportSummary()
+      if (route.section === 'support') {
+        await Promise.all([loadSupportTickets(), loadSupportContextEvents()])
+      }
+      if (route.section === 'approvals' && isSuperAdmin) await loadApprovals()
       if (route.section === 'organizers' && isSuperAdmin) await loadOrganizers()
       if (route.section === 'users' && isSuperAdmin) await loadUsers()
       if (route.section === 'audit-logs' && isSuperAdmin) await loadAuditLogs()
@@ -352,18 +475,44 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
 
       try {
         if (isGateStaff) {
-          const nextEvents = await adminModel.getEvents(token)
+          const [nextEvents, nextSupportSummary] = await Promise.all([
+            adminModel.getEvents(token),
+            adminModel.getSupportSummary(token),
+          ])
           if (!active) return
           setEvents(nextEvents)
+          if (nextSupportSummary) setSupportSummary(nextSupportSummary)
           return
         }
 
-        const [nextSummary, nextEvents, nextRegistrations, nextOrganizers, nextOverview] = await Promise.all([
+        const [
+          nextSummary,
+          nextEvents,
+          nextRegistrations,
+          nextOrganizers,
+          nextOverview,
+          nextDeletedEvents,
+          nextDeletedPasses,
+          nextDeletedRegistrations,
+          nextDeletedScans,
+          nextGateStaff,
+          nextFormerTeam,
+          nextMyQuotaRequests,
+          nextSupportSummary,
+        ] = await Promise.all([
           adminModel.getSummary(token),
           adminModel.getEvents(token),
           adminModel.getRegistrations(token),
           isSuperAdmin ? adminModel.getOrganizers(token).catch(() => []) : Promise.resolve([]),
           isSuperAdmin ? adminModel.getPlatformOverview(token).catch(() => null) : Promise.resolve(null),
+          adminModel.getDeletedEvents(token).catch(() => []),
+          adminModel.getDeletedPasses(token).catch(() => []),
+          adminModel.getDeletedRegistrations(token).catch(() => []),
+          canDeleteScanHistory ? adminModel.getDeletedScanHistory(token).catch(() => []) : Promise.resolve([]),
+          canManageGateStaff ? adminModel.getGateStaff(token).catch(() => []) : Promise.resolve([]),
+          canManageGateStaff ? adminModel.getFormerGateTeam(token).catch(() => ({ previousOrganizer: null, formerGateStaff: [] })) : Promise.resolve({ previousOrganizer: null, formerGateStaff: [] }),
+          isOrganizer ? adminModel.getMyQuotaRequests(token).catch(() => []) : Promise.resolve([]),
+          adminModel.getSupportSummary(token),
         ])
 
         if (!active) return
@@ -371,6 +520,18 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
         setSummary(nextSummary)
         setEvents(nextEvents)
         setRegistrations(nextRegistrations)
+        setDeletedEvents(nextDeletedEvents)
+        setDeletedPasses(nextDeletedPasses)
+        setDeletedRegistrations(nextDeletedRegistrations)
+        setDeletedScanHistory(nextDeletedScans)
+        if (nextSupportSummary) setSupportSummary(nextSupportSummary)
+        if (canManageGateStaff) {
+          setGateStaff(nextGateStaff)
+          setFormerGateTeam(nextFormerTeam)
+        }
+        if (isOrganizer) {
+          setMyQuotaRequests(nextMyQuotaRequests)
+        }
         if (isSuperAdmin) {
           setOrganizers(nextOrganizers)
           if (nextOverview) {
@@ -394,7 +555,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     return () => {
       active = false
     }
-  }, [token, isSuperAdmin, isGateStaff])
+  }, [token, isSuperAdmin, isGateStaff, isOrganizer, canManageGateStaff, canDeleteScanHistory])
 
   useEffect(() => {
     if (section !== 'registrations' || !eventId || !events.length) return
@@ -421,6 +582,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       && nextRoute.section !== 'scan-history'
       && nextRoute.section !== 'gate-staff'
       && nextRoute.section !== 'scanner'
+      && nextRoute.section !== 'support'
       && !superAdminOnlySections.includes(nextRoute.section)
       && !nextRoute.eventId
     ) return
@@ -450,8 +612,12 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
           // AdminQrScanner loads scoped scanCount & checkInProgress directly once per lockedEventId
         } else if (nextRoute.section === 'gate-staff' && canManageGateStaff) {
           await loadGateStaff()
+        } else if (nextRoute.section === 'support') {
+          await Promise.all([loadSupportTickets(), loadSupportContextEvents()])
         } else if (nextRoute.section === 'overview' && isSuperAdmin) {
           await loadPlatformOverview()
+        } else if (nextRoute.section === 'approvals' && isSuperAdmin) {
+          await Promise.all([loadApprovals(), loadOrganizers()])
         } else if (nextRoute.section === 'organizers' && isSuperAdmin) {
           await loadOrganizers()
         } else if (nextRoute.section === 'users' && isSuperAdmin) {
@@ -475,7 +641,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
 
     void loadSectionData()
     return () => { active = false }
-  }, [location.pathname, token, isSuperAdmin, isGateStaff, canViewScanHistory, canManageGateStaff, loadDeletedRecords, loadScanHistory, loadCheckInProgress, loadGateStaff, loadPlatformOverview, loadPlatformSettings, loadAuditLogs, loadOrganizers, loadUsers])
+  }, [location.pathname, token, isSuperAdmin, isGateStaff, canViewScanHistory, canManageGateStaff, loadDeletedRecords, loadScanHistory, loadCheckInProgress, loadGateStaff, loadSupportTickets, loadSupportContextEvents, loadPlatformOverview, loadPlatformSettings, loadAuditLogs, loadApprovals, loadOrganizers, loadUsers])
 
   async function selectSection(nextSection) {
     if (!sections.includes(nextSection)) return;
@@ -517,6 +683,153 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
 
   function openNewEvent() {
     navigate('/admin/events/new', { state: { from: location.pathname } })
+  }
+
+  function openSupportTicket(ticketOrId) {
+    const targetId = getEntityRouteId(ticketOrId)
+    if (!targetId) return
+    navigate(`/admin/support/${targetId}`)
+  }
+
+  function backToSupport() {
+    navigate('/admin/support')
+  }
+
+  const getSupportTicket = useCallback(
+    async (id) => {
+      const detail = await adminModel.getSupportTicket(id, token)
+      void loadSupportSummary()
+      return detail
+    },
+    [token, loadSupportSummary],
+  )
+
+  async function createSupportTicket(payload, attachmentFile) {
+    setBusy(true)
+    try {
+      const created = await adminModel.createSupportTicket(payload, attachmentFile, token)
+      setNotice({
+        type: 'success',
+        message: `Support ticket ${created?.publicId || ''} submitted.`,
+      })
+      await Promise.all([loadSupportTickets(), loadSupportSummary()])
+      return created
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to submit support ticket.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function replySupportTicket(id, payload, attachmentFile) {
+    setBusy(true)
+    try {
+      const updated = await adminModel.replySupportTicket(id, payload, attachmentFile, token)
+      setNotice({
+        type: 'success',
+        message: payload.isInternal ? 'Internal note added.' : 'Reply sent.',
+      })
+      await Promise.all([loadSupportTickets(), loadSupportSummary()])
+      return updated
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to send message.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function updateSupportTicket(id, payload) {
+    setBusy(true)
+    try {
+      const updated = await adminModel.updateSupportTicket(id, payload, token)
+      setNotice({
+        type: 'success',
+        message: `Ticket ${updated?.publicId || ''} updated.`,
+      })
+      await Promise.all([loadSupportTickets(), loadSupportSummary()])
+      return updated
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to update support ticket.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteSupportTicket(id) {
+    setBusy(true)
+    try {
+      const result = await adminModel.deleteSupportTicket(id, token)
+      setNotice({
+        type: 'success',
+        message: `Ticket ${result?.publicId || ''} permanently deleted.`,
+      })
+      await Promise.all([loadSupportTickets(), loadSupportSummary()])
+      return result
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to delete support ticket.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function bulkDeleteSupportTickets(ids) {
+    setBusy(true)
+    try {
+      const result = await adminModel.bulkDeleteSupportTickets(ids, token)
+      setNotice({
+        type: 'success',
+        message: `Deleted ${result?.deletedCount ?? ids.length} support ticket${(result?.deletedCount ?? ids.length) === 1 ? '' : 's'}.`,
+      })
+      await Promise.all([loadSupportTickets(), loadSupportSummary()])
+      return result
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to bulk delete tickets.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function purgeClosedSupportTickets(olderThanDays) {
+    setBusy(true)
+    try {
+      const result = await adminModel.purgeClosedSupportTickets(olderThanDays, token)
+      setNotice({
+        type: 'success',
+        message: result?.deletedCount
+          ? `Purged ${result.deletedCount} closed support ticket${result.deletedCount === 1 ? '' : 's'}.`
+          : 'No matching closed support tickets to purge.',
+      })
+      await Promise.all([loadSupportTickets(), loadSupportSummary()])
+      return result
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to purge closed tickets.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
   }
 
   function openManageEvent(event) {
@@ -580,6 +893,13 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     return runAction(
       () => id ? adminModel.updateEvent(id, details, token) : adminModel.createEvent(details, token),
       id ? 'Event changes saved.' : 'Event created.',
+    )
+  }
+
+  async function duplicateEvent(id) {
+    return runAction(
+      () => adminModel.duplicateEvent(id, token),
+      'Event duplicated as a Draft. Update dates and publish when ready.',
     )
   }
 
@@ -717,6 +1037,79 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     )
   }
 
+  async function saveEventSetupBatch(eventId, { passes = [], timeSlots = [], timeZone } = {}) {
+    setBusy(true)
+    setError('')
+    lastActionErrorRef.current = ''
+    let createdPasses = 0
+    let createdSlots = 0
+    const failedItems = []
+    try {
+      for (const pass of passes) {
+        try {
+          await adminModel.createPass(eventId, {
+            name: pass.name,
+            description: pass.description,
+            price: Number(pass.price),
+            totalSlots: Number(pass.totalSlots),
+          }, token)
+          createdPasses += 1
+        } catch {
+          failedItems.push(`pass “${pass.name}”`)
+        }
+      }
+      for (const slot of timeSlots) {
+        try {
+          await adminModel.createTimeSlot(eventId, {
+            slotDate: slot.slotDate,
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            timeZone,
+          }, token)
+          createdSlots += 1
+        } catch {
+          failedItems.push(`slot ${slot.slotDate} ${slot.startTime}–${slot.endTime}`)
+        }
+      }
+      await refresh()
+      if (createdPasses > 0 || createdSlots > 0) {
+        const parts = []
+        if (createdPasses > 0) parts.push(`${createdPasses} ${createdPasses === 1 ? 'pass' : 'passes'}`)
+        if (createdSlots > 0) parts.push(`${createdSlots} time ${createdSlots === 1 ? 'slot' : 'slots'}`)
+        setNotice({
+          type: failedItems.length > 0 ? 'warning' : 'success',
+          message: `Event created with ${parts.join(' and ')}.`,
+        })
+      }
+      return { createdPasses, createdSlots, failedItems }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function bulkCreateTimeSlots(eventId, details) {
+    const result = await runAction(
+      () => adminModel.bulkCreateTimeSlots(eventId, details, token),
+      'Time slots generated.',
+      false,
+    )
+    if (result && typeof result.createdCount === 'number') {
+      const reasons = result.skippedReasons || {}
+      const detailParts = []
+      if (reasons.overlap > 0) detailParts.push(`${reasons.overlap} overlapping`)
+      if (reasons.outsideEventHours > 0) detailParts.push(`${reasons.outsideEventHours} outside hours`)
+      if (reasons.inPast > 0) detailParts.push(`${reasons.inPast} in past`)
+      const skippedText = result.skippedCount > 0
+        ? ` (${result.skippedCount} skipped${detailParts.length ? `: ${detailParts.join(', ')}` : ''})`
+        : ''
+      setNotice({
+        type: 'success',
+        message: `Generated ${result.createdCount} time slot${result.createdCount === 1 ? '' : 's'}${skippedText}.`,
+      })
+    }
+    return result
+  }
+
   async function updateTimeSlot(eventId, slotId, details) {
     return runAction(
       () => adminModel.updateTimeSlot(eventId, slotId, details, token),
@@ -731,6 +1124,84 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       'Time slot removed.',
       false,
     )
+  }
+
+  async function updateTimeSlotsBulk(eventId, slotIds, isActive) {
+    if (!Array.isArray(slotIds) || slotIds.length === 0) {
+      return { succeededIds: [], failedCount: 0, errorMessage: '' }
+    }
+    setBusy(true)
+    setError('')
+    lastActionErrorRef.current = ''
+    const succeededIds = []
+    let failedCount = 0
+    let lastError = ''
+    try {
+      for (const slotId of slotIds) {
+        try {
+          await adminModel.updateTimeSlot(eventId, slotId, { isActive }, token)
+          succeededIds.push(slotId)
+        } catch (itemError) {
+          failedCount += 1
+          lastError = itemError.message || 'Unable to update time slot.'
+        }
+      }
+      const verb = isActive ? 'enabled' : 'disabled'
+      const actionLabel = isActive ? 'Enabled' : 'Disabled'
+      if (failedCount === 0) {
+        setNotice({
+          type: 'success',
+          message: `${succeededIds.length} time ${succeededIds.length === 1 ? 'slot' : 'slots'} ${verb}.`,
+        })
+      } else {
+        const summaryError = succeededIds.length > 0
+          ? `${actionLabel} ${succeededIds.length} of ${slotIds.length} slots; ${failedCount} failed${lastError ? `: ${lastError}` : '.'}`
+          : (lastError || 'Selected time slots could not be updated.')
+        lastActionErrorRef.current = summaryError
+        setError(summaryError)
+      }
+      return { succeededIds, failedCount, errorMessage: lastError }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeTimeSlotsBulk(eventId, slotIds) {
+    if (!Array.isArray(slotIds) || slotIds.length === 0) {
+      return { succeededIds: [], failedCount: 0, errorMessage: '' }
+    }
+    setBusy(true)
+    setError('')
+    lastActionErrorRef.current = ''
+    const succeededIds = []
+    let failedCount = 0
+    let lastError = ''
+    try {
+      for (const slotId of slotIds) {
+        try {
+          await adminModel.deleteTimeSlot(eventId, slotId, token)
+          succeededIds.push(slotId)
+        } catch (itemError) {
+          failedCount += 1
+          lastError = itemError.message || 'Unable to remove time slot.'
+        }
+      }
+      if (failedCount === 0) {
+        setNotice({
+          type: 'success',
+          message: `${succeededIds.length} time ${succeededIds.length === 1 ? 'slot' : 'slots'} removed.`,
+        })
+      } else {
+        const summaryError = succeededIds.length > 0
+          ? `Removed ${succeededIds.length} of ${slotIds.length} slots; ${failedCount} failed${lastError ? `: ${lastError}` : '.'}`
+          : (lastError || 'Selected time slots could not be removed.')
+        lastActionErrorRef.current = summaryError
+        setError(summaryError)
+      }
+      return { succeededIds, failedCount, errorMessage: lastError }
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function removePass(eventId, passId) {
@@ -839,8 +1310,8 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       setQrResult(result)
       setQrLoading(false)
 
-      // Refresh counts & progress in the background so the check-in result displays instantaneously
-      if (canViewScanHistory) {
+      // Refresh counts & progress in the background when a check-in or rejection was recorded
+      if (canViewScanHistory && !result?.requiresCountSelection) {
         void Promise.allSettled([
           scanCount(options.expectedEventId, { silent: true }),
           loadCheckInProgress(options.expectedEventId ? { eventId: options.expectedEventId } : {}),
@@ -863,6 +1334,41 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       return null
     } finally {
       if (timeoutId) window.clearTimeout(timeoutId)
+    }
+  }
+
+  async function undoQrCheckIn(scanId, { expectedEventId } = {}) {
+    if (!scanId) return null
+    setQrLoading(true)
+    setQrError('')
+    try {
+      const result = await adminModel.undoQrCheckIn(scanId, token)
+      setQrResult((prev) => (prev ? {
+        ...prev,
+        valid: false,
+        partial: false,
+        undone: true,
+        admittedCount: 0,
+        checkedInCount: result.checkedInCount,
+        remainingCount: result.remainingCount,
+        message: `Undid +${result.undoneCount} check-in — now ${result.checkedInCount} of ${result.quantity} entered (${result.remainingCount} remaining).`,
+      } : null))
+      setNotice({
+        type: 'success',
+        message: `Undid +${result.undoneCount} check-in (${result.checkedInCount}/${result.quantity} entered).`,
+      })
+      if (canViewScanHistory) {
+        void Promise.allSettled([
+          scanCount(expectedEventId, { silent: true }),
+          loadCheckInProgress(expectedEventId ? { eventId: expectedEventId } : {}),
+        ])
+      }
+      return result
+    } catch (requestError) {
+      setQrError(requestError.message || 'Unable to undo this check-in.')
+      return null
+    } finally {
+      setQrLoading(false)
     }
   }
 
@@ -1061,12 +1567,65 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       const updated = await adminModel.updatePlatformSettings(payload, token)
       setPlatformSettings(updated)
       await loadPlatformOverview()
-      setNotice({ type: 'success', message: 'Platform settings saved.' })
+      setNotice({
+        type: 'success',
+        message: payload?.resetOnboardingDefaults
+          ? 'Onboarding defaults reset to recommended template and saved.'
+          : 'Platform settings saved.',
+      })
       return { ok: true, data: updated }
     } catch (actionError) {
       const message = actionError.message || 'Unable to save platform settings.'
       lastActionErrorRef.current = message
       if (!silentError) setError(message)
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteAuditLog(id) {
+    const deleted = await runAction(
+      () => adminModel.deleteAuditLog(id, token),
+      'Audit log entry deleted.',
+      false,
+    )
+    if (deleted) {
+      await loadPlatformOverview()
+    }
+    return deleted
+  }
+
+  async function bulkDeleteAuditLogs(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return false
+    const result = await runAction(
+      () => adminModel.bulkDeleteAuditLogs(ids, token),
+      `${ids.length} audit log ${ids.length === 1 ? 'entry' : 'entries'} deleted.`,
+      false,
+    )
+    if (result) {
+      await loadPlatformOverview()
+    }
+    return result
+  }
+
+  async function purgeAuditLogs(payload) {
+    setBusy(true)
+    lastActionErrorRef.current = ''
+    try {
+      const result = await adminModel.purgeAuditLogs(payload, token)
+      await loadPlatformOverview()
+      const count = Number(result?.deletedCount ?? 0)
+      setNotice({
+        type: 'success',
+        message: payload.olderThanDays === 0
+          ? `Cleared ${count} audit log ${count === 1 ? 'entry' : 'entries'}.`
+          : `Pruned ${count} audit log ${count === 1 ? 'entry' : 'entries'} older than ${payload.olderThanDays} days.`,
+      })
+      return { ok: true, data: result }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to prune audit logs.'
+      lastActionErrorRef.current = message
       return { ok: false, message }
     } finally {
       setBusy(false)
@@ -1253,6 +1812,60 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     )
   }
 
+  async function createQuotaRequest(payload) {
+    setBusy(true)
+    lastActionErrorRef.current = ''
+    try {
+      const created = await adminModel.createQuotaRequest(payload, token)
+      await loadMyQuotaRequests()
+      setNotice({
+        type: 'success',
+        message: 'Quota increase request submitted for Super Admin review.',
+      })
+      return { ok: true, data: created }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to submit quota increase request.'
+      lastActionErrorRef.current = message
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function cancelMyQuotaRequest(requestId) {
+    const result = await runAction(
+      () => adminModel.cancelMyQuotaRequest(requestId, token),
+      'Pending quota increase request cancelled.',
+      false,
+    )
+    if (result) {
+      await loadMyQuotaRequests()
+    }
+    return result
+  }
+
+  async function reviewQuotaRequest(requestId, payload) {
+    setBusy(true)
+    lastActionErrorRef.current = ''
+    try {
+      const reviewed = await adminModel.reviewQuotaRequest(requestId, payload, token)
+      await Promise.all([loadApprovals(), loadPlatformOverview(), loadOrganizers()])
+      setNotice({
+        type: 'success',
+        message: payload.decision === 'approved'
+          ? `Quota increase approved (new limit: ${reviewed.approvedLimit}).`
+          : 'Quota increase request declined.',
+      })
+      return { ok: true, data: reviewed }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to review quota request.'
+      lastActionErrorRef.current = message
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   useEffect(() => {
     if (!token || !canViewScanHistory) return
 
@@ -1293,6 +1906,28 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     canPermanentlyDelete,
     canManageGateStaff,
     canManageHighlights,
+    canSeeTrash,
+    trashCount,
+    maxActiveEvents,
+    activeQuotaUsed,
+    draftQuotaUsed,
+    totalNonEndedQuotaUsed,
+    extraDraftQuota,
+    maxTotalNonEndedEvents,
+    isPublishedQuotaReached,
+    canCreateExtraDraft,
+    isQuotaReached,
+    nextQuotaSlotOpensAt,
+    nextQuotaSlotEventName,
+    endedArchivedCount,
+    approvals,
+    myQuotaRequests,
+    pendingQuotaRequest,
+    loadApprovals,
+    loadMyQuotaRequests,
+    createQuotaRequest,
+    cancelMyQuotaRequest,
+    reviewQuotaRequest,
     highlightsEnabledEvents,
     openHighlightsForEvent,
     verifyHighlightsPassword,
@@ -1318,6 +1953,9 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     updatePlatformSettings,
     loadAuditLogs,
     fetchAuditLogsExport,
+    deleteAuditLog,
+    bulkDeleteAuditLogs,
+    purgeAuditLogs,
     loadOrganizers,
     loadUsers,
     loadGateStaff,
@@ -1334,6 +1972,22 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     updateUserStatus,
     resetUserPassword,
     reassignEventOrganizer,
+    supportTickets,
+    supportSummary,
+    supportContextEvents,
+    supportTicketId,
+    openSupportTicket,
+    backToSupport,
+    loadSupportSummary,
+    loadSupportTickets,
+    loadSupportContextEvents,
+    getSupportTicket,
+    createSupportTicket,
+    replySupportTicket,
+    updateSupportTicket,
+    deleteSupportTicket,
+    bulkDeleteSupportTickets,
+    purgeClosedSupportTickets,
     registrationId,
     viewRegistration,
     backToRegistrations,
@@ -1354,6 +2008,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     dismissNotice: () => setNotice(null),
     refresh,
     saveEvent,
+    duplicateEvent,
     uploadEventImages,
     removeEventImage,
     quickUpdateEventBooking,
@@ -1366,6 +2021,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     backToEvents,
     viewEventRegistrations,
     verifyQr,
+    undoQrCheckIn,
     resetQrVerification,
     qrResult,
     qrLoading,
@@ -1393,9 +2049,13 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     permanentlyDeleteEvent,
     permanentlyDeleteEvents,
     savePass,
+    saveEventSetupBatch,
     saveTimeSlot,
+    bulkCreateTimeSlots,
     updateTimeSlot,
     removeTimeSlot,
+    updateTimeSlotsBulk,
+    removeTimeSlotsBulk,
     removePass,
     restorePass,
     restorePasses,

@@ -10,6 +10,7 @@ import { EventRegistration } from '../events/event-registration.entity.js';
 import { QrScanHistory } from '../events/qr-scan-history.entity.js';
 import { AdminAuditLog } from './admin-audit-log.entity.js';
 import { PlatformSettings } from './platform-settings.entity.js';
+import { QuotaRequest } from './quota-request.entity.js';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { PlatformSettings } from './platform-settings.entity.js';
       QrScanHistory,
       AdminAuditLog,
       PlatformSettings,
+      QuotaRequest,
     ]),
   ],
   controllers: [AdminController],

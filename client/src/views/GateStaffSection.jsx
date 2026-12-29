@@ -74,6 +74,14 @@ function CreateGateStaffDialog({ admin, onClose }) {
   const [canViewScanHistory, setCanViewScanHistory] = useState(true)
   const [error, setError] = useState('')
 
+  const isCreateValid = Boolean(
+    sanitizeName(firstName).trim().length >= 2
+    && sanitizeName(lastName).trim().length >= 2
+    && email.trim()
+    && phone.trim()
+    && password.length >= 8,
+  )
+
   async function handleSubmit(event) {
     event.preventDefault()
     setError('')
@@ -218,7 +226,7 @@ function CreateGateStaffDialog({ admin, onClose }) {
             >
               Cancel
             </button>
-            <button className="admin-primary-button" disabled={admin.busy}>
+            <button className="admin-primary-button" disabled={admin.busy || !isCreateValid}>
               {admin.busy ? 'Creating…' : 'Create gate staff'}
             </button>
           </div>
@@ -230,14 +238,24 @@ function CreateGateStaffDialog({ admin, onClose }) {
 }
 
 function EditGateStaffDialog({ staff, admin, onClose }) {
-  const [assignedEventIds, setAssignedEventIds] = useState(
-    () => (Array.isArray(staff.assignedEventIds) ? staff.assignedEventIds : []),
+  const initialAssignedIds = useMemo(
+    () => (Array.isArray(staff.assignedEventIds) ? [...staff.assignedEventIds].map(Number).sort((a, b) => a - b) : []),
+    [staff.assignedEventIds],
   )
-  const [canScanQr, setCanScanQr] = useState(() => staff.permissions?.canScanQr !== false)
-  const [canViewScanHistory, setCanViewScanHistory] = useState(
-    () => staff.permissions?.canViewScanHistory !== false,
-  )
+  const initialCanScanQr = staff.permissions?.canScanQr !== false
+  const initialCanViewScanHistory = staff.permissions?.canViewScanHistory !== false
+
+  const [assignedEventIds, setAssignedEventIds] = useState(() => initialAssignedIds)
+  const [canScanQr, setCanScanQr] = useState(() => initialCanScanQr)
+  const [canViewScanHistory, setCanViewScanHistory] = useState(() => initialCanViewScanHistory)
   const [error, setError] = useState('')
+
+  const hasChanges = useMemo(() => {
+    if (canScanQr !== initialCanScanQr || canViewScanHistory !== initialCanViewScanHistory) return true
+    const currentSorted = [...assignedEventIds].map(Number).sort((a, b) => a - b)
+    if (currentSorted.length !== initialAssignedIds.length) return true
+    return currentSorted.some((id, idx) => id !== initialAssignedIds[idx])
+  }, [assignedEventIds, canScanQr, canViewScanHistory, initialAssignedIds, initialCanScanQr, initialCanViewScanHistory])
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -333,7 +351,11 @@ function EditGateStaffDialog({ staff, admin, onClose }) {
             >
               Cancel
             </button>
-            <button className="admin-primary-button" disabled={admin.busy}>
+            <button
+              className="admin-primary-button"
+              disabled={admin.busy || !hasChanges}
+              title={!hasChanges ? 'Make a change before saving' : undefined}
+            >
               {admin.busy ? 'Saving…' : 'Save access'}
             </button>
           </div>
@@ -696,9 +718,13 @@ function TransferOwnershipModal({ staff, admin, isTransferBack = false, onSucces
   )
 }
 
+const GATE_STAFF_PAGE_SIZE = 10
+
 export default function GateStaffSection({ admin, onOwnershipTransferred }) {
   const confirmAction = useAdminConfirm()
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [page, setPage] = useState(1)
   const [sortState, setSortState] = useState(EMPTY_SORT)
   const [showCreate, setShowCreate] = useState(false)
   const [editingStaff, setEditingStaff] = useState(null)
@@ -718,21 +744,31 @@ export default function GateStaffSection({ admin, onOwnershipTransferred }) {
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
     const matched = admin.gateStaff.filter((staff) => {
+      if (statusFilter === 'active' && !staff.isActive) return false
+      if (statusFilter === 'suspended' && staff.isActive) return false
       if (!query) return true
       const eventNames = (staff.assignedEvents || []).map((e) => e.name).join(' ')
-      const haystack = `${staff.publicId || ''} ${staff.name} ${staff.email} ${staff.phone || ''} ${staff.managerName || ''} ${eventNames}`.toLowerCase()
+      const haystack = `${staff.publicId || ''} ${staff.name} ${staff.email} ${staff.phone || ''} ${eventNames}`.toLowerCase()
       return haystack.includes(query)
     })
     return sortItems(matched, sortState, {
       staff: (staff) => staff.name || staff.email || '',
-      manager: (staff) => staff.managerName || '',
       scans: (staff) => Number(staff.scanCount ?? 0),
       status: (staff) => (staff.isActive ? 'Active' : 'Suspended'),
     })
-  }, [admin.gateStaff, search, sortState])
+  }, [admin.gateStaff, search, statusFilter, sortState])
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / GATE_STAFF_PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount)
+  const pagedStaff = useMemo(() => {
+    const start = (currentPage - 1) * GATE_STAFF_PAGE_SIZE
+    return filtered.slice(start, start + GATE_STAFF_PAGE_SIZE)
+  }, [filtered, currentPage])
+  const hasFilters = Boolean(search.trim() || statusFilter !== 'all')
 
   function handleSort(key) {
     setSortState((prev) => nextSortState(prev, key))
+    setPage(1)
   }
 
   async function handleToggleStatus(staff) {
@@ -798,15 +834,46 @@ export default function GateStaffSection({ admin, onOwnershipTransferred }) {
         </button>
       </div>
 
-      <div className="admin-toolbar">
+      <div className="admin-toolbar scan-filters-bar">
         <label className="admin-search">
           <span>⌕</span>
           <input
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setPage(1)
+            }}
             placeholder="Search gate staff by name, ID, email, or assigned event"
           />
         </label>
+        <div className="scan-filter-controls">
+          <select
+            className="admin-filter-select"
+            aria-label="Filter gate staff by status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value)
+              setPage(1)
+            }}
+          >
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="suspended">Suspended</option>
+          </select>
+          {hasFilters && (
+            <button
+              type="button"
+              className="admin-secondary-button compact-button"
+              onClick={() => {
+                setSearch('')
+                setStatusFilter('all')
+                setPage(1)
+              }}
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
         <span className="admin-results-count">
           {filtered.length} {filtered.length === 1 ? 'staff account' : 'staff accounts'}
         </span>
@@ -815,14 +882,12 @@ export default function GateStaffSection({ admin, onOwnershipTransferred }) {
       {admin.loading && !admin.gateStaff.length ? (
         <div className="admin-loading"><span /><span /><span /></div>
       ) : filtered.length ? (
+        <>
         <div className="admin-table-wrap">
           <table className="admin-table organizers-table">
             <thead>
               <tr>
                 <SortableTh label="GATE STAFF" sortKey="staff" sortState={sortState} onSort={handleSort} />
-                {admin.isSuperAdmin && (
-                  <SortableTh label="MANAGED BY" sortKey="manager" sortState={sortState} onSort={handleSort} />
-                )}
                 <th>EVENT SCOPE</th>
                 <SortableTh label="SCANS" sortKey="scans" sortState={sortState} onSort={handleSort} />
                 <SortableTh label="STATUS" sortKey="status" sortState={sortState} onSort={handleSort} />
@@ -830,7 +895,7 @@ export default function GateStaffSection({ admin, onOwnershipTransferred }) {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((staff) => {
+              {pagedStaff.map((staff) => {
                 const initials = String(staff.name || staff.email || 'G')
                   .trim()
                   .split(/\s+/)
@@ -859,12 +924,6 @@ export default function GateStaffSection({ admin, onOwnershipTransferred }) {
                         </div>
                       </div>
                     </td>
-                    {admin.isSuperAdmin && (
-                      <td>
-                        <strong className="table-primary">{staff.managerName || 'Platform'}</strong>
-                        <span className="table-secondary">{staff.managerEmail || 'Super Admin'}</span>
-                      </td>
-                    )}
                     <td>
                       <div className="permission-chip-list">
                         {assigned.length > 0 ? (
@@ -878,9 +937,7 @@ export default function GateStaffSection({ admin, onOwnershipTransferred }) {
                           </>
                         ) : (
                           <span className="permission-chip is-quota">
-                            {admin.isSuperAdmin && !staff.managerName
-                              ? 'All platform events'
-                              : 'All organizer events'}
+                            All organizer events
                           </span>
                         )}
                       </div>
@@ -952,10 +1009,43 @@ export default function GateStaffSection({ admin, onOwnershipTransferred }) {
             </tbody>
           </table>
         </div>
+        {filtered.length > GATE_STAFF_PAGE_SIZE && (
+          <nav className="admin-pagination" aria-label="Gate staff pagination">
+            <span>
+              Showing {(currentPage - 1) * GATE_STAFF_PAGE_SIZE + 1}–{Math.min(currentPage * GATE_STAFF_PAGE_SIZE, filtered.length)} of {filtered.length}
+            </span>
+            <div>
+              <button
+                type="button"
+                className="admin-secondary-button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={currentPage <= 1}
+              >
+                Previous
+              </button>
+              <span className="admin-pagination-page">
+                Page {currentPage} of {pageCount}
+              </span>
+              <button
+                type="button"
+                className="admin-secondary-button"
+                onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
+                disabled={currentPage >= pageCount}
+              >
+                Next
+              </button>
+            </div>
+          </nav>
+        )}
+        </>
       ) : (
         <div className="admin-empty compact-empty">
-          <h3>No gate staff accounts yet</h3>
-          <p>Add gate staff to let entrance volunteers scan tickets without giving access to event pricing or revenue.</p>
+          <h3>{hasFilters ? 'No matching gate staff accounts' : 'No gate staff accounts yet'}</h3>
+          <p>
+            {hasFilters
+              ? 'Try adjusting or clearing your search or status filter.'
+              : 'Add gate staff to let entrance volunteers scan tickets without giving access to event pricing or revenue.'}
+          </p>
         </div>
       )}
 

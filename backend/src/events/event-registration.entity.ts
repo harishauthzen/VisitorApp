@@ -118,6 +118,9 @@ export class EventRegistration {
   @Column({ default: false })
   isCheckedIn: boolean;
 
+  @Column({ name: 'checked_in_count', type: 'int', default: 0 })
+  checkedInCount: number;
+
   @Column({ type: 'int', default: 0 })
   scanCount: number;
 

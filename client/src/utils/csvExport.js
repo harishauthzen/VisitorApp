@@ -114,11 +114,15 @@ export function downloadEventsCsv(events, { includeOrganizer = true } = {}) {
   downloadCsv('gather-events', headers, rows)
 }
 
-export function downloadRegistrationsCsv(registrations, { includeOrganizer = true } = {}) {
+export function downloadRegistrationsCsv(
+  registrations,
+  { includeOrganizer = true, filenamePrefix = 'gather-registrations' } = {},
+) {
   const headers = [
     'Booking ID',
     'Attendee Name',
     'Email',
+    'Phone',
     'Event',
     ...(includeOrganizer ? ['Organizer'] : []),
     'Pass',
@@ -127,6 +131,7 @@ export function downloadRegistrationsCsv(registrations, { includeOrganizer = tru
     'Quantity',
     'Amount (INR)',
     'Status',
+    'Check-In Status',
     'Registered At',
   ]
 
@@ -134,10 +139,14 @@ export function downloadRegistrationsCsv(registrations, { includeOrganizer = tru
     const slot = reg.slotStartTime
       ? `${String(reg.slotStartTime).slice(0, 5)}-${String(reg.slotEndTime || '').slice(0, 5)}`
       : ''
+    const checkInLabel = reg.status === 'confirmed'
+      ? (reg.isCheckedIn ? 'Checked In' : 'Not Checked In')
+      : ''
     return [
       reg.publicId || `#${reg.id}`,
       reg.attendeeName || '',
       reg.email || '',
+      reg.phone || '',
       reg.eventNameSnapshot || reg.event?.name || 'Deleted event',
       ...(includeOrganizer ? [reg.organizerName || ''] : []),
       reg.passName || reg.passNameSnapshot || reg.pass?.name || 'Deleted pass',
@@ -146,11 +155,12 @@ export function downloadRegistrationsCsv(registrations, { includeOrganizer = tru
       reg.quantity ?? 1,
       reg.amount ?? 0,
       reg.status || '',
+      checkInLabel,
       reg.createdAt ? new Date(reg.createdAt).toISOString() : '',
     ]
   })
 
-  downloadCsv('gather-registrations', headers, rows)
+  downloadCsv(filenamePrefix, headers, rows)
 }
 
 export function downloadOrganizersCsv(organizers) {

@@ -27,7 +27,9 @@ import GateStaffSection from './GateStaffSection.jsx'
 import EventHighlightsSection, { HighlightsPasswordModal } from './EventHighlightsSection.jsx'
 import { AdminConfirmProvider } from './AdminConfirmModal.jsx'
 import { useAdminConfirm } from '../controllers/useAdminConfirm.js'
+import { SupportSection } from './SupportSection.jsx'
 import {
+  ApprovalsSection,
   AuditLogsSection,
   OrganizersSection,
   PlatformSettingsSection,
@@ -289,6 +291,13 @@ function Icon({ name, className = '' }) {
     badge: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="11" r="2.2" /><path d="M6 17c.6-1.8 2-2.8 3-2.8s2.4 1 3 2.8M14.5 10h3.5M14.5 14h2.5" /></>,
     sparkles: <><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" /><path d="M19 16.5 19.8 18.7 22 19.5l-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z" /></>,
     replace: <><path d="M21 7v6h-6" /><path d="M3 17v-6h6" /><path d="M20.49 13A9 9 0 0 1 5.64 16.36L3 13m.51-2A9 9 0 0 1 18.36 7.64L21 11" /></>,
+    copy: <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
+    pause: <><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></>,
+    play: <path d="M6 4l14 8-14 8V4z" />,
+    alert: <><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" /><path d="M12 9v4M12 17h.01" /></>,
+    layers: <><path d="m12 2 10 5-10 5L2 7l10-5Z" /><path d="m2 12 10 5 10-5" /><path d="m2 17 10 5 10-5" /></>,
+    support: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3.5" /><path d="m5.64 5.64 3.89 3.89M14.47 14.47l3.89 3.89M18.36 5.64l-3.89 3.89M9.53 14.47l-3.89 3.89" /></>,
+    approvals: <><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></>,
     audit: <><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" /><rect x="9" y="3" width="6" height="4" rx="1" /><path d="M9 12h6M9 16h4" /></>,
     settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></>,
   }
@@ -332,9 +341,11 @@ function getQuickBookingAction(event) {
   }
 }
 
-function getEventSecondaryStateNote(event, meta) {
+function getEventSecondaryStateNote(event, meta, canPublish = true) {
   const timeZone = event.timeZone || getBrowserTimeZone()
-  if (meta.bookingState === 'draft') return 'Hidden from visitors'
+  if (meta.bookingState === 'draft') {
+    return canPublish ? 'Hidden from visitors' : 'Pending Super Admin approval'
+  }
   if (meta.bookingState === 'upcoming' && event.bookingStartDate) {
     return `Opens ${formatEventTimestamp(event.bookingStartDate, timeZone)}`
   }
@@ -351,7 +362,610 @@ function getEventSecondaryStateNote(event, meta) {
   return 'Auto schedule'
 }
 
-function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrations, onCreated }) {
+function QuotaRequestModal({ admin, onClose }) {
+  const currentLimit = Number(admin.maxActiveEvents ?? 0)
+  const [requestedLimit, setRequestedLimit] = useState(String(Math.max(currentLimit + 3, 2)))
+  const [reason, setReason] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && !admin.busy && !submitting) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [admin.busy, submitting, onClose])
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setError('')
+    const parsed = Number(requestedLimit)
+    if (!Number.isInteger(parsed) || parsed <= currentLimit || parsed > 1000) {
+      setError(`Enter a whole number greater than your current limit (${currentLimit}) and up to 1000.`)
+      return
+    }
+    if (reason.trim().length < 5) {
+      setError('Please provide a brief reason (at least 5 characters) for your quota request.')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const result = await admin.createQuotaRequest({
+        requestedLimit: parsed,
+        reason: reason.trim(),
+      })
+      if (result?.ok) {
+        onClose()
+      } else {
+        setError(result?.message || 'Unable to submit quota increase request.')
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const parsedLimit = Number(requestedLimit)
+  const isQuotaFormValid = Number.isInteger(parsedLimit)
+    && parsedLimit > currentLimit
+    && parsedLimit <= 1000
+    && reason.trim().length >= 5
+
+  return createPortal(
+    <div
+      className="admin-modal-backdrop nested-backdrop"
+      onMouseDown={(e) => {
+        e.stopPropagation()
+        if (e.target === e.currentTarget && !admin.busy && !submitting) onClose()
+      }}
+    >
+      <section
+        className="admin-dialog super-admin-verify-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="org-quota-request-title"
+      >
+        <div className="admin-dialog-heading">
+          <div>
+            <span className="admin-kicker">QUOTA INCREASE REQUEST</span>
+            <h2 id="org-quota-request-title">Request higher event quota</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onClose}
+            disabled={admin.busy || submitting}
+            aria-label="Close quota request dialog"
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+
+        <form className="admin-form" onSubmit={handleSubmit}>
+          <div className="org-quota-req-current">
+            <span>Current allowance</span>
+            <strong>
+              {currentLimit} active published {currentLimit === 1 ? 'event' : 'events'} + 1 extra draft slot
+            </strong>
+            <small>
+              Currently using {admin.activeQuotaUsed}/{currentLimit} published · {admin.draftQuotaUsed} draft
+            </small>
+          </div>
+
+          <label>
+            Requested active published event limit
+            <input
+              type="number"
+              min={currentLimit + 1}
+              max={1000}
+              step={1}
+              value={requestedLimit}
+              onChange={(e) => { setRequestedLimit(e.target.value); setError('') }}
+              required
+            />
+            <small className="sa-field-hint">
+              Ended events never count toward this limit, and +1 extra draft slot is always included.
+            </small>
+          </label>
+
+          <label>
+            Reason / upcoming event plans
+            <textarea
+              rows={4}
+              maxLength={600}
+              value={reason}
+              onChange={(e) => { setReason(e.target.value); setError('') }}
+              placeholder="e.g. Launching 4 multi-city workshops next month and need room to keep all registrations open simultaneously."
+              required
+            />
+            <small className="sa-field-hint">{reason.length}/600 characters</small>
+          </label>
+
+          {error && <p className="admin-form-error" role="alert">{error}</p>}
+
+          <div className="admin-form-actions">
+            <button
+              type="button"
+              className="admin-secondary-button"
+              onClick={onClose}
+              disabled={admin.busy || submitting}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="admin-primary-button"
+              disabled={admin.busy || submitting || !isQuotaFormValid}
+            >
+              {submitting || admin.busy ? 'Submitting…' : 'Submit request'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+function OrganizerQuotaBreakdownModal({ admin, onManageEvent, onRequestQuota, onClose }) {
+  const confirmAction = useAdminConfirm()
+  const maxActive = Number(admin.maxActiveEvents ?? 0)
+  const publishedUsed = Number(admin.activeQuotaUsed ?? 0)
+  const draftUsed = Number(admin.draftQuotaUsed ?? 0)
+  const totalNonEnded = Number(admin.totalNonEndedQuotaUsed ?? 0)
+  const maxTotal = maxActive + 1
+  const publishedPct = maxActive === 0
+    ? (publishedUsed > 0 ? 100 : 0)
+    : Math.min(100, Math.round((publishedUsed / maxActive) * 100))
+  const [openedAt] = useState(() => Date.now())
+
+  const activeEvents = useMemo(
+    () => (admin.events || [])
+      .filter((evt) => {
+        const end = Date.parse(evt.endDate)
+        return !Number.isNaN(end) && end > openedAt
+      })
+      .sort((a, b) => {
+        const pubDiff = (a.isPublished === false ? 1 : 0) - (b.isPublished === false ? 1 : 0)
+        if (pubDiff !== 0) return pubDiff
+        return (Date.parse(a.endDate) || 0) - (Date.parse(b.endDate) || 0)
+      }),
+    [admin.events, openedAt],
+  )
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  async function handleCancelRequest(req) {
+    const ok = await confirmAction({
+      kicker: 'CANCEL QUOTA REQUEST',
+      title: `Cancel pending request ${req.publicId || `#${req.id}`}?`,
+      description: `This withdraws your pending request for ${req.requestedLimit} active published events.`,
+      confirmLabel: 'Cancel request',
+      tone: 'warning',
+    })
+    if (!ok) return
+    await admin.cancelMyQuotaRequest(req.publicId || req.id)
+  }
+
+  return createPortal(
+    <div
+      className="admin-modal-backdrop nested-backdrop"
+      onMouseDown={(e) => {
+        e.stopPropagation()
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <section
+        className="admin-dialog quota-breakdown-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="quota-breakdown-title"
+      >
+        <div className="admin-dialog-heading">
+          <div>
+            <span className="admin-kicker">EVENT QUOTA BREAKDOWN</span>
+            <h2 id="quota-breakdown-title">Active Event Quota</h2>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close quota breakdown">
+            <Icon name="close" />
+          </button>
+        </div>
+
+        <div className="quota-breakdown-body">
+          <div className="quota-breakdown-summary-grid">
+            <div className="quota-breakdown-stat">
+              <span>Published active</span>
+              <strong>{publishedUsed} / {maxActive}</strong>
+              <div className="sa-quota-bar-track">
+                <span
+                  className={`sa-quota-bar-fill ${publishedPct >= 100 ? 'is-full' : publishedPct >= 80 ? 'is-warn' : 'is-ok'}`}
+                  style={{ width: `${publishedPct}%` }}
+                />
+              </div>
+              <small>Live &amp; upcoming published events</small>
+            </div>
+
+            <div className="quota-breakdown-stat">
+              <span>Total with +1 extra draft</span>
+              <strong>{totalNonEnded} / {maxTotal}</strong>
+              <small>
+                {draftUsed} active {draftUsed === 1 ? 'draft' : 'drafts'} ·{' '}
+                {Math.max(0, maxTotal - totalNonEnded)} {maxTotal - totalNonEnded === 1 ? 'slot' : 'slots'} left
+              </small>
+            </div>
+
+            <div className="quota-breakdown-stat">
+              <span>Ended / archived</span>
+              <strong>{admin.endedArchivedCount}</strong>
+              <small>0 quota used — stored free</small>
+            </div>
+          </div>
+
+          {admin.nextQuotaSlotOpensAt && (
+            <div className="quota-next-slot-callout">
+              <Icon name="events" />
+              <span>
+                Next published slot opens on <strong>{formatDate(admin.nextQuotaSlotOpensAt, true)}</strong>
+                {admin.nextQuotaSlotEventName ? ` (when “${admin.nextQuotaSlotEventName}” ends)` : ''}.
+              </span>
+            </div>
+          )}
+
+          <div className="quota-breakdown-section">
+            <span className="admin-kicker">EVENTS CURRENTLY USING QUOTA ({activeEvents.length})</span>
+            {activeEvents.length > 0 ? (
+              <ul className="quota-event-list">
+                {activeEvents.map((evt) => {
+                  const isDraft = evt.isPublished === false
+                  return (
+                    <li key={evt.id}>
+                      <div>
+                        <strong>{evt.name}</strong>
+                        <span>
+                          {evt.publicId ? `${evt.publicId} · ` : ''}
+                          Ends {formatDate(evt.endDate, true)}
+                        </span>
+                      </div>
+                      <div className="quota-event-row-right">
+                        <span className={`pass-status-pill ${isDraft ? 'is-paused' : 'is-active'}`}>
+                          {isDraft ? 'Draft' : 'Published'}
+                        </span>
+                        <button
+                          type="button"
+                          className="admin-secondary-button compact-button"
+                          onClick={() => {
+                            onClose()
+                            onManageEvent(evt)
+                          }}
+                        >
+                          Manage
+                        </button>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="admin-muted" style={{ margin: 0 }}>No non-ended events are using quota right now.</p>
+            )}
+          </div>
+
+          {admin.myQuotaRequests?.length > 0 && (
+            <div className="quota-breakdown-section">
+              <span className="admin-kicker">YOUR QUOTA REQUESTS</span>
+              <ul className="quota-request-history-list">
+                {admin.myQuotaRequests.slice(0, 4).map((req) => (
+                  <li key={req.id}>
+                    <div>
+                      <strong>
+                        {req.publicId || `#${req.id}`} · {req.currentLimit} → {req.requestedLimit} active events
+                      </strong>
+                      <span>
+                        Submitted {formatDate(req.createdAt, true)}
+                        {req.status === 'approved' && req.approvedLimit != null
+                          ? ` · Approved at ${req.approvedLimit}`
+                          : ''}
+                        {req.reviewNote ? ` — “${req.reviewNote}”` : ''}
+                      </span>
+                    </div>
+                    <div className="quota-event-row-right">
+                      <span
+                        className={`payment-status ${req.status === 'approved' ? 'confirmed' : req.status === 'declined' ? 'cancelled' : 'pending'}`}
+                      >
+                        {req.status}
+                      </span>
+                      {req.status === 'pending' && (
+                        <button
+                          type="button"
+                          className="admin-secondary-button compact-button registration-delete-button"
+                          onClick={() => handleCancelRequest(req)}
+                          disabled={admin.busy}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="admin-form-actions quota-breakdown-footer">
+            <button type="button" className="admin-secondary-button" onClick={onClose}>
+              Close
+            </button>
+            {admin.pendingQuotaRequest ? (
+              <span className="quota-pending-pill">
+                Pending request: → {admin.pendingQuotaRequest.requestedLimit} active events
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="admin-primary-button"
+                onClick={() => {
+                  onClose()
+                  onRequestQuota()
+                }}
+              >
+                Request quota increase
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+function OrganizerQuotaBanner({ admin, context = 'events', inline = false, onOpenBreakdown, onRequestQuota }) {
+  if (!admin.isOrganizer || admin.maxActiveEvents === null) return null
+  if (!admin.isQuotaReached && !admin.isPublishedQuotaReached) return null
+
+  const isFullyBlocked = admin.isQuotaReached
+  const nextDateText = admin.nextQuotaSlotOpensAt
+    ? ` Next slot opens ${formatDate(admin.nextQuotaSlotOpensAt)}.`
+    : ''
+  const message = isFullyBlocked
+    ? context === 'manage'
+      ? `Event quota reached (${admin.activeQuotaUsed}/${admin.maxActiveEvents} published · ${admin.draftQuotaUsed} draft). Duplicating this event is disabled until an active event ends or a draft is removed.${nextDateText}`
+      : `Event quota reached (${admin.activeQuotaUsed}/${admin.maxActiveEvents} published · ${admin.draftQuotaUsed} draft). Creating or duplicating events is disabled until an active event ends or a draft is removed.${nextDateText}`
+    : `Published active limit reached (${admin.activeQuotaUsed}/${admin.maxActiveEvents}). You still have 1 extra Draft slot available to prepare or duplicate your next event.${nextDateText}`
+
+  return (
+    <div
+      className={`organizer-quota-banner${inline ? ' is-inline' : ''}${isFullyBlocked ? '' : ' is-draft-buffer'}`}
+      role="alert"
+    >
+      <div className="organizer-quota-banner-copy">
+        <Icon name="alert" className="organizer-alert-icon" />
+        <span>{message}</span>
+      </div>
+      <div className="organizer-quota-banner-actions">
+        <button
+          type="button"
+          className="admin-secondary-button compact-button"
+          onClick={onOpenBreakdown}
+        >
+          View breakdown
+        </button>
+        {admin.pendingQuotaRequest ? (
+          <span className="quota-pending-pill">
+            Request pending (→ {admin.pendingQuotaRequest.requestedLimit})
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="admin-primary-button compact-button"
+            onClick={onRequestQuota}
+          >
+            Request increase
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function OrganizerOverviewBlock({
+  admin,
+  summary,
+  onNavigate,
+  onCreateEvent,
+  onManageEvent,
+  onExportAttendees,
+  onOpenQuotaModal,
+  onRequestQuota,
+}) {
+  const confirmedCount = summary.confirmedRegistrations ?? 0
+  const pendingCount = summary.pendingRegistrations ?? 0
+  const expectedAttendees = summary.totalExpectedAttendees ?? summary.totalSoldSlots ?? 0
+  const checkedInAttendees = summary.checkedInAttendees ?? 0
+  const attendancePct = expectedAttendees > 0
+    ? Math.round((checkedInAttendees / expectedAttendees) * 100)
+    : 0
+  const todayScans = admin.totalScanCount?.todayScanCount ?? 0
+  const liveUpcomingCount = (summary.activeEvents ?? 0) + (summary.upcomingEvents ?? 0)
+  const quotaNote = admin.maxActiveEvents !== null
+    ? `Quota ${admin.activeQuotaUsed}/${admin.maxActiveEvents} published · ${admin.draftQuotaUsed} draft (+1 extra)`
+    : `${summary.activeEvents ?? 0} booking open · ${summary.draftEvents ?? 0} draft · ${summary.endedEvents ?? 0} ended`
+
+  const eventsWithoutPasses = Array.isArray(summary.eventsWithoutPasses) ? summary.eventsWithoutPasses : []
+  const eventsWithoutTimeSlots = Array.isArray(summary.eventsWithoutTimeSlots) ? summary.eventsWithoutTimeSlots : []
+  const draftsAwaitingApproval = Array.isArray(summary.draftsAwaitingApproval) ? summary.draftsAwaitingApproval : []
+
+  const alerts = [
+    ...eventsWithoutPasses.map((evt) => ({
+      id: `no-pass-${evt.id}`,
+      tone: 'warning',
+      title: `“${evt.name}” has no active passes`,
+      detail: 'Visitors cannot book tickets until at least one active pass is added.',
+      actionLabel: 'Add passes →',
+      onAction: () => onManageEvent(evt),
+    })),
+    ...eventsWithoutTimeSlots.map((evt) => ({
+      id: `no-slot-${evt.id}`,
+      tone: 'warning',
+      title: `“${evt.name}” has time-slot booking enabled with 0 active slots`,
+      detail: 'Add or bulk-generate time slots so visitors can select a visit time.',
+      actionLabel: 'Add time slots →',
+      onAction: () => onManageEvent(evt),
+    })),
+    ...draftsAwaitingApproval.map((evt) => ({
+      id: `pending-draft-${evt.id}`,
+      tone: 'info',
+      title: `“${evt.name}” is pending Super Admin publishing approval`,
+      detail: 'Your account saves new events as drafts until approved by a Super Admin.',
+      actionLabel: 'Review event →',
+      onAction: () => onManageEvent(evt),
+    })),
+  ]
+
+  return (
+    <div className="organizer-overview-stack">
+      <div className="admin-metrics">
+        <Metric
+          label="Confirmed revenue"
+          value={formatMoney(summary.totalRevenue)}
+          note={`${confirmedCount} confirmed ${confirmedCount === 1 ? 'booking' : 'bookings'}`}
+          icon="overview"
+          accent="green"
+        />
+        <Metric
+          label="Confirmed bookings"
+          value={confirmedCount}
+          note={`${pendingCount} pending · ${expectedAttendees} expected ${expectedAttendees === 1 ? 'attendee' : 'attendees'}`}
+          icon="registrations"
+          accent="coral"
+        />
+        <Metric
+          label="Live & upcoming"
+          value={liveUpcomingCount}
+          note={quotaNote}
+          icon="events"
+          accent="gold"
+        />
+        <Metric
+          label="Check-in attendance"
+          value={`${checkedInAttendees} / ${expectedAttendees}`}
+          note={`${attendancePct}% checked in · ${todayScans} ${todayScans === 1 ? 'scan' : 'scans'} today`}
+          icon="qr"
+          accent="blue"
+        />
+      </div>
+
+      <OrganizerQuotaBanner
+        admin={admin}
+        context="overview"
+        inline
+        onOpenBreakdown={onOpenQuotaModal}
+        onRequestQuota={onRequestQuota}
+      />
+
+      <div className="organizer-quick-actions" role="region" aria-label="Organizer quick actions">
+        {admin.canCreateEvents && (
+          <button
+            type="button"
+            className="admin-secondary-button compact-button"
+            onClick={onCreateEvent}
+            disabled={admin.isQuotaReached}
+            title={admin.isQuotaReached
+              ? `Event quota reached (${admin.maxActiveEvents} published + 1 draft)`
+              : admin.isPublishedQuotaReached
+                ? 'Published quota full — create using your +1 extra Draft slot'
+                : 'Create a new event'}
+          >
+            <Icon name="plus" /> {admin.isPublishedQuotaReached && admin.canCreateExtraDraft ? 'New draft event' : 'New event'}
+          </button>
+        )}
+        {admin.canScanQr && (
+          <button
+            type="button"
+            className="admin-secondary-button compact-button"
+            onClick={() => onNavigate('scanner')}
+          >
+            <Icon name="qr" /> Open QR Scanner
+          </button>
+        )}
+        {admin.canManageGateStaff && (
+          <button
+            type="button"
+            className="admin-secondary-button compact-button"
+            onClick={() => onNavigate('gate-staff')}
+          >
+            <Icon name="badge" /> Manage Gate Staff
+          </button>
+        )}
+        {admin.maxActiveEvents !== null && (
+          <button
+            type="button"
+            className="admin-secondary-button compact-button"
+            onClick={onOpenQuotaModal}
+          >
+            <Icon name="layers" /> Quota breakdown
+          </button>
+        )}
+        <button
+          type="button"
+          className="admin-secondary-button compact-button"
+          onClick={onExportAttendees}
+          disabled={admin.registrations.length === 0}
+        >
+          <Icon name="download" /> Export Attendees CSV
+        </button>
+      </div>
+
+      {alerts.length > 0 && (
+        <section className="organizer-alerts-card" role="region" aria-label="Action needed">
+          <div className="organizer-alerts-head">
+            <span className="admin-kicker">ACTION NEEDED</span>
+            <strong>{alerts.length} {alerts.length === 1 ? 'item requires' : 'items require'} attention</strong>
+          </div>
+          <ul className="organizer-alerts-list">
+            {alerts.map((item) => (
+              <li key={item.id} className={`organizer-alert-row is-${item.tone}`}>
+                <div className="organizer-alert-copy">
+                  <Icon name="alert" className="organizer-alert-icon" />
+                  <div>
+                    <strong>{item.title}</strong>
+                    <span>{item.detail}</span>
+                  </div>
+                </div>
+                {item.onAction && (
+                  <button
+                    type="button"
+                    className="admin-secondary-button compact-button"
+                    onClick={item.onAction}
+                  >
+                    {item.actionLabel}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  )
+}
+
+function EventEditorWorkspace({
+  event,
+  admin,
+  onBack,
+  onReload,
+  onViewRegistrations,
+  onCreated,
+  onOpenQuotaModal,
+  onRequestQuota,
+}) {
   const confirmAction = useAdminConfirm()
   const isEditing = Boolean(event?.id)
   const eventTimeZone = event?.timeZone || getBrowserTimeZone()
@@ -376,7 +990,9 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
     () => (event?.bookingMode === 'open' || event?.bookingMode === 'closed' ? event.bookingMode : 'auto'),
   )
   const [isPublished, setIsPublished] = useState(
-    () => (event ? event.isPublished !== false : admin.canPublishEvents),
+    () => (event
+      ? event.isPublished !== false
+      : (admin.canPublishEvents && !admin.isPublishedQuotaReached)),
   )
   const [timeSlotsEnabled, setTimeSlotsEnabled] = useState(() => event?.timeSlotsEnabled === true)
   const [dynamicPricingEnabled, setDynamicPricingEnabled] = useState(() => event?.dynamicPricingEnabled === true)
@@ -384,9 +1000,19 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
   const [verifiedHighlightsPassword, setVerifiedHighlightsPassword] = useState('')
   const [showHighlightsVerifyModal, setShowHighlightsVerifyModal] = useState(false)
   const [highlightsToggleBusy, setHighlightsToggleBusy] = useState(false)
+  const [featureToggleBusy, setFeatureToggleBusy] = useState('')
   const [assignedOrganizerId, setAssignedOrganizerId] = useState(() => (
     event?.organizerId != null ? String(event.organizerId) : ''
   ))
+  const [draftPasses, setDraftPasses] = useState([])
+  const [draftTimeSlots, setDraftTimeSlots] = useState([])
+  const [draftSlotsListOpen, setDraftSlotsListOpen] = useState(true)
+  const [draftOpenDate, setDraftOpenDate] = useState(null)
+  const [showDraftBulkDialog, setShowDraftBulkDialog] = useState(false)
+  const [draftSlotDate, setDraftSlotDate] = useState('')
+  const [draftSlotStart, setDraftSlotStart] = useState('')
+  const [draftSlotEnd, setDraftSlotEnd] = useState('')
+  const [draftSlotError, setDraftSlotError] = useState('')
   const [pendingCardFile, setPendingCardFile] = useState(null)
   const [pendingBannerFile, setPendingBannerFile] = useState(null)
   const [mediaError, setMediaError] = useState('')
@@ -653,6 +1279,19 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
       await onReload()
     } else if (saved?.id) {
       const savedEventApiId = saved.publicId || saved.id
+      const postCreateWarnings = []
+
+      if (draftPasses.length > 0 || (timeSlotsEnabled && draftTimeSlots.length > 0)) {
+        const batchResult = await admin.saveEventSetupBatch(savedEventApiId, {
+          passes: draftPasses,
+          timeSlots: timeSlotsEnabled ? draftTimeSlots : [],
+          timeZone: eventTimeZone,
+        })
+        if (batchResult?.failedItems?.length) {
+          postCreateWarnings.push(...batchResult.failedItems)
+        }
+      }
+
       if (pendingCardFile || pendingBannerFile) {
         setMediaBusySlot(pendingCardFile && pendingBannerFile ? 'both' : pendingCardFile ? 'card' : 'banner')
         setMediaBusyAction('upload')
@@ -665,6 +1304,10 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
           setMediaBusySlot('')
           setMediaBusyAction('')
         }
+      }
+
+      if (postCreateWarnings.length > 0) {
+        setFormError(`Event created, but some items could not be saved: ${postCreateWarnings.join(', ')}.`)
       }
       onCreated(savedEventApiId)
     } else {
@@ -752,14 +1395,207 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
       action.message,
     )
     if (updated) {
+      if (action.patch.bookingMode !== undefined) setBookingMode(action.patch.bookingMode)
+      if (action.patch.isPublished !== undefined) setIsPublished(Boolean(action.patch.isPublished))
       await onReload()
     } else {
       setFormError(admin.getLastError() || admin.error || 'Unable to update booking state.')
     }
   }
 
+  async function handleToggleEventFeature(featureKey, nextEnabled) {
+    if (isOrganizerEndedLocked) return
+    setFormError('')
+
+    if (featureKey === 'timeSlotsEnabled') {
+      if (nextEnabled && !admin.canUseTimeSlots) return
+      if (!isEditing) {
+        setTimeSlotsEnabled(nextEnabled)
+        if (!nextEnabled) {
+          setDraftSlotError('')
+        }
+        return
+      }
+      setFeatureToggleBusy('timeSlotsEnabled')
+      try {
+        const updated = await admin.quickUpdateEventBooking(
+          event.publicId || event.id,
+          { timeSlotsEnabled: nextEnabled },
+          nextEnabled ? 'Time-slot booking enabled. You can manage slots below.' : 'Time-slot booking disabled.',
+        )
+        if (updated) {
+          setTimeSlotsEnabled(nextEnabled)
+          await onReload()
+        } else {
+          setFormError(admin.getLastError() || admin.error || 'Unable to update time-slot booking setting.')
+        }
+      } finally {
+        setFeatureToggleBusy('')
+      }
+      return
+    }
+
+    if (featureKey === 'dynamicPricingEnabled') {
+      if (nextEnabled && !admin.canUseDynamicPricing) return
+      if (!isEditing) {
+        setDynamicPricingEnabled(nextEnabled)
+        return
+      }
+      setFeatureToggleBusy('dynamicPricingEnabled')
+      try {
+        const updated = await admin.quickUpdateEventBooking(
+          event.publicId || event.id,
+          { dynamicPricingEnabled: nextEnabled },
+          nextEnabled ? 'Capacity-based dynamic pricing enabled.' : 'Capacity-based dynamic pricing disabled.',
+        )
+        if (updated) {
+          setDynamicPricingEnabled(nextEnabled)
+          await onReload()
+        } else {
+          setFormError(admin.getLastError() || admin.error || 'Unable to update dynamic pricing setting.')
+        }
+      } finally {
+        setFeatureToggleBusy('')
+      }
+    }
+  }
+
+  function handleSaveDraftPass(passInput, editingLocalId) {
+    setDraftPasses((prev) => {
+      if (editingLocalId) {
+        return prev.map((item) => (item.localId === editingLocalId ? { ...item, ...passInput } : item))
+      }
+      return [
+        ...prev,
+        {
+          localId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          ...passInput,
+          isActive: true,
+          soldSlots: 0,
+        },
+      ]
+    })
+    setPassDialog(null)
+  }
+
+  function handleAddDraftTimeSlot(e) {
+    e.preventDefault()
+    setDraftSlotError('')
+    const eventStartDate = startDateValue ? startDateValue.slice(0, 10) : ''
+    const eventStartTime = startDateValue ? startDateValue.slice(11, 16) : ''
+    const eventEndDate = endDateValue ? endDateValue.slice(0, 10) : ''
+    const eventEndTime = endDateValue ? endDateValue.slice(11, 16) : ''
+    if (!eventStartDate || !eventEndDate) {
+      setDraftSlotError('Set Event starts and Event ends above before queuing time slots.')
+      return
+    }
+    const currentNow = getDateTimeParts(new Date(), eventTimeZone)
+    const validationError = validateSlotInput({
+      slotDate: draftSlotDate,
+      startTime: draftSlotStart,
+      endTime: draftSlotEnd,
+      eventStartDate,
+      eventEndDate,
+      eventStartTime,
+      eventEndTime,
+      todayDate: currentNow.date,
+      nowTime: currentNow.time,
+    })
+    if (validationError) {
+      setDraftSlotError(validationError)
+      return
+    }
+    const overlaps = draftTimeSlots.some(
+      (item) => item.slotDate === draftSlotDate
+        && draftSlotStart < item.endTime
+        && draftSlotEnd > item.startTime,
+    )
+    if (overlaps) {
+      setDraftSlotError('This time slot overlaps another queued slot on the same date.')
+      return
+    }
+    setDraftTimeSlots((prev) => [
+      ...prev,
+      {
+        localId: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        slotDate: draftSlotDate,
+        startTime: draftSlotStart,
+        endTime: draftSlotEnd,
+        isActive: true,
+      },
+    ].sort((a, b) => `${a.slotDate}-${a.startTime}`.localeCompare(`${b.slotDate}-${b.startTime}`)))
+    setDraftSlotsListOpen(true)
+    setDraftOpenDate(draftSlotDate)
+    setDraftSlotDate('')
+    setDraftSlotStart('')
+    setDraftSlotEnd('')
+  }
+
+  function handleQueueBulkDraftSlots(generatedSlots) {
+    if (!Array.isArray(generatedSlots) || generatedSlots.length === 0) return
+    setDraftTimeSlots((prev) => {
+      const merged = [...prev]
+      for (const candidate of generatedSlots) {
+        const overlaps = merged.some(
+          (existing) => existing.slotDate === candidate.slotDate
+            && candidate.startTime < existing.endTime
+            && candidate.endTime > existing.startTime,
+        )
+        if (!overlaps) {
+          merged.push({
+            localId: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            slotDate: candidate.slotDate,
+            startTime: candidate.startTime,
+            endTime: candidate.endTime,
+            isActive: true,
+          })
+        }
+      }
+      return merged.sort((a, b) => `${a.slotDate}-${a.startTime}`.localeCompare(`${b.slotDate}-${b.startTime}`))
+    })
+    setShowDraftBulkDialog(false)
+    setDraftSlotsListOpen(true)
+    setDraftOpenDate(generatedSlots[0].slotDate)
+    setDraftSlotError('')
+  }
+
   const isPersistedEventEnded = isEditing && getEventStateMeta(event).bookingState === 'ended'
+  const isOrganizerEndedLocked = isPersistedEventEnded && admin.isOrganizer
   const isHighlightsPermissionLocked = admin.isOrganizer && !admin.canEnableHighlights && !highlightsEnabled
+
+  async function handleDuplicateCurrentEvent() {
+    if (!event?.id || !admin.canCreateEvents || admin.isQuotaReached) return
+    const ok = await confirmAction({
+      kicker: 'DUPLICATE EVENT',
+      title: `Duplicate “${event.name}”?`,
+      description: 'Creates a new Draft copy scheduled 7 days ahead with all pass tiers cloned (starting at 0 sold).',
+      note: 'Time slots and past registrations are not copied so you can start fresh.',
+      confirmLabel: 'Duplicate as Draft',
+      tone: 'primary',
+    })
+    if (!ok) return
+    const cloned = await admin.duplicateEvent(event.publicId || event.id)
+    if (cloned?.id) {
+      onCreated(cloned.publicId || cloned.id)
+    } else {
+      setFormError(admin.getLastError() || admin.error || 'Unable to duplicate event.')
+    }
+  }
+
+  async function handleTogglePassActive(pass) {
+    if (isOrganizerEndedLocked) return
+    const nextActive = pass.isActive === false
+    const updated = await admin.savePass(
+      event.publicId || event.id,
+      pass.publicId || pass.id,
+      { isActive: nextActive },
+    )
+    if (updated) {
+      await onReload()
+    } else {
+      setFormError(admin.getLastError() || admin.error || 'Unable to update pass status.')
+    }
+  }
 
   async function handleToggleHighlightsSwitch(nextEnabled) {
     setFormError('')
@@ -845,16 +1681,143 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
     else setFormError(admin.getLastError() || admin.error || 'Unable to delete event.')
   }
 
-  const passes = Array.isArray(event?.passes) ? event.passes : []
-  const timeSlots = Array.isArray(event?.timeSlots) ? event.timeSlots : []
+  const passes = isEditing ? (Array.isArray(event?.passes) ? event.passes : []) : draftPasses
+  const timeSlots = isEditing ? (Array.isArray(event?.timeSlots) ? event.timeSlots : []) : draftTimeSlots
   const totalSold = passes.reduce((sum, pass) => sum + Number(pass.soldSlots || 0), 0)
   const totalCapacity = passes.reduce((sum, pass) => sum + Number(pass.totalSlots || 0), 0)
+  const isPublishBlockedByQuota = admin.isOrganizer
+    && admin.isPublishedQuotaReached
+    && (!isEditing || event?.isPublished === false)
   const quickAction = isEditing ? getQuickBookingAction(event) : null
   const showQuickAction = Boolean(
     quickAction && (quickAction.tone !== 'publish' || admin.canPublishEvents),
   )
+  const isQuickPublishQuotaDisabled = Boolean(
+    quickAction && quickAction.tone === 'publish' && isPublishBlockedByQuota,
+  )
+  const reassignmentQuotaWarning = useMemo(() => {
+    if (!admin.isSuperAdmin || !assignedOrganizerId || !isPublished) return ''
+    if (isEditing && String(event?.organizerId ?? '') === String(assignedOrganizerId)) return ''
+    if (isPersistedEventEnded) return ''
+    const targetOrg = (admin.organizers || []).find(
+      (org) => String(org.id) === String(assignedOrganizerId),
+    )
+    if (!targetOrg || targetOrg.permissions?.maxActiveEvents == null) return ''
+    const maxLimit = Number(targetOrg.permissions.maxActiveEvents)
+    const used = Number(targetOrg.activeEventCount ?? 0)
+    if (used < maxLimit) return ''
+    return `Quota notice: ${targetOrg.name} is currently at ${used} / ${maxLimit} active published events. Assigning this published event will place them at ${used + 1} / ${maxLimit} (Super Admin override).`
+  }, [
+    admin.isSuperAdmin,
+    admin.organizers,
+    assignedOrganizerId,
+    isPublished,
+    isEditing,
+    event?.organizerId,
+    isPersistedEventEnded,
+  ])
+  const initialEventValues = useMemo(() => ({
+    name: sanitizeName(event?.name || ''),
+    location: event?.location || '',
+    description: event?.description || '',
+    startDateValue: event?.startDate ? getDateTimeParts(event.startDate, eventTimeZone).localDateTime : '',
+    endDateValue: event?.endDate ? getDateTimeParts(event.endDate, eventTimeZone).localDateTime : '',
+    bookingStartDateValue: event?.bookingStartDate ? getDateTimeParts(event.bookingStartDate, eventTimeZone).localDateTime : '',
+    bookingEndDateValue: event?.bookingEndDate ? getDateTimeParts(event.bookingEndDate, eventTimeZone).localDateTime : '',
+    bookingMode: event?.bookingMode === 'open' || event?.bookingMode === 'closed' ? event.bookingMode : 'auto',
+    isPublished: event
+      ? event.isPublished !== false
+      : (admin.canPublishEvents && !admin.isPublishedQuotaReached),
+    timeSlotsEnabled: event?.timeSlotsEnabled === true,
+    dynamicPricingEnabled: event?.dynamicPricingEnabled === true,
+    assignedOrganizerId: event?.organizerId != null ? String(event.organizerId) : '',
+  }), [event, eventTimeZone, admin.canPublishEvents, admin.isPublishedQuotaReached])
+
+  const hasEventChanges = isEditing && (
+    sanitizeName(name).trim() !== initialEventValues.name.trim()
+    || location.trim() !== initialEventValues.location.trim()
+    || description.trim() !== initialEventValues.description.trim()
+    || startDateValue !== initialEventValues.startDateValue
+    || endDateValue !== initialEventValues.endDateValue
+    || bookingStartDateValue !== initialEventValues.bookingStartDateValue
+    || bookingEndDateValue !== initialEventValues.bookingEndDateValue
+    || bookingMode !== initialEventValues.bookingMode
+    || isPublished !== initialEventValues.isPublished
+    || (admin.isSuperAdmin && assignedOrganizerId !== initialEventValues.assignedOrganizerId)
+  )
+
+  const canCreateEvent = !isEditing && Boolean(
+    sanitizeName(name).trim()
+    && startDateValue
+    && endDateValue,
+  )
+
+  const canSubmitEvent = isEditing ? hasEventChanges : canCreateEvent
+
+  function handleDiscardEventChanges() {
+    setFormError('')
+    setScheduleNote('')
+    setBookingWindowNote('')
+    setName(initialEventValues.name)
+    setLocation(initialEventValues.location)
+    setDescription(initialEventValues.description)
+    setStartDateValue(initialEventValues.startDateValue)
+    setEndDateValue(initialEventValues.endDateValue)
+    setBookingStartDateValue(initialEventValues.bookingStartDateValue)
+    setBookingEndDateValue(initialEventValues.bookingEndDateValue)
+    setBookingMode(initialEventValues.bookingMode)
+    setIsPublished(initialEventValues.isPublished)
+    setAssignedOrganizerId(initialEventValues.assignedOrganizerId)
+  }
+
+  const unifiedHeaderStatus = useMemo(() => {
+    const primary = String(livePreview.meta.label || '').trim()
+    const phase = String(livePreview.meta.eventPhaseLabel || '').trim()
+    if (!phase || primary.toLowerCase() === phase.toLowerCase()) return primary
+    if (primary.toLowerCase().includes(phase.toLowerCase())) return primary
+    return `${primary} · ${phase}`
+  }, [livePreview.meta.label, livePreview.meta.eventPhaseLabel])
+
   const nowEventParts = getDateTimeParts(new Date(), eventTimeZone)
   const minNewEventStart = !isEditing ? nowEventParts.localDateTime : undefined
+  const draftEventStartDate = startDateValue ? startDateValue.slice(0, 10) : ''
+  const draftEventStartTime = startDateValue ? startDateValue.slice(11, 16) : ''
+  const draftEventEndDate = endDateValue ? endDateValue.slice(0, 10) : ''
+  const draftEventEndTime = endDateValue ? endDateValue.slice(11, 16) : ''
+  const draftMinSlotDate = draftEventStartDate
+    ? (nowEventParts.date > draftEventStartDate ? nowEventParts.date : draftEventStartDate)
+    : nowEventParts.date
+
+  const draftGroupedTimeSlots = useMemo(() => {
+    const map = new Map()
+    for (const slot of draftTimeSlots) {
+      const list = map.get(slot.slotDate) || []
+      list.push(slot)
+      map.set(slot.slotDate, list)
+    }
+    return [...map.entries()].map(([date, daySlots]) => ({
+      date,
+      label: formatSlotDayLabel(date),
+      slots: daySlots,
+    }))
+  }, [draftTimeSlots])
+
+  const draftBulkEvent = useMemo(() => {
+    if (isEditing || !startDateValue || !endDateValue) return null
+    try {
+      const startIso = localDateTimeToIso(startDateValue, eventTimeZone)
+      const endIso = localDateTimeToIso(endDateValue, eventTimeZone)
+      if (Date.parse(endIso) <= Date.parse(startIso)) return null
+      return {
+        startDate: startIso,
+        endDate: endIso,
+        timeZone: eventTimeZone,
+        timeSlots: draftTimeSlots,
+      }
+    } catch {
+      return null
+    }
+  }, [isEditing, startDateValue, endDateValue, eventTimeZone, draftTimeSlots])
 
   return (
     <section className="event-editor-page">
@@ -868,18 +1831,14 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
           </span>
           <div className="event-editor-title-row">
             <h1>{isEditing ? (name || event.name) : 'Create new event'}</h1>
-            <span className={`admin-status is-${livePreview.meta.tone}`}>
-              {livePreview.meta.label}
-            </span>
-            <span className={`admin-phase-pill phase-${livePreview.meta.eventPhase}`}>
-              <i aria-hidden="true" />
-              {livePreview.meta.eventPhaseLabel}
+            <span className={`admin-status event-header-status is-${livePreview.meta.tone}`}>
+              {unifiedHeaderStatus}
             </span>
           </div>
           <p className="event-editor-subtitle">
             {isEditing
               ? 'Update schedule, booking window, visibility, passes, and time slots.'
-              : 'Configure event details and booking controls. You can add passes and time slots immediately after creating.'}
+              : 'Configure details, passes, and optional time slots in one place before creating your event.'}
           </p>
         </div>
         {isEditing && (
@@ -889,13 +1848,27 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                 type="button"
                 className={`admin-secondary-button compact-button quick-state-button is-${quickAction.tone}`}
                 onClick={handleQuickStateAction}
-                disabled={admin.busy}
+                disabled={admin.busy || isQuickPublishQuotaDisabled}
+                title={isQuickPublishQuotaDisabled
+                  ? `Published active event quota (${admin.activeQuotaUsed}/${admin.maxActiveEvents}) is full`
+                  : undefined}
               >
                 {quickAction.label === 'Close'
                   ? 'Close booking'
                   : quickAction.label === 'Reopen'
                     ? 'Reopen booking'
                     : 'Publish event'}
+              </button>
+            )}
+            {admin.canCreateEvents && (
+              <button
+                type="button"
+                className="admin-secondary-button compact-button"
+                onClick={handleDuplicateCurrentEvent}
+                disabled={admin.busy || admin.isQuotaReached}
+                title={admin.isQuotaReached ? `Active event quota (${admin.maxActiveEvents}) reached` : 'Clone this event and its passes into a new Draft'}
+              >
+                <Icon name="copy" /> Duplicate
               </button>
             )}
             <button
@@ -919,9 +1892,42 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
         )}
       </div>
 
+      {admin.canCreateEvents && (
+        <OrganizerQuotaBanner
+          admin={admin}
+          context={isEditing ? 'manage' : 'events'}
+          onOpenBreakdown={onOpenQuotaModal}
+          onRequestQuota={onRequestQuota}
+        />
+      )}
+
+      {isOrganizerEndedLocked && (
+        <div className="ended-archive-banner" role="status">
+          <div className="ended-archive-banner-copy">
+            <Icon name="alert" className="ended-archive-icon" />
+            <div>
+              <strong>Event Ended — Archived (Read-Only)</strong>
+              <span>Past events are locked to preserve registration, ticket, and check-in history. Duplicate this event to run a new edition.</span>
+            </div>
+          </div>
+          {admin.canCreateEvents && (
+            <button
+              type="button"
+              className="admin-primary-button compact-button"
+              onClick={handleDuplicateCurrentEvent}
+              disabled={admin.busy || admin.isQuotaReached}
+              title={admin.isQuotaReached ? `Active event quota (${admin.maxActiveEvents}) reached` : 'Duplicate this event for a new edition'}
+            >
+              <Icon name="copy" /> Duplicate for new edition
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="event-editor-layout">
         <div className="event-editor-main">
-          <form className="event-editor-form-stack" onSubmit={handleEventSubmit}>
+          <form id="event-editor-form" className="event-editor-form-stack" onSubmit={handleEventSubmit}>
+            <fieldset className="event-editor-fieldset" disabled={isOrganizerEndedLocked}>
             <section className="event-editor-card">
               <div className="event-editor-card-head">
                 <div>
@@ -1007,51 +2013,101 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                         onChange={(e) => setAssignedOrganizerId(e.target.value)}
                       >
                         <option value="">Default (current Super Admin)</option>
-                        {admin.organizers.map((account) => (
-                          <option key={account.id} value={account.id}>
-                            {account.name} ({account.email}) · {getRoleLabel(account.role)}
-                          </option>
-                        ))}
+                        {admin.organizers.map((account) => {
+                          const maxLimit = account.permissions?.maxActiveEvents
+                          const quotaTag = maxLimit != null
+                            ? ` · Quota ${account.activeEventCount ?? 0}/${maxLimit}`
+                            : ''
+                          return (
+                            <option key={account.id} value={account.id}>
+                              {account.name} ({account.email}) · {getRoleLabel(account.role)}{quotaTag}
+                            </option>
+                          )
+                        })}
                       </select>
+                      {reassignmentQuotaWarning && (
+                        <span className="reassignment-quota-warning" role="status">
+                          <Icon name="alert" /> {reassignmentQuotaWarning}
+                        </span>
+                      )}
                     </label>
                   )}
                 </div>
 
                 <div className="event-editor-toggles">
-                  <label className={`admin-feature-toggle${!admin.canUseTimeSlots && !timeSlotsEnabled ? ' is-locked' : ''}`}>
-                    <input
-                      name="timeSlotsEnabled"
-                      type="checkbox"
-                      checked={timeSlotsEnabled}
-                      disabled={!admin.canUseTimeSlots && !timeSlotsEnabled}
-                      onChange={(e) => setTimeSlotsEnabled(e.target.checked)}
-                    />
-                    <span>
-                      <strong>Enable time-slot booking</strong>
-                      <small>
-                        {admin.canUseTimeSlots
-                          ? 'Visitors pick a specific visit time slot for this event.'
-                          : 'Restricted by Super Admin permissions for your organizer account.'}
-                      </small>
-                    </span>
-                  </label>
-                  <label className={`admin-feature-toggle${!admin.canUseDynamicPricing && !dynamicPricingEnabled ? ' is-locked' : ''}`}>
-                    <input
-                      name="dynamicPricingEnabled"
-                      type="checkbox"
-                      checked={dynamicPricingEnabled}
-                      disabled={!admin.canUseDynamicPricing && !dynamicPricingEnabled}
-                      onChange={(e) => setDynamicPricingEnabled(e.target.checked)}
-                    />
-                    <span>
-                      <strong>Enable capacity-based dynamic pricing</strong>
-                      <small>
-                        {admin.canUseDynamicPricing
-                          ? 'Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Uses pass or slot capacity.'
-                          : 'Restricted by Super Admin permissions for your organizer account.'}
-                      </small>
-                    </span>
-                  </label>
+                  <div className={`highlights-toggle-card feature-instant-card${timeSlotsEnabled ? ' is-enabled' : ''}${!admin.canUseTimeSlots && !timeSlotsEnabled ? ' is-locked' : ''}`}>
+                    <div className="highlights-toggle-main">
+                      <div className="highlights-toggle-copy">
+                        <div className="highlights-toggle-title-row">
+                          <strong>Time-slot booking</strong>
+                          <span className={`feature-instant-tag${timeSlotsEnabled ? ' is-on' : ''}`}>
+                            {!admin.canUseTimeSlots && !timeSlotsEnabled
+                              ? 'Restricted'
+                              : featureToggleBusy === 'timeSlotsEnabled'
+                                ? 'Updating…'
+                                : timeSlotsEnabled
+                                  ? 'Active'
+                                  : 'Off'}
+                          </span>
+                        </div>
+                        <small>
+                          {admin.canUseTimeSlots
+                            ? isEditing
+                              ? 'Visitors pick a specific visit time slot. Takes effect immediately—manage slots in the Time Slots section below without saving first.'
+                              : 'Visitors pick a specific visit time slot. Enabling reveals the Time Slots section below right away.'
+                            : 'Restricted by Super Admin permissions for your organizer account.'}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={timeSlotsEnabled}
+                        aria-label="Toggle time-slot booking"
+                        className={`highlights-switch${timeSlotsEnabled ? ' is-on' : ''}`}
+                        disabled={admin.busy || Boolean(featureToggleBusy) || isOrganizerEndedLocked || (!admin.canUseTimeSlots && !timeSlotsEnabled)}
+                        onClick={() => handleToggleEventFeature('timeSlotsEnabled', !timeSlotsEnabled)}
+                      >
+                        <span className="highlights-switch-thumb" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className={`highlights-toggle-card feature-instant-card${dynamicPricingEnabled ? ' is-enabled' : ''}${!admin.canUseDynamicPricing && !dynamicPricingEnabled ? ' is-locked' : ''}`}>
+                    <div className="highlights-toggle-main">
+                      <div className="highlights-toggle-copy">
+                        <div className="highlights-toggle-title-row">
+                          <strong>Capacity-based dynamic pricing</strong>
+                          <span className={`feature-instant-tag${dynamicPricingEnabled ? ' is-on' : ''}`}>
+                            {!admin.canUseDynamicPricing && !dynamicPricingEnabled
+                              ? 'Restricted'
+                              : featureToggleBusy === 'dynamicPricingEnabled'
+                                ? 'Updating…'
+                                : dynamicPricingEnabled
+                                  ? 'Active'
+                                  : 'Off'}
+                          </span>
+                        </div>
+                        <small>
+                          {admin.canUseDynamicPricing
+                            ? isEditing
+                              ? 'Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Activates immediately without pre-saving.'
+                              : 'Under 50% remaining: +5%; under 25%: +10%; under 10%: +15%. Uses pass or slot capacity.'
+                            : 'Restricted by Super Admin permissions for your organizer account.'}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={dynamicPricingEnabled}
+                        aria-label="Toggle capacity-based dynamic pricing"
+                        className={`highlights-switch${dynamicPricingEnabled ? ' is-on' : ''}`}
+                        disabled={admin.busy || Boolean(featureToggleBusy) || isOrganizerEndedLocked || (!admin.canUseDynamicPricing && !dynamicPricingEnabled)}
+                        onClick={() => handleToggleEventFeature('dynamicPricingEnabled', !dynamicPricingEnabled)}
+                      >
+                        <span className="highlights-switch-thumb" />
+                      </button>
+                    </div>
+                  </div>
 
                   {admin.isOrganizer ? (
                     <div className={`highlights-toggle-card${highlightsEnabled ? ' is-enabled' : ''}${isPersistedEventEnded ? ' is-ended' : ''}${isHighlightsPermissionLocked ? ' is-locked' : ''}`}>
@@ -1197,13 +2253,13 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       )}
                     </div>
                     <div className={`event-media-actions${cardImagePreview ? ' has-remove' : ''}`}>
-                      <label className={`admin-secondary-button compact-button event-media-upload-btn${admin.busy || Boolean(mediaBusySlot) ? ' is-disabled' : ''}`}>
+                      <label className={`admin-secondary-button compact-button event-media-upload-btn${admin.busy || Boolean(mediaBusySlot) || isOrganizerEndedLocked ? ' is-disabled' : ''}`}>
                         <Icon name={cardImagePreview ? 'replace' : 'upload'} />
                         <span>{cardImagePreview ? 'Replace' : 'Upload card'}</span>
                         <input
                           type="file"
                           accept="image/png,image/jpeg,image/webp,image/gif"
-                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          disabled={admin.busy || Boolean(mediaBusySlot) || isOrganizerEndedLocked}
                           onChange={(e) => {
                             handleImagePick('card', e.target.files)
                             e.target.value = ''
@@ -1214,7 +2270,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                         <button
                           type="button"
                           className="admin-secondary-button compact-button event-media-remove-btn"
-                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          disabled={admin.busy || Boolean(mediaBusySlot) || isOrganizerEndedLocked}
                           onClick={() => handleImageRemove('card')}
                         >
                           <Icon name="trash" />
@@ -1277,13 +2333,13 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       )}
                     </div>
                     <div className={`event-media-actions${bannerImagePreview ? ' has-remove' : ''}`}>
-                      <label className={`admin-secondary-button compact-button event-media-upload-btn${admin.busy || Boolean(mediaBusySlot) ? ' is-disabled' : ''}`}>
+                      <label className={`admin-secondary-button compact-button event-media-upload-btn${admin.busy || Boolean(mediaBusySlot) || isOrganizerEndedLocked ? ' is-disabled' : ''}`}>
                         <Icon name={bannerImagePreview ? 'replace' : 'upload'} />
                         <span>{bannerImagePreview ? 'Replace' : 'Upload banner'}</span>
                         <input
                           type="file"
                           accept="image/png,image/jpeg,image/webp,image/gif"
-                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          disabled={admin.busy || Boolean(mediaBusySlot) || isOrganizerEndedLocked}
                           onChange={(e) => {
                             handleImagePick('banner', e.target.files)
                             e.target.value = ''
@@ -1294,7 +2350,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                         <button
                           type="button"
                           className="admin-secondary-button compact-button event-media-remove-btn"
-                          disabled={admin.busy || Boolean(mediaBusySlot)}
+                          disabled={admin.busy || Boolean(mediaBusySlot) || isOrganizerEndedLocked}
                           onClick={() => handleImageRemove('banner')}
                         >
                           <Icon name="trash" />
@@ -1324,15 +2380,17 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                       type="button"
                       role="radio"
                       aria-checked={isPublished}
-                      disabled={!admin.canPublishEvents && !isPublished}
-                      className={`booking-segment-card${isPublished ? ' is-selected' : ''}${!admin.canPublishEvents && !isPublished ? ' is-locked' : ''}`}
+                      disabled={(!admin.canPublishEvents || isPublishBlockedByQuota) && !isPublished}
+                      className={`booking-segment-card${isPublished ? ' is-selected' : ''}${(!admin.canPublishEvents || isPublishBlockedByQuota) && !isPublished ? ' is-locked' : ''}`}
                       onClick={() => setIsPublished(true)}
                     >
                       <strong>Published</strong>
                       <small>
-                        {admin.canPublishEvents
-                          ? 'Visible on the visitor portal according to booking state.'
-                          : 'Publishing requires Super Admin approval on your account.'}
+                        {!admin.canPublishEvents
+                          ? 'Publishing requires Super Admin approval on your account.'
+                          : isPublishBlockedByQuota
+                            ? `Active published quota (${admin.activeQuotaUsed}/${admin.maxActiveEvents}) is full. Save as Draft (+1 extra slot) or request a quota increase.`
+                            : 'Visible on the visitor portal according to booking state.'}
                       </small>
                     </button>
                     <button
@@ -1449,28 +2507,18 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                         : 'Booking is manually closed. Switch back to Automatic or Force open whenever you are ready to accept registrations.'}
                   </p>
                 </div>
-
-                {formError && <p className="admin-form-error" role="alert">{formError}</p>}
-
-                <div className="admin-form-actions event-editor-submit-bar">
-                  <button type="button" className="admin-secondary-button" onClick={onBack} disabled={admin.busy}>
-                    Cancel
-                  </button>
-                  <button className="admin-primary-button" disabled={admin.busy}>
-                    {admin.busy ? 'Saving…' : isEditing ? 'Save changes' : 'Create event & add passes'} <Icon name="arrow" />
-                  </button>
-                </div>
               </div>
             </section>
+            </fieldset>
           </form>
 
-          {isEditing && (
-            <section className="event-editor-card">
-              <div className="pass-management-heading">
-                <div>
-                  <span className="admin-kicker">TICKETS & CAPACITY</span>
-                  <h3>Passes</h3>
-                </div>
+          <section className="event-editor-card">
+            <div className="pass-management-heading">
+              <div>
+                <span className="admin-kicker">TICKETS &amp; CAPACITY</span>
+                <h3>Passes {passes.length > 0 ? `(${passes.length})` : ''}</h3>
+              </div>
+              {!isOrganizerEndedLocked && (
                 <button
                   type="button"
                   className="admin-secondary-button compact-button"
@@ -1478,82 +2526,373 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                 >
                   <Icon name="plus" /> Add pass
                 </button>
-              </div>
-              {passes.length ? (
-                <div className="managed-pass-list">
-                  {passes.map((pass) => (
-                    <div className="managed-pass-row" key={pass.id}>
+              )}
+            </div>
+            {passes.length ? (
+              <div className="managed-pass-list">
+                {passes.map((pass) => {
+                  const isPaused = pass.isActive === false
+                  const passKey = pass.id ?? pass.localId
+                  return (
+                    <div className={`managed-pass-row${isPaused ? ' is-paused' : ''}`} key={passKey}>
                       <div>
-                        <strong>{pass.name}</strong>
+                        <div className="managed-pass-title-row">
+                          <strong>{pass.name}</strong>
+                          <span className={`pass-status-pill ${isEditing ? (isPaused ? 'is-paused' : 'is-active') : 'is-active'}`}>
+                            {isEditing ? (isPaused ? 'Paused' : 'Active') : 'Ready on create'}
+                          </span>
+                        </div>
                         <span>
                           {pass.publicId ? `${pass.publicId} · ` : ''}
-                          {event.timeSlotsEnabled
-                            ? `${Number(pass.soldSlots || 0)} sold across times · ${pass.totalSlots} places per time slot`
-                            : `${Number(pass.soldSlots || 0)} sold of ${pass.totalSlots}`}
+                          {timeSlotsEnabled
+                            ? isEditing
+                              ? `${Number(pass.soldSlots || 0)} sold across times · ${pass.totalSlots} places per time slot`
+                              : `${pass.totalSlots} places per time slot`
+                            : isEditing
+                              ? `${Number(pass.soldSlots || 0)} sold of ${pass.totalSlots}`
+                              : `${pass.totalSlots} total slots`}
                           {' · '}
                           {formatMoney(pass.price)}
                         </span>
                       </div>
-                      <div className="managed-pass-actions">
-                        <button
-                          type="button"
-                          className="icon-button small-icon-button"
-                          onClick={() => setPassDialog(pass)}
-                          aria-label={`Edit ${pass.name}`}
-                        >
-                          <Icon name="edit" />
-                        </button>
-                        {admin.canDeleteRecords && (
+                      {!isOrganizerEndedLocked && (
+                        <div className="managed-pass-actions">
+                          {isEditing && (
+                            <button
+                              type="button"
+                              className={`admin-secondary-button compact-button pass-toggle-btn${isPaused ? ' is-resume' : ''}`}
+                              onClick={() => handleTogglePassActive(pass)}
+                              disabled={admin.busy}
+                              title={isPaused ? 'Activate this pass for visitor bookings' : 'Pause sales for this pass without deleting it'}
+                            >
+                              <Icon name={isPaused ? 'play' : 'pause'} /> {isPaused ? 'Activate' : 'Pause'}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="icon-button small-icon-button danger-icon"
-                            onClick={async () => {
-                              const ok = await confirmAction({
-                                kicker: 'MOVE PASS TO TRASH',
-                                title: `Move pass “${pass.name}” to trash?`,
-                                description: 'This pass will no longer be selectable for new registrations.',
-                                note: 'Existing bookings remain intact, and you can restore this pass later from Trash.',
-                                confirmLabel: 'Move to trash',
-                                tone: 'danger',
-                              })
-                              if (ok) {
-                                const removed = await admin.removePass(
-                                  event.publicId || event.id,
-                                  pass.publicId || pass.id,
-                                )
-                                if (removed) await onReload()
-                              }
-                            }}
-                            aria-label={`Move ${pass.name} to trash`}
+                            className="icon-button small-icon-button"
+                            onClick={() => setPassDialog(pass)}
+                            aria-label={`Edit ${pass.name}`}
                           >
-                            <Icon name="trash" />
+                            <Icon name="edit" />
                           </button>
-                        )}
+                          {(isEditing ? admin.canDeleteRecords : true) && (
+                            <button
+                              type="button"
+                              className="icon-button small-icon-button danger-icon"
+                              onClick={async () => {
+                                if (!isEditing) {
+                                  setDraftPasses((prev) => prev.filter((item) => item.localId !== pass.localId))
+                                  return
+                                }
+                                const ok = await confirmAction({
+                                  kicker: 'MOVE PASS TO TRASH',
+                                  title: `Move pass “${pass.name}” to trash?`,
+                                  description: 'This pass will no longer be selectable for new registrations.',
+                                  note: 'Existing bookings remain intact, and you can restore this pass later from Trash.',
+                                  confirmLabel: 'Move to trash',
+                                  tone: 'danger',
+                                })
+                                if (ok) {
+                                  const removed = await admin.removePass(
+                                    event.publicId || event.id,
+                                    pass.publicId || pass.id,
+                                  )
+                                  if (removed) await onReload()
+                                }
+                              }}
+                              aria-label={isEditing ? `Move ${pass.name} to trash` : `Remove ${pass.name}`}
+                            >
+                              <Icon name="trash" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="event-no-pass-callout">
+                <div>
+                  <strong>No passes added yet</strong>
+                  <p>
+                    {isEditing
+                      ? 'Visitors cannot register until at least one active pass is configured for this event.'
+                      : 'Add at least one pass now so visitors can book immediately once this event is created.'}
+                  </p>
+                </div>
+                {!isOrganizerEndedLocked && (
+                  <button
+                    type="button"
+                    className="admin-secondary-button compact-button"
+                    onClick={() => setPassDialog({})}
+                  >
+                    <Icon name="plus" /> Add first pass
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+
+          {timeSlotsEnabled && (
+            isEditing ? (
+              <section className="event-editor-card event-editor-slots-card">
+                <TimeSlotManagement
+                  event={event}
+                  admin={admin}
+                  onChange={onReload}
+                  readOnly={isOrganizerEndedLocked}
+                />
+              </section>
+            ) : (
+              <section className="event-editor-card event-editor-slots-card">
+                <div className="pass-management-heading">
+                  <div>
+                    <span className="admin-kicker">OPTIONAL SCHEDULE</span>
+                    <h3>Initial time slots</h3>
+                    {draftTimeSlots.length > 0 && (
+                      <p className="ts-summary-line">
+                        <strong>{draftTimeSlots.length}</strong> queued {draftTimeSlots.length === 1 ? 'slot' : 'slots'} across{' '}
+                        <strong>{draftGroupedTimeSlots.length}</strong> {draftGroupedTimeSlots.length === 1 ? 'date' : 'dates'} · ready on create
+                      </p>
+                    )}
+                  </div>
+                  <div className="ts-header-actions">
+                    {draftTimeSlots.length > 0 && (
+                      <button
+                        type="button"
+                        className={`admin-secondary-button compact-button ts-collapse-toggle${draftSlotsListOpen ? ' is-open' : ''}`}
+                        aria-expanded={draftSlotsListOpen}
+                        onClick={() => setDraftSlotsListOpen((open) => !open)}
+                      >
+                        <span>{draftSlotsListOpen ? 'Hide slots' : `Show slots (${draftTimeSlots.length})`}</span>
+                        <span className="ts-chevron" aria-hidden="true">{draftSlotsListOpen ? '▴' : '▾'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="admin-secondary-button compact-button"
+                      onClick={() => { setDraftSlotError(''); setShowDraftBulkDialog(true) }}
+                      disabled={!draftBulkEvent || admin.busy}
+                      title={!draftBulkEvent ? 'Select valid Event starts and Event ends above to use Bulk generate' : 'Generate multiple time slots across dates'}
+                    >
+                      <Icon name="layers" /> Bulk generate
+                    </button>
+                  </div>
+                </div>
+
+                {draftTimeSlots.length > 0 && (
+                  draftSlotsListOpen ? (
+                    <div className="ts-drawer">
+                      <div className="ts-day-groups">
+                        {draftGroupedTimeSlots.map((group) => {
+                          const effectiveOpen = draftOpenDate !== null
+                            ? draftOpenDate === group.date
+                            : group.date === draftGroupedTimeSlots[0].date
+                          return (
+                            <div className={`ts-day-group${effectiveOpen ? ' is-open' : ''}`} key={group.date}>
+                              <div className="ts-day-group-head">
+                                <button
+                                  type="button"
+                                  className="ts-day-group-toggle"
+                                  aria-expanded={effectiveOpen}
+                                  onClick={() => setDraftOpenDate(effectiveOpen ? '' : group.date)}
+                                >
+                                  <span className="ts-day-group-title">
+                                    <strong>{group.label}</strong>
+                                    <span className="ts-day-badges">
+                                      <span className="ts-day-pill">
+                                        {group.slots.length} {group.slots.length === 1 ? 'slot' : 'slots'}
+                                      </span>
+                                      <span className="ts-day-pill is-active">Ready on create</span>
+                                    </span>
+                                  </span>
+                                  <span className="ts-day-chevron-btn" aria-hidden="true">
+                                    {effectiveOpen ? '▴' : '▾'}
+                                  </span>
+                                </button>
+                              </div>
+                              {effectiveOpen && (
+                                <div className="ts-day-slot-list">
+                                  {group.slots.map((slot) => (
+                                    <div className="ts-slot-row" key={slot.localId}>
+                                      <div className="ts-slot-row-left">
+                                        <div className="ts-slot-meta">
+                                          <div className="ts-slot-time-line">
+                                            <strong>{slot.startTime} – {slot.endTime}</strong>
+                                            <span className="pass-status-pill is-active">Queued</span>
+                                          </div>
+                                          <span>Will be created automatically when you click Create event.</span>
+                                        </div>
+                                      </div>
+                                      <div className="managed-pass-actions ts-slot-actions">
+                                        <button
+                                          type="button"
+                                          className="icon-button small-icon-button danger-icon"
+                                          onClick={() => setDraftTimeSlots((prev) => prev.filter((item) => item.localId !== slot.localId))}
+                                          aria-label={`Remove queued slot ${slot.startTime}–${slot.endTime} on ${slot.slotDate}`}
+                                        >
+                                          <Icon name="trash" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                      <div className="draft-slots-clear-row">
+                        <button
+                          type="button"
+                          className="admin-bulk-link"
+                          onClick={() => { setDraftTimeSlots([]); setDraftOpenDate(null) }}
+                        >
+                          Clear all queued slots ({draftTimeSlots.length})
+                        </button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="admin-muted">No passes yet. Add a pass to open reservations.</p>
-              )}
-            </section>
+                  ) : (
+                    <div className="ts-collapsed-bar">
+                      <span>
+                        <strong>{draftTimeSlots.length}</strong> queued {draftTimeSlots.length === 1 ? 'slot is' : 'slots are'} hidden to keep this page compact.
+                      </span>
+                      <button
+                        type="button"
+                        className="admin-link-button"
+                        onClick={() => setDraftSlotsListOpen(true)}
+                      >
+                        Show queued slots ▾
+                      </button>
+                    </div>
+                  )
+                )}
+
+                {draftEventStartDate && draftEventEndDate ? (
+                  <form className="admin-form ts-add-single-form draft-slot-form" onSubmit={handleAddDraftTimeSlot}>
+                    <div className="ts-add-single-head">
+                      <span className="admin-kicker">ADD SINGLE SLOT</span>
+                    </div>
+                    <div className="admin-form-grid ts-single-slot-grid">
+                      <label>
+                        Date
+                        <DateTimePicker
+                          type="date"
+                          name="draftSlotDate"
+                          label="Time slot date"
+                          min={draftMinSlotDate}
+                          max={draftEventEndDate}
+                          today={nowEventParts.date}
+                          value={draftSlotDate}
+                          onChange={(next) => { setDraftSlotError(''); setDraftSlotDate(next) }}
+                          placeholder="Select date"
+                        />
+                      </label>
+                      <label>
+                        Starts
+                        <DateTimePicker
+                          type="time"
+                          name="draftSlotStart"
+                          label="Time slot starts"
+                          min={draftSlotDate === draftEventStartDate ? draftEventStartTime : undefined}
+                          max={draftSlotDate === draftEventEndDate ? draftEventEndTime : undefined}
+                          value={draftSlotStart}
+                          onChange={(next) => { setDraftSlotError(''); setDraftSlotStart(next) }}
+                          placeholder="Start time"
+                        />
+                      </label>
+                      <label>
+                        Ends
+                        <DateTimePicker
+                          type="time"
+                          name="draftSlotEnd"
+                          label="Time slot ends"
+                          min={draftSlotStart || undefined}
+                          max={draftSlotDate === draftEventEndDate ? draftEventEndTime : undefined}
+                          value={draftSlotEnd}
+                          onChange={(next) => { setDraftSlotError(''); setDraftSlotEnd(next) }}
+                          initialFocusValue={draftSlotStart || undefined}
+                          placeholder="End time"
+                        />
+                      </label>
+                    </div>
+                    {draftSlotError && <p className="admin-form-error" role="alert">{draftSlotError}</p>}
+                    <div className="admin-form-actions ts-add-single-actions">
+                      {(draftSlotDate || draftSlotStart || draftSlotEnd) && (
+                        <button
+                          type="button"
+                          className="admin-secondary-button"
+                          onClick={() => { setDraftSlotDate(''); setDraftSlotStart(''); setDraftSlotEnd(''); setDraftSlotError('') }}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        className="admin-secondary-button"
+                        disabled={!draftSlotDate || !draftSlotStart || !draftSlotEnd}
+                      >
+                        <Icon name="plus" /> Queue time slot
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <p className="admin-muted">Select Event starts and Event ends above to queue or bulk-generate time slots before creating.</p>
+                )}
+              </section>
+            )
           )}
 
-          {isEditing && event.timeSlotsEnabled && (
-            <section className="event-editor-card event-editor-slots-card">
-              <TimeSlotManagement event={event} admin={admin} onChange={onReload} />
-            </section>
+          {!isOrganizerEndedLocked && (
+            <div className={`event-editor-card event-editor-sticky-bar${hasEventChanges ? ' is-dirty' : ''}`}>
+              {formError && <p className="admin-form-error event-sticky-error" role="alert">{formError}</p>}
+              <div className="admin-form-actions event-editor-submit-bar">
+                <span className={`form-dirty-indicator${isEditing ? (hasEventChanges ? ' is-dirty' : '') : (passes.length === 0 ? ' is-dirty' : '')}`}>
+                  {isEditing
+                    ? (hasEventChanges ? 'You have unsaved event changes' : 'All event details saved')
+                    : passes.length > 0
+                      ? `Ready to create · ${passes.length} ${passes.length === 1 ? 'pass' : 'passes'}${draftTimeSlots.length > 0 ? ` · ${draftTimeSlots.length} ${draftTimeSlots.length === 1 ? 'slot' : 'slots'}` : ''} queued`
+                      : 'Tip: Add at least one pass above before creating'}
+                </span>
+                <div className="form-action-buttons-group">
+                  <button
+                    type="button"
+                    className="admin-secondary-button"
+                    onClick={isEditing ? handleDiscardEventChanges : onBack}
+                    disabled={admin.busy || (isEditing && !hasEventChanges)}
+                    title={isEditing && !hasEventChanges ? 'No unsaved changes to cancel' : undefined}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    form="event-editor-form"
+                    className="admin-primary-button"
+                    disabled={admin.busy || !canSubmitEvent}
+                    title={isEditing && !hasEventChanges ? 'Make a change before saving' : undefined}
+                  >
+                    {admin.busy ? 'Saving…' : isEditing ? 'Save changes' : 'Create event'} <Icon name="arrow" />
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
         </div>
 
         <aside className="event-editor-sidebar">
           <div className="event-editor-card event-state-preview-card">
-            <span className="admin-kicker">LIVE VISITOR PREVIEW</span>
-            <h3>How this event appears</h3>
-            <div className="event-preview-status-box">
-              <span className={`admin-status is-${livePreview.meta.tone}`}>
+            <div className="event-preview-header">
+              <div>
+                <span className="admin-kicker">LIVE VISITOR PREVIEW</span>
+                <h3>How this event appears</h3>
+              </div>
+              <span className={`admin-status event-header-status is-${livePreview.meta.tone}`}>
                 {livePreview.meta.label}
               </span>
+            </div>
+            <div className={`event-preview-status-bar tone-${livePreview.meta.tone}`}>
               <p>{livePreview.meta.bookingMessage}</p>
             </div>
             <dl className="event-preview-dl">
@@ -1571,7 +2910,7 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
               </div>
               <div>
                 <dt>QR check-in</dt>
-                <dd>{livePreview.meta.eventPhase === 'ended' ? 'Closed (Ended)' : 'Active for confirmed passes'}</dd>
+                <dd>{livePreview.meta.eventPhase === 'ended' ? 'Closed (Ended)' : 'Active (confirmed)'}</dd>
               </div>
               <div>
                 <dt>Booking opens</dt>
@@ -1590,6 +2929,18 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
                 </dd>
               </div>
               <div>
+                <dt>Passes</dt>
+                <dd>{passes.length > 0 ? `${passes.length} configured` : 'None yet'}</dd>
+              </div>
+              <div>
+                <dt>Time-slot booking</dt>
+                <dd>{timeSlotsEnabled ? 'Enabled' : 'Standard pass'}</dd>
+              </div>
+              <div>
+                <dt>Dynamic pricing</dt>
+                <dd>{dynamicPricingEnabled ? 'Active' : 'Fixed price'}</dd>
+              </div>
+              <div>
                 <dt>Card image</dt>
                 <dd>{cardImagePreview ? 'Custom uploaded' : 'Default cover'}</dd>
               </div>
@@ -1602,21 +2953,45 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
 
           {isEditing && (
             <div className="event-editor-card event-snapshot-card">
-              <span className="admin-kicker">EVENT SNAPSHOT</span>
-              <h3>Inventory overview</h3>
+              <span className="admin-kicker">EVENT PERFORMANCE</span>
+              <h3>Analytics &amp; inventory</h3>
               <dl className="event-preview-dl">
+                {event.analytics && (
+                  <>
+                    <div>
+                      <dt>Confirmed revenue</dt>
+                      <dd>{formatMoney(event.analytics.confirmedRevenue)}</dd>
+                    </div>
+                    <div>
+                      <dt>Confirmed bookings</dt>
+                      <dd>{event.analytics.confirmedRegistrations}</dd>
+                    </div>
+                    <div>
+                      <dt>Pending holds</dt>
+                      <dd>{event.analytics.pendingRegistrations}</dd>
+                    </div>
+                    <div>
+                      <dt>Checked-in attendees</dt>
+                      <dd>
+                        {event.analytics.checkedInAttendees} / {event.analytics.expectedAttendees}
+                      </dd>
+                    </div>
+                  </>
+                )}
                 <div>
-                  <dt>Pass types</dt>
-                  <dd>{passes.length}</dd>
+                  <dt>Active passes</dt>
+                  <dd>
+                    {passes.filter((p) => p.isActive !== false).length} / {passes.length}
+                  </dd>
                 </div>
                 <div>
                   <dt>Tickets sold</dt>
-                  <dd>{event.timeSlotsEnabled ? totalSold : `${totalSold} / ${totalCapacity}`}</dd>
+                  <dd>{timeSlotsEnabled ? totalSold : `${totalSold} / ${totalCapacity}`}</dd>
                 </div>
-                {event.timeSlotsEnabled && (
+                {timeSlotsEnabled && (
                   <div>
-                    <dt>Time slots</dt>
-                    <dd>{timeSlots.length}</dd>
+                    <dt>Active time slots</dt>
+                    <dd>{timeSlots.filter((s) => s.isActive !== false).length} / {timeSlots.length}</dd>
                   </div>
                 )}
               </dl>
@@ -1632,16 +3007,26 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
         </aside>
       </div>
 
-      {isEditing && passDialog && (
+      {passDialog && (
         <PassDialog
-          eventId={event.publicId || event.id}
-          pass={passDialog.id ? passDialog : null}
+          eventId={isEditing ? (event.publicId || event.id) : null}
+          pass={passDialog.id || passDialog.localId ? passDialog : null}
           admin={admin}
           onClose={() => setPassDialog(null)}
+          onSaveLocal={!isEditing ? (values) => handleSaveDraftPass(values, passDialog.localId || null) : undefined}
           onSaved={async () => {
             setPassDialog(null)
             await onReload()
           }}
+        />
+      )}
+
+      {!isEditing && showDraftBulkDialog && draftBulkEvent && (
+        <BulkTimeSlotDialog
+          event={draftBulkEvent}
+          admin={admin}
+          onClose={() => setShowDraftBulkDialog(false)}
+          onGenerateLocal={handleQueueBulkDraftSlots}
         />
       )}
 
@@ -1657,7 +3042,16 @@ function EventEditorWorkspace({ event, admin, onBack, onReload, onViewRegistrati
   )
 }
 
-function EventEditorPage({ mode, eventId, admin, onBack, onViewRegistrations, onCreated }) {
+function EventEditorPage({
+  mode,
+  eventId,
+  admin,
+  onBack,
+  onViewRegistrations,
+  onCreated,
+  onOpenQuotaModal,
+  onRequestQuota,
+}) {
   const isManage = mode === 'manage' && Boolean(eventId)
   const [detail, setDetail] = useState(null)
   const [loading, setLoading] = useState(isManage)
@@ -1738,13 +3132,15 @@ function EventEditorPage({ mode, eventId, admin, onBack, onViewRegistrations, on
 
   return (
     <EventEditorWorkspace
-      key={isManage ? `${detail.id}:${detail.updatedAt || ''}:${detail.bookingMode || ''}:${detail.isPublished}` : 'new'}
+      key={isManage ? String(detail.id) : 'new'}
       event={isManage ? detail : null}
       admin={admin}
       onBack={onBack}
       onReload={handleReload}
       onViewRegistrations={onViewRegistrations}
       onCreated={onCreated}
+      onOpenQuotaModal={onOpenQuotaModal}
+      onRequestQuota={onRequestQuota}
     />
   )
 }
@@ -1785,11 +3181,19 @@ function validateSlotInput({
 }
 
 function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
-  const [slotDate, setSlotDate] = useState(slot?.slotDate || '')
-  const [startTime, setStartTime] = useState(String(slot?.startTime || '').slice(0, 5))
-  const [endTime, setEndTime] = useState(String(slot?.endTime || '').slice(0, 5))
+  const initialSlotDate = slot?.slotDate || ''
+  const initialStartTime = String(slot?.startTime || '').slice(0, 5)
+  const initialEndTime = String(slot?.endTime || '').slice(0, 5)
+  const [slotDate, setSlotDate] = useState(initialSlotDate)
+  const [startTime, setStartTime] = useState(initialStartTime)
+  const [endTime, setEndTime] = useState(initialEndTime)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+
+  const hasChanges = slotDate !== initialSlotDate
+    || startTime !== initialStartTime
+    || endTime !== initialEndTime
+  const isComplete = Boolean(slotDate && startTime && endTime)
 
   const timeZone = event.timeZone || getBrowserTimeZone()
   const eventStart = getDateTimeParts(event.startDate, timeZone)
@@ -1894,7 +3298,13 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
             {error && <p className="admin-form-error" role="alert">{error}</p>}
             <div className="admin-form-actions">
               <button type="button" className="admin-secondary-button" onClick={onClose} disabled={busy || admin.busy}>Cancel</button>
-              <button className="admin-primary-button" disabled={busy || admin.busy}>{busy || admin.busy ? 'Saving…' : 'Save time slot'} <Icon name="arrow" /></button>
+              <button
+                className="admin-primary-button"
+                disabled={busy || admin.busy || !hasChanges || !isComplete}
+                title={!hasChanges ? 'Make a change before saving' : undefined}
+              >
+                {busy || admin.busy ? 'Saving…' : 'Save time slot'} <Icon name="arrow" />
+              </button>
             </div>
           </form>
         </section>
@@ -1903,7 +3313,726 @@ function TimeSlotDialog({ event, slot, admin, onClose, onSaved }) {
   )
 }
 
-function TimeSlotManagement({ event, admin, onChange }) {
+const BULK_WEEKDAYS = [
+  { value: 1, short: 'Mon', label: 'Monday' },
+  { value: 2, short: 'Tue', label: 'Tuesday' },
+  { value: 3, short: 'Wed', label: 'Wednesday' },
+  { value: 4, short: 'Thu', label: 'Thursday' },
+  { value: 5, short: 'Fri', label: 'Friday' },
+  { value: 6, short: 'Sat', label: 'Saturday' },
+  { value: 0, short: 'Sun', label: 'Sunday' },
+]
+
+function clockToMinutes(value) {
+  const match = /^(\d{1,2}):(\d{2})/.exec(String(value || '').trim())
+  if (!match) return null
+  return Number(match[1]) * 60 + Number(match[2])
+}
+
+function minutesToClock(totalMinutes) {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)))
+  const hrs = Math.floor(clamped / 60)
+  const mins = clamped % 60
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`
+}
+
+function suggestOpeningDayEnd(startHHMM, durationMinutes, eventEndDate, startDate, eventEndTime) {
+  const startMin = clockToMinutes(startHHMM)
+  if (startMin === null) return '23:00'
+  const dur = Math.max(15, Number(durationMinutes) || 60)
+  const maxAllowed = startDate === eventEndDate && clockToMinutes(eventEndTime) !== null
+    ? clockToMinutes(eventEndTime)
+    : 23 * 60 + 45
+  const idealEnd = Math.min(maxAllowed, Math.max(startMin + dur * 3, 22 * 60))
+  return minutesToClock(Math.min(maxAllowed, Math.max(startMin + dur, idealEnd)))
+}
+
+function BulkTimeSlotDialog({ event, admin, onClose, onSaved, onGenerateLocal }) {
+  const timeZone = event.timeZone || getBrowserTimeZone()
+  const eventStart = getDateTimeParts(event.startDate, timeZone)
+  const eventEnd = getDateTimeParts(event.endDate, timeZone)
+  const nowParts = getDateTimeParts(new Date(), timeZone)
+  const minSlotDate = nowParts.date > eventStart.date ? nowParts.date : eventStart.date
+  const defaultStart = minSlotDate <= eventEnd.date ? minSlotDate : eventStart.date
+
+  const [startDate, setStartDate] = useState(defaultStart)
+  const [endDate, setEndDate] = useState(eventEnd.date >= defaultStart ? eventEnd.date : defaultStart)
+  const [dayStartTime, setDayStartTime] = useState('09:00')
+  const [dayEndTime, setDayEndTime] = useState('18:00')
+  const [durationMinutes, setDurationMinutes] = useState(60)
+  const [breakMinutes, setBreakMinutes] = useState(0)
+  const [selectedWeekdays, setSelectedWeekdays] = useState([0, 1, 2, 3, 4, 5, 6])
+  const [alignBoundaryDays, setAlignBoundaryDays] = useState(true)
+  const [skipStartedSlots, setSkipStartedSlots] = useState(true)
+  const [useFirstDayCustomHours, setUseFirstDayCustomHours] = useState(false)
+  const [firstDayStartTime, setFirstDayStartTime] = useState(() => (
+    defaultStart === eventStart.date && eventStart.time > '09:00' ? eventStart.time : '09:00'
+  ))
+  const [firstDayEndTime, setFirstDayEndTime] = useState(() => suggestOpeningDayEnd(
+    defaultStart === eventStart.date && eventStart.time > '09:00' ? eventStart.time : '09:00',
+    60,
+    eventEnd.date,
+    defaultStart,
+    eventEnd.time,
+  ))
+  const [showDayPreview, setShowDayPreview] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const existingActiveByDate = useMemo(() => {
+    const map = new Map()
+    for (const slot of event.timeSlots || []) {
+      if (slot.isActive === false) continue
+      const sMin = clockToMinutes(slot.startTime)
+      const eMin = clockToMinutes(slot.endTime)
+      if (sMin === null || eMin === null) continue
+      const list = map.get(slot.slotDate) || []
+      list.push({ start: sMin, end: eMin })
+      map.set(slot.slotDate, list)
+    }
+    return map
+  }, [event.timeSlots])
+
+  const previewPlan = useMemo(() => {
+    const empty = {
+      daysWithSlots: 0,
+      totalDays: 0,
+      totalSlots: 0,
+      overLimit: false,
+      skipped: { outsideEventHours: 0, inPast: 0, overlap: 0, weekdayExcluded: 0 },
+      dayBreakdown: [],
+      zeroSlotOpeningDay: null,
+    }
+    if (!startDate || !endDate || endDate < startDate || !dayStartTime || !dayEndTime) return empty
+    const dayStartMin = clockToMinutes(dayStartTime)
+    const dayEndMin = clockToMinutes(dayEndTime)
+    const dur = Number(durationMinutes) || 0
+    const brk = Math.max(0, Number(breakMinutes) || 0)
+    if (dayStartMin === null || dayEndMin === null || dur < 15 || dur > 480 || dayStartMin + dur > dayEndMin) {
+      return empty
+    }
+
+    const firstOverrideStartMin = useFirstDayCustomHours ? clockToMinutes(firstDayStartTime) : null
+    const firstOverrideEndMin = useFirstDayCustomHours ? clockToMinutes(firstDayEndTime) : null
+    if (
+      useFirstDayCustomHours
+      && (firstOverrideStartMin === null || firstOverrideEndMin === null || firstOverrideStartMin + dur > firstOverrideEndMin)
+    ) {
+      return empty
+    }
+
+    const startUtc = Date.parse(`${startDate}T00:00:00Z`)
+    const endUtc = Date.parse(`${endDate}T00:00:00Z`)
+    if (Number.isNaN(startUtc) || Number.isNaN(endUtc)) return empty
+    const totalDays = Math.floor((endUtc - startUtc) / 86_400_000) + 1
+    if (totalDays > 90) return { ...empty, totalDays }
+
+    const allowedDays = new Set(selectedWeekdays)
+    const eventStartMin = clockToMinutes(eventStart.time) ?? 0
+    const eventEndMin = clockToMinutes(eventEnd.time) ?? (23 * 60 + 59)
+    const nowMin = clockToMinutes(nowParts.time) ?? 0
+    const step = dur + brk
+
+    const skipped = { outsideEventHours: 0, inPast: 0, overlap: 0, weekdayExcluded: 0 }
+    const dayBreakdown = []
+    let totalSlots = 0
+    let zeroSlotOpeningDay = null
+
+    for (let offset = 0; offset < totalDays; offset += 1) {
+      const dateObj = new Date(startUtc + offset * 86_400_000)
+      const dateKey = dateObj.toISOString().slice(0, 10)
+      const weekday = dateObj.getUTCDay()
+
+      if (!allowedDays.has(weekday)) {
+        skipped.weekdayExcluded += 1
+        continue
+      }
+
+      const isFirstSelected = dateKey === startDate
+      let effStart = isFirstSelected && useFirstDayCustomHours ? firstOverrideStartMin : dayStartMin
+      let effEnd = isFirstSelected && useFirstDayCustomHours ? firstOverrideEndMin : dayEndMin
+
+      if (alignBoundaryDays) {
+        if (dateKey === eventStart.date && eventStartMin > effStart) {
+          effStart = eventStartMin
+        }
+        if (dateKey === nowParts.date && skipStartedSlots) {
+          const roundedNow = Math.ceil(nowMin / 5) * 5
+          if (roundedNow > effStart) effStart = roundedNow
+        }
+        if (dateKey === eventEnd.date && eventEndMin < effEnd) {
+          effEnd = eventEndMin
+        }
+      }
+
+      const occupied = [...(existingActiveByDate.get(dateKey) || [])]
+      const generatedForDay = []
+      let daySkipOutside = 0
+      let daySkipPast = 0
+      let daySkipOverlap = 0
+
+      if (effStart + dur > effEnd) {
+        if (dateKey < nowParts.date || (dateKey === nowParts.date && effStart >= effEnd && nowMin >= dayEndMin)) {
+          skipped.inPast += 1
+          daySkipPast += 1
+        } else {
+          skipped.outsideEventHours += 1
+          daySkipOutside += 1
+        }
+      } else {
+        for (let cursor = effStart; cursor + dur <= effEnd; cursor += step) {
+          const endCursor = cursor + dur
+          if (
+            (dateKey === eventStart.date && cursor < eventStartMin)
+            || (dateKey === eventEnd.date && endCursor > eventEndMin)
+          ) {
+            skipped.outsideEventHours += 1
+            daySkipOutside += 1
+            continue
+          }
+          if (
+            dateKey < nowParts.date
+            || (dateKey === nowParts.date && (endCursor <= nowMin || (skipStartedSlots && cursor < nowMin)))
+          ) {
+            skipped.inPast += 1
+            daySkipPast += 1
+            continue
+          }
+          const overlaps = occupied.some((slot) => cursor < slot.end && endCursor > slot.start)
+          if (overlaps) {
+            skipped.overlap += 1
+            daySkipOverlap += 1
+            continue
+          }
+          occupied.push({ start: cursor, end: endCursor })
+          generatedForDay.push({
+            slotDate: dateKey,
+            startTime: minutesToClock(cursor),
+            endTime: minutesToClock(endCursor),
+            label: `${minutesToClock(cursor)}–${minutesToClock(endCursor)}`,
+          })
+          totalSlots += 1
+        }
+      }
+
+      if (
+        isFirstSelected
+        && dateKey === eventStart.date
+        && generatedForDay.length === 0
+        && daySkipOutside > 0
+        && !useFirstDayCustomHours
+        && eventStartMin + dur <= (dateKey === eventEnd.date ? eventEndMin : 23 * 60 + 55)
+      ) {
+        zeroSlotOpeningDay = {
+          dateKey,
+          label: formatSlotDayLabel(dateKey),
+          eventStartTime: eventStart.time,
+          suggestedEnd: suggestOpeningDayEnd(eventStart.time, dur, eventEnd.date, dateKey, eventEnd.time),
+        }
+      }
+
+      dayBreakdown.push({
+        dateKey,
+        label: formatSlotDayLabel(dateKey),
+        slots: generatedForDay,
+        skippedOutside: daySkipOutside,
+        skippedPast: daySkipPast,
+        skippedOverlap: daySkipOverlap,
+      })
+    }
+
+    return {
+      daysWithSlots: dayBreakdown.filter((d) => d.slots.length > 0).length,
+      totalDays,
+      totalSlots,
+      overLimit: totalSlots > 200,
+      skipped,
+      dayBreakdown,
+      zeroSlotOpeningDay,
+    }
+  }, [
+    startDate,
+    endDate,
+    dayStartTime,
+    dayEndTime,
+    durationMinutes,
+    breakMinutes,
+    selectedWeekdays,
+    alignBoundaryDays,
+    skipStartedSlots,
+    useFirstDayCustomHours,
+    firstDayStartTime,
+    firstDayEndTime,
+    existingActiveByDate,
+    eventStart.date,
+    eventStart.time,
+    eventEnd.date,
+    eventEnd.time,
+    nowParts.date,
+    nowParts.time,
+  ])
+
+  function toggleWeekday(dayVal) {
+    setError('')
+    setSelectedWeekdays((prev) => (
+      prev.includes(dayVal)
+        ? (prev.length > 1 ? prev.filter((d) => d !== dayVal) : prev)
+        : [...prev, dayVal]
+    ))
+  }
+
+  function enableOpeningDayEveningHours() {
+    const startClock = startDate === eventStart.date ? eventStart.time : dayStartTime
+    const endClock = suggestOpeningDayEnd(startClock, durationMinutes, eventEnd.date, startDate, eventEnd.time)
+    setFirstDayStartTime(startClock)
+    setFirstDayEndTime(endClock)
+    setUseFirstDayCustomHours(true)
+    setError('')
+  }
+
+  async function handleSubmit(formEvent) {
+    formEvent.preventDefault()
+    setError('')
+    if (!startDate || !endDate) {
+      setError('Select both start and end dates.')
+      return
+    }
+    if (endDate < startDate) {
+      setError('End date must be on or after the start date.')
+      return
+    }
+    if (!dayStartTime || !dayEndTime || dayEndTime <= dayStartTime) {
+      setError('Daily end time must be later than daily start time.')
+      return
+    }
+    if (selectedWeekdays.length === 0) {
+      setError('Select at least one day of the week.')
+      return
+    }
+    if (useFirstDayCustomHours && (!firstDayStartTime || !firstDayEndTime || firstDayEndTime <= firstDayStartTime)) {
+      setError('Opening day end time must be later than opening day start time.')
+      return
+    }
+    if (previewPlan.totalSlots === 0) {
+      setError('No new slots can be generated with these settings. Check the skipped breakdown or enable opening-day custom hours.')
+      return
+    }
+    if (previewPlan.overLimit) {
+      setError(`This would generate ${previewPlan.totalSlots} slots (max 200 per batch). Narrow the date range or increase slot duration.`)
+      return
+    }
+
+    if (typeof onGenerateLocal === 'function') {
+      const generatedSlots = previewPlan.dayBreakdown.flatMap((day) => day.slots.map((slot) => ({
+        slotDate: slot.slotDate,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
+      })))
+      onGenerateLocal(generatedSlots)
+      return
+    }
+
+    setBusy(true)
+    try {
+      const result = await admin.bulkCreateTimeSlots(event.publicId || event.id, {
+        startDate,
+        endDate,
+        dayStartTime,
+        dayEndTime,
+        durationMinutes: Number(durationMinutes),
+        breakMinutes: Number(breakMinutes) || 0,
+        timeZone,
+        daysOfWeek: selectedWeekdays,
+        alignBoundaryDays,
+        skipStartedSlots,
+        ...(useFirstDayCustomHours
+          ? { firstDayStartTime, firstDayEndTime }
+          : {}),
+      })
+      if (result) {
+        await onSaved()
+      } else {
+        setError(admin.getLastError() || admin.error || 'Unable to generate time slots.')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const skippedSummaryParts = []
+  if (previewPlan.skipped.overlap > 0) skippedSummaryParts.push(`${previewPlan.skipped.overlap} overlapping existing`)
+  if (previewPlan.skipped.outsideEventHours > 0) skippedSummaryParts.push(`${previewPlan.skipped.outsideEventHours} outside event hours`)
+  if (previewPlan.skipped.inPast > 0) skippedSummaryParts.push(`${previewPlan.skipped.inPast} in past`)
+  if (previewPlan.skipped.weekdayExcluded > 0) skippedSummaryParts.push(`${previewPlan.skipped.weekdayExcluded} day${previewPlan.skipped.weekdayExcluded === 1 ? '' : 's'} excluded`)
+
+  const firstDayLabel = formatSlotDayLabel(startDate)
+
+  return createPortal(
+    <div
+      className="admin-modal-backdrop nested-backdrop audit-modal-backdrop"
+      onMouseDown={(e) => {
+        e.stopPropagation()
+        if (e.target === e.currentTarget && !busy) onClose()
+      }}
+    >
+      <section className="admin-dialog bulk-slots-dialog" role="dialog" aria-modal="true" aria-labelledby="bulk-slots-title">
+        <div className="admin-dialog-heading bulk-slots-header">
+          <div>
+            <span className="admin-kicker">BULK SCHEDULE GENERATOR</span>
+            <h2 id="bulk-slots-title">Generate multiple time slots</h2>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} disabled={busy} aria-label="Close bulk time slot generator">
+            <Icon name="close" />
+          </button>
+        </div>
+        <form className="admin-form bulk-slots-form" onSubmit={handleSubmit}>
+          <div className="bulk-event-bounds-note">
+            <span>Event window ({timeZone}):</span>
+            <strong>
+              {formatSlotDayLabel(eventStart.date)} {eventStart.time} → {formatSlotDayLabel(eventEnd.date)} {eventEnd.time}
+            </strong>
+          </div>
+
+          <div className="admin-form-grid">
+            <label>
+              From date
+              <DateTimePicker
+                type="date"
+                name="bulkStartDate"
+                label="From date"
+                min={minSlotDate}
+                max={eventEnd.date}
+                today={nowParts.date}
+                value={startDate}
+                onChange={(next) => {
+                  setError('')
+                  setStartDate(next)
+                  if (next && endDate && endDate < next) setEndDate(next)
+                  if (next === eventStart.date && eventStart.time > dayStartTime) {
+                    setFirstDayStartTime(eventStart.time)
+                    setFirstDayEndTime(suggestOpeningDayEnd(eventStart.time, durationMinutes, eventEnd.date, next, eventEnd.time))
+                  }
+                }}
+                placeholder="Start date"
+                required
+              />
+            </label>
+            <label>
+              To date
+              <DateTimePicker
+                type="date"
+                name="bulkEndDate"
+                label="To date"
+                min={startDate || minSlotDate}
+                max={eventEnd.date}
+                today={nowParts.date}
+                value={endDate}
+                onChange={(next) => {
+                  setError('')
+                  setEndDate(next)
+                }}
+                placeholder="End date"
+                required
+              />
+            </label>
+            <label>
+              Daily start time
+              <DateTimePicker
+                type="time"
+                name="dayStartTime"
+                label="Daily start time"
+                value={dayStartTime}
+                onChange={(next) => {
+                  setError('')
+                  setDayStartTime(next)
+                }}
+                placeholder="09:00"
+                required
+              />
+            </label>
+            <label>
+              Daily end time
+              <DateTimePicker
+                type="time"
+                name="dayEndTime"
+                label="Daily end time"
+                value={dayEndTime}
+                onChange={(next) => {
+                  setError('')
+                  setDayEndTime(next)
+                }}
+                initialFocusValue={dayStartTime || undefined}
+                placeholder="18:00"
+                required
+              />
+            </label>
+            <label>
+              Slot duration (minutes)
+              <input
+                type="number"
+                min="15"
+                max="480"
+                step="5"
+                value={durationMinutes}
+                onChange={(e) => {
+                  setError('')
+                  setDurationMinutes(e.target.value)
+                }}
+                required
+              />
+            </label>
+            <label>
+              Break between slots (minutes)
+              <input
+                type="number"
+                min="0"
+                max="180"
+                step="5"
+                value={breakMinutes}
+                onChange={(e) => {
+                  setError('')
+                  setBreakMinutes(e.target.value)
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="bulk-duration-presets" aria-label="Duration quick presets">
+            <span>Quick duration:</span>
+            {[30, 45, 60, 90, 120].map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                className={`bulk-preset-chip${Number(durationMinutes) === mins ? ' is-active' : ''}`}
+                onClick={() => {
+                  setError('')
+                  setDurationMinutes(mins)
+                }}
+              >
+                {mins}m
+              </button>
+            ))}
+          </div>
+
+          <div className="bulk-weekdays-box">
+            <div className="bulk-weekdays-head">
+              <span>Days of week</span>
+              <div className="bulk-weekday-presets">
+                <button type="button" onClick={() => setSelectedWeekdays([0, 1, 2, 3, 4, 5, 6])}>All</button>
+                <button type="button" onClick={() => setSelectedWeekdays([1, 2, 3, 4, 5])}>Weekdays</button>
+                <button type="button" onClick={() => setSelectedWeekdays([0, 6])}>Weekends</button>
+              </div>
+            </div>
+            <div className="bulk-weekdays-row" role="group" aria-label="Select days of week">
+              {BULK_WEEKDAYS.map((day) => {
+                const active = selectedWeekdays.includes(day.value)
+                return (
+                  <button
+                    key={day.value}
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={day.label}
+                    className={`bulk-weekday-chip${active ? ' is-active' : ''}`}
+                    onClick={() => toggleWeekday(day.value)}
+                  >
+                    {day.short}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {previewPlan.zeroSlotOpeningDay && (
+            <div className="bulk-boundary-callout" role="note">
+              <div>
+                <strong>
+                  Opening day ({previewPlan.zeroSlotOpeningDay.label}) has 0 slots in this window
+                </strong>
+                <p>
+                  The event starts at <strong>{previewPlan.zeroSlotOpeningDay.eventStartTime}</strong>, which is after your daily window ({dayStartTime}–{dayEndTime}).
+                </p>
+              </div>
+              <button
+                type="button"
+                className="admin-secondary-button compact-button"
+                onClick={enableOpeningDayEveningHours}
+              >
+                Add opening-day hours ({previewPlan.zeroSlotOpeningDay.eventStartTime}–{previewPlan.zeroSlotOpeningDay.suggestedEnd})
+              </button>
+            </div>
+          )}
+
+          <div className="bulk-options-stack">
+            <label className="bulk-option-toggle">
+              <input
+                type="checkbox"
+                checked={useFirstDayCustomHours}
+                onChange={(e) => {
+                  const checked = e.target.checked
+                  setUseFirstDayCustomHours(checked)
+                  if (checked) {
+                    const baseStart = startDate === eventStart.date && eventStart.time > dayStartTime
+                      ? eventStart.time
+                      : dayStartTime
+                    setFirstDayStartTime(baseStart)
+                    setFirstDayEndTime(suggestOpeningDayEnd(baseStart, durationMinutes, eventEnd.date, startDate, eventEnd.time))
+                  }
+                  setError('')
+                }}
+              />
+              <span>
+                <strong>Custom hours for first selected day ({firstDayLabel})</strong>
+                <small>Useful when an event opens late on Day 1 (e.g. evening launch) while later days use daytime hours.</small>
+              </span>
+            </label>
+
+            {useFirstDayCustomHours && (
+              <div className="admin-form-grid bulk-first-day-grid">
+                <label>
+                  First day starts ({firstDayLabel})
+                  <DateTimePicker
+                    type="time"
+                    name="firstDayStartTime"
+                    label="First day start time"
+                    min={startDate === eventStart.date ? eventStart.time : undefined}
+                    max={startDate === eventEnd.date ? eventEnd.time : undefined}
+                    value={firstDayStartTime}
+                    onChange={(next) => { setError(''); setFirstDayStartTime(next) }}
+                    placeholder={eventStart.time}
+                    required
+                  />
+                </label>
+                <label>
+                  First day ends ({firstDayLabel})
+                  <DateTimePicker
+                    type="time"
+                    name="firstDayEndTime"
+                    label="First day end time"
+                    min={firstDayStartTime || undefined}
+                    max={startDate === eventEnd.date ? eventEnd.time : undefined}
+                    value={firstDayEndTime}
+                    onChange={(next) => { setError(''); setFirstDayEndTime(next) }}
+                    initialFocusValue={firstDayStartTime || undefined}
+                    placeholder="23:00"
+                    required
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="bulk-options-inline-grid">
+              <label className="bulk-option-toggle">
+                <input
+                  type="checkbox"
+                  checked={alignBoundaryDays}
+                  onChange={(e) => { setAlignBoundaryDays(e.target.checked); setError('') }}
+                />
+                <span>
+                  <strong>Align partial boundary days</strong>
+                  <small>Start slots right at event start time (or next 5m mark today) instead of wasting partial hours.</small>
+                </span>
+              </label>
+              <label className="bulk-option-toggle">
+                <input
+                  type="checkbox"
+                  checked={skipStartedSlots}
+                  onChange={(e) => { setSkipStartedSlots(e.target.checked); setError('') }}
+                />
+                <span>
+                  <strong>Skip already-started slots today</strong>
+                  <small>Prevents generating slots whose start time has already passed today.</small>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div className={`bulk-slots-preview${previewPlan.overLimit ? ' is-warning' : ''}`}>
+            <div className="bulk-preview-top">
+              <div>
+                <strong>
+                  {previewPlan.totalSlots > 0
+                    ? `Will create ${previewPlan.totalSlots} new slot${previewPlan.totalSlots === 1 ? '' : 's'} across ${previewPlan.daysWithSlots} ${previewPlan.daysWithSlots === 1 ? 'day' : 'days'}`
+                    : '0 new slots match this schedule'}
+                </strong>
+                <small>
+                  {skippedSummaryParts.length > 0
+                    ? `Automatically skipped: ${skippedSummaryParts.join(' · ')}.`
+                    : 'Existing overlapping active slots and out-of-bounds times are safely skipped.'}
+                </small>
+              </div>
+              {previewPlan.dayBreakdown.length > 0 && (
+                <button
+                  type="button"
+                  className="admin-link-button bulk-preview-toggle-btn"
+                  onClick={() => setShowDayPreview((v) => !v)}
+                >
+                  {showDayPreview ? 'Hide day breakdown ▴' : 'Preview by day ▾'}
+                </button>
+              )}
+            </div>
+
+            {showDayPreview && previewPlan.dayBreakdown.length > 0 && (
+              <ul className="bulk-preview-day-list">
+                {previewPlan.dayBreakdown.map((day) => (
+                  <li key={day.dateKey} className={day.slots.length === 0 ? 'is-empty-day' : ''}>
+                    <div className="bulk-preview-day-head">
+                      <strong>{day.label}</strong>
+                      <span>
+                        {day.slots.length > 0
+                          ? `${day.slots.length} new`
+                          : day.skippedOverlap > 0
+                            ? 'Already covered'
+                            : day.skippedOutside > 0
+                              ? 'Outside event hours'
+                              : 'No slots'}
+                      </span>
+                    </div>
+                    {day.slots.length > 0 && (
+                      <div className="bulk-preview-slot-chips">
+                        {day.slots.map((slot) => (
+                          <span key={`${day.dateKey}-${slot.label}`}>{slot.label}</span>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {error && <p className="admin-form-error" role="alert">{error}</p>}
+          <div className="admin-form-actions bulk-slots-footer">
+            <button type="button" className="admin-secondary-button" onClick={onClose} disabled={busy || admin.busy}>Cancel</button>
+            <button
+              className="admin-primary-button"
+              disabled={busy || admin.busy || previewPlan.totalSlots === 0 || previewPlan.overLimit}
+            >
+              {busy || admin.busy
+                ? 'Generating…'
+                : `Generate ${previewPlan.totalSlots > 0 ? `${previewPlan.totalSlots} ` : ''}slot${previewPlan.totalSlots === 1 ? '' : 's'}`} <Icon name="arrow" />
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
+function formatSlotDayLabel(dateKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || '').trim())
+  if (!match) return dateKey || 'Date'
+  const [, year, month, day] = match.map(Number)
+  return new Date(Date.UTC(year, month - 1, day, 12)).toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+function TimeSlotManagement({ event, admin, onChange, readOnly = false }) {
   const confirmAction = useAdminConfirm()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1911,8 +4040,8 @@ function TimeSlotManagement({ event, admin, onChange }) {
   const [startTime, setStartTime] = useState('')
   const [endTime, setEndTime] = useState('')
   const [editingSlot, setEditingSlot] = useState(null)
-  const slots = Array.isArray(event.timeSlots) ? [...event.timeSlots] : []
-  slots.sort((left, right) => `${left.slotDate}-${left.startTime}`.localeCompare(`${right.slotDate}-${right.startTime}`))
+  const [showBulkDialog, setShowBulkDialog] = useState(false)
+
   const timeZone = event.timeZone || getBrowserTimeZone()
   const eventStart = getDateTimeParts(event.startDate, timeZone)
   const eventEnd = getDateTimeParts(event.endDate, timeZone)
@@ -1921,6 +4050,205 @@ function TimeSlotManagement({ event, admin, onChange }) {
   const eventEndDate = eventEnd.date
   const eventStartTime = eventStart.time
   const eventEndTime = eventEnd.time
+  const todayDateKey = nowParts.date
+  const currentTimeKey = nowParts.time
+
+  const slots = useMemo(() => {
+    const list = Array.isArray(event.timeSlots) ? [...event.timeSlots] : []
+    list.sort((left, right) => `${left.slotDate}-${left.startTime}`.localeCompare(`${right.slotDate}-${right.startTime}`))
+    return list.map((slot) => {
+      const startHHMM = String(slot.startTime || '').slice(0, 5)
+      const endHHMM = String(slot.endTime || '').slice(0, 5)
+      const isOutOfRange = Boolean(
+        (eventStartDate && slot.slotDate < eventStartDate)
+        || (eventEndDate && slot.slotDate > eventEndDate)
+        || (slot.slotDate === eventStartDate && eventStartTime && startHHMM < eventStartTime)
+        || (slot.slotDate === eventEndDate && eventEndTime && endHHMM > eventEndTime),
+      )
+      const isEnded = Boolean(
+        (todayDateKey && slot.slotDate < todayDateKey)
+        || (slot.slotDate === todayDateKey && currentTimeKey && endHHMM <= currentTimeKey),
+      )
+      const isArchived = isOutOfRange || isEnded
+      const canEnable = !slot.isActive && !isArchived
+      return {
+        ...slot,
+        startHHMM,
+        endHHMM,
+        isOutOfRange,
+        isEnded,
+        isArchived,
+        canEnable,
+      }
+    })
+  }, [event.timeSlots, eventStartDate, eventEndDate, eventStartTime, eventEndTime, todayDateKey, currentTimeKey])
+
+  const [isListOpen, setIsListOpen] = useState(() => slots.length > 0 && slots.length <= 6)
+  const [dateFilter, setDateFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [openDates, setOpenDates] = useState(null)
+  const [selectedSlotIds, setSelectedSlotIds] = useState([])
+
+  const canManage = admin.canUseTimeSlots && !readOnly
+  const activeCount = slots.filter((slot) => slot.isActive && !slot.isArchived).length
+  const disabledCount = slots.filter((slot) => !slot.isActive && !slot.isArchived).length
+  const archivedCount = slots.filter((slot) => slot.isArchived).length
+  const bookedTotalCount = slots.filter((slot) => Number(slot.bookedSlots) > 0).length
+
+  const dateSummaries = useMemo(() => {
+    const map = new Map()
+    for (const slot of slots) {
+      const bucket = map.get(slot.slotDate) || {
+        date: slot.slotDate,
+        count: 0,
+        active: 0,
+        booked: 0,
+        archived: 0,
+        outOfRange: 0,
+      }
+      bucket.count += 1
+      if (slot.isActive && !slot.isArchived) bucket.active += 1
+      if (Number(slot.bookedSlots) > 0) bucket.booked += 1
+      if (slot.isArchived) bucket.archived += 1
+      if (slot.isOutOfRange) bucket.outOfRange += 1
+      map.set(slot.slotDate, bucket)
+    }
+    return [...map.values()]
+  }, [slots])
+
+  const effectiveDateFilter = dateFilter !== 'all' && !dateSummaries.some((d) => d.date === dateFilter)
+    ? 'all'
+    : dateFilter
+
+  const filteredSlots = useMemo(() => slots.filter((slot) => {
+    if (effectiveDateFilter !== 'all' && slot.slotDate !== effectiveDateFilter) return false
+    if (statusFilter === 'active' && (!slot.isActive || slot.isArchived)) return false
+    if (statusFilter === 'disabled' && (slot.isActive || slot.isArchived)) return false
+    if (statusFilter === 'archived' && !slot.isArchived) return false
+    if (statusFilter === 'booked' && Number(slot.bookedSlots) <= 0) return false
+    if (statusFilter === 'unbooked' && Number(slot.bookedSlots) > 0) return false
+    return true
+  }), [slots, effectiveDateFilter, statusFilter])
+
+  const groupedByDate = useMemo(() => {
+    const map = new Map()
+    for (const slot of filteredSlots) {
+      const list = map.get(slot.slotDate) || []
+      list.push(slot)
+      map.set(slot.slotDate, list)
+    }
+    return [...map.entries()].map(([date, daySlots]) => {
+      const allOutOfRange = daySlots.every((s) => s.isOutOfRange)
+      const allEnded = daySlots.every((s) => s.isEnded)
+      const allArchived = daySlots.every((s) => s.isArchived)
+      return {
+        date,
+        label: formatSlotDayLabel(date),
+        slots: daySlots,
+        activeCount: daySlots.filter((s) => s.isActive && !s.isArchived).length,
+        disabledCount: daySlots.filter((s) => !s.isActive && !s.isArchived).length,
+        bookedCount: daySlots.filter((s) => Number(s.bookedSlots) > 0).length,
+        allOutOfRange,
+        allEnded,
+        allArchived,
+      }
+    })
+  }, [filteredSlots])
+
+  const defaultExpandedDate = useMemo(() => {
+    if (groupedByDate.length === 0) return null
+    const firstUpcoming = groupedByDate.find((g) => !g.allArchived)
+    return (firstUpcoming || groupedByDate[0]).date
+  }, [groupedByDate])
+
+  const effectiveOpenDateSet = useMemo(() => {
+    if (openDates === null) {
+      return defaultExpandedDate ? new Set([defaultExpandedDate]) : new Set()
+    }
+    return new Set(openDates)
+  }, [openDates, defaultExpandedDate])
+
+  function isGroupCollapsed(dateKey) {
+    return !effectiveOpenDateSet.has(dateKey)
+  }
+
+  const validSlotIdSet = useMemo(() => new Set(slots.map((s) => s.id)), [slots])
+  const activeSelectedIds = useMemo(
+    () => selectedSlotIds.filter((id) => validSlotIdSet.has(id)),
+    [selectedSlotIds, validSlotIdSet],
+  )
+  const selectedSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds])
+  const selectedSlots = useMemo(
+    () => slots.filter((s) => selectedSet.has(s.id)),
+    [slots, selectedSet],
+  )
+  const selectedEnableableIds = useMemo(
+    () => selectedSlots.filter((s) => s.canEnable).map((s) => s.id),
+    [selectedSlots],
+  )
+  const selectedActiveIds = useMemo(
+    () => selectedSlots.filter((s) => s.isActive).map((s) => s.id),
+    [selectedSlots],
+  )
+  const selectedRemovableIds = useMemo(
+    () => selectedSlots.filter((s) => Number(s.bookedSlots) <= 0 || s.isArchived).map((s) => s.id),
+    [selectedSlots],
+  )
+  const selectedArchivedBookedCount = useMemo(
+    () => selectedSlots.filter((s) => Number(s.bookedSlots) > 0 && s.isArchived).length,
+    [selectedSlots],
+  )
+  const visibleIds = useMemo(() => filteredSlots.map((s) => s.id), [filteredSlots])
+  const visibleSelectedCount = visibleIds.filter((id) => selectedSet.has(id)).length
+  const allVisibleSelected = visibleIds.length > 0 && visibleSelectedCount === visibleIds.length
+  const someVisibleSelected = visibleSelectedCount > 0 && !allVisibleSelected
+
+  const allDaysExpanded = groupedByDate.length > 0
+    && groupedByDate.every((group) => effectiveOpenDateSet.has(group.date))
+
+  function toggleOneSlot(slotId) {
+    setSelectedSlotIds((prev) => {
+      const valid = prev.filter((id) => validSlotIdSet.has(id))
+      return valid.includes(slotId)
+        ? valid.filter((id) => id !== slotId)
+        : [...valid, slotId]
+    })
+  }
+
+  function toggleDaySelection(daySlotIds, allSelected) {
+    setSelectedSlotIds((prev) => {
+      const next = new Set(prev.filter((id) => validSlotIdSet.has(id)))
+      if (allSelected) {
+        daySlotIds.forEach((id) => next.delete(id))
+      } else {
+        daySlotIds.forEach((id) => next.add(id))
+      }
+      return [...next]
+    })
+  }
+
+  function toggleVisibleSelection() {
+    toggleDaySelection(visibleIds, allVisibleSelected)
+  }
+
+  function toggleDayCollapse(dateKey) {
+    const isCurrentlyOpen = effectiveOpenDateSet.has(dateKey)
+    if (isCurrentlyOpen) {
+      const next = [...effectiveOpenDateSet].filter((d) => d !== dateKey)
+      setOpenDates(next)
+    } else {
+      setOpenDates([dateKey])
+    }
+  }
+
+  function toggleAllDaysCollapse() {
+    if (allDaysExpanded) {
+      setOpenDates([])
+    } else {
+      setOpenDates(groupedByDate.map((group) => group.date))
+    }
+  }
+
   const minSlotDate = nowParts.date > eventStartDate ? nowParts.date : eventStartDate
   const minEndTime = slotDate === nowParts.date
     ? (slotDate === eventStartDate && eventStartTime > nowParts.time ? eventStartTime : nowParts.time)
@@ -1986,9 +4314,12 @@ function TimeSlotManagement({ event, admin, onChange }) {
         timeZone,
       })
       if (saved) {
+        const addedDate = slotDate
         setSlotDate('')
         setStartTime('')
         setEndTime('')
+        setIsListOpen(true)
+        setOpenDates([addedDate])
         await onChange()
       } else {
         setError(admin.getLastError() || admin.error || 'Unable to add this time slot.')
@@ -1999,6 +4330,7 @@ function TimeSlotManagement({ event, admin, onChange }) {
   }
 
   async function toggleSlot(slot) {
+    if (!slot.isActive && !slot.canEnable) return
     setError('')
     setBusy(true)
     try {
@@ -2013,14 +4345,18 @@ function TimeSlotManagement({ event, admin, onChange }) {
   }
 
   async function removeSlot(slot) {
-    const startLabel = String(slot.startTime).slice(0, 5)
-    const endLabel = String(slot.endTime).slice(0, 5)
+    const startLabel = slot.startHHMM
+    const endLabel = slot.endHHMM
+    const hasBookings = Number(slot.bookedSlots) > 0
+    const isArchivedBooked = hasBookings && slot.isArchived
     const ok = await confirmAction({
-      kicker: 'REMOVE TIME SLOT',
-      title: `Remove time slot ${startLabel}–${endLabel}?`,
-      description: `This permanently removes the schedule slot on ${slot.slotDate} (${startLabel}–${endLabel}) from this event.`,
-      note: 'Only unused time slots without active bookings can be removed.',
-      confirmLabel: 'Remove slot',
+      kicker: isArchivedBooked ? 'REMOVE ARCHIVED TIME SLOT' : 'REMOVE TIME SLOT',
+      title: `Remove ${isArchivedBooked ? 'archived ' : ''}time slot ${startLabel}–${endLabel}?`,
+      description: `This permanently removes the schedule slot on ${slot.slotDate} (${startLabel}–${endLabel}) from this event's slot list.`,
+      note: isArchivedBooked
+        ? `Existing historical bookings (${slot.bookedSlots} ticket${Number(slot.bookedSlots) === 1 ? '' : 's'}) and their check-in records remain safely preserved with their snapshotted date and time.`
+        : 'Only unused or archived past/out-of-range time slots can be removed.',
+      confirmLabel: isArchivedBooked ? 'Remove archived slot' : 'Remove slot',
       tone: 'danger',
     })
     if (!ok) return
@@ -2028,52 +4364,462 @@ function TimeSlotManagement({ event, admin, onChange }) {
     setBusy(true)
     try {
       const removed = await admin.removeTimeSlot(event.publicId || event.id, slot.id)
-      if (removed) await onChange()
-      else setError(admin.getLastError() || admin.error || 'Unable to remove this time slot.')
+      if (removed) {
+        setSelectedSlotIds((prev) => prev.filter((id) => id !== slot.id))
+        await onChange()
+      } else {
+        setError(admin.getLastError() || admin.error || 'Unable to remove this time slot.')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleBulkToggleSelected(nextIsActive) {
+    const targetIds = nextIsActive ? selectedEnableableIds : selectedActiveIds
+    if (targetIds.length === 0) return
+    setError('')
+    setBusy(true)
+    try {
+      const { succeededIds } = await admin.updateTimeSlotsBulk(
+        event.publicId || event.id,
+        targetIds,
+        nextIsActive,
+      )
+      if (succeededIds.length > 0) {
+        setSelectedSlotIds([])
+        await onChange()
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleBulkRemoveSelected() {
+    if (selectedRemovableIds.length === 0) return
+    const skippedUpcomingBooked = activeSelectedIds.length - selectedRemovableIds.length
+    const count = selectedRemovableIds.length
+    const notes = []
+    if (selectedArchivedBookedCount > 0) {
+      notes.push(
+        `${selectedArchivedBookedCount} archived ${selectedArchivedBookedCount === 1 ? 'slot has' : 'slots have'} historical bookings whose registration & check-in records remain safely preserved.`,
+      )
+    }
+    if (skippedUpcomingBooked > 0) {
+      notes.push(
+        `${skippedUpcomingBooked} upcoming booked ${skippedUpcomingBooked === 1 ? 'slot' : 'slots'} will be skipped (disable instead).`,
+      )
+    }
+    const ok = await confirmAction({
+      kicker: 'BULK REMOVE TIME SLOTS',
+      title: `Remove ${count} selected time ${count === 1 ? 'slot' : 'slots'}?`,
+      description: `This permanently removes ${count} eligible time ${count === 1 ? 'slot' : 'slots'} from this event.`,
+      note: notes.length > 0
+        ? notes.join(' ')
+        : 'Removed slots can be recreated anytime individually or via Bulk generate.',
+      confirmLabel: `Remove ${count} ${count === 1 ? 'slot' : 'slots'}`,
+      tone: 'danger',
+    })
+    if (!ok) return
+    setError('')
+    setBusy(true)
+    try {
+      const { succeededIds } = await admin.removeTimeSlotsBulk(
+        event.publicId || event.id,
+        selectedRemovableIds,
+      )
+      if (succeededIds.length > 0) {
+        const removedSet = new Set(succeededIds)
+        setSelectedSlotIds((prev) => prev.filter((id) => !removedSet.has(id)))
+        await onChange()
+      }
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <section className="pass-management">
-      <div className="pass-management-heading"><div><span className="admin-kicker">OPTIONAL SCHEDULE</span><h3>Time slots</h3></div></div>
-      {slots.length ? <div className="managed-pass-list">
-        {slots.map((slot) => <div className="managed-pass-row" key={slot.id}>
-          <div><strong>{slot.slotDate} · {String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)}</strong><span>{slot.bookedSlots} held/booked across passes of {slot.capacity} total places · {slot.isActive ? 'Active' : 'Disabled'}</span></div>
-          {admin.canUseTimeSlots && (
-            <div className="managed-pass-actions">
-              <button
-                type="button"
-                className="admin-secondary-button compact-button"
-                onClick={() => { setError(''); setEditingSlot(slot) }}
-                disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
-                title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings cannot be edited' : 'Edit time slot'}
-                aria-label={`Edit time slot on ${slot.slotDate}`}
-              ><Icon name="edit" /> Edit</button>
-              <button type="button" className="admin-secondary-button compact-button" onClick={() => toggleSlot(slot)} disabled={admin.busy || busy}>{slot.isActive ? 'Disable' : 'Enable'}</button>
-              <button
-                type="button"
-                className="icon-button small-icon-button danger-icon"
-                onClick={() => removeSlot(slot)}
-                disabled={admin.busy || busy || Number(slot.bookedSlots) > 0}
-                title={Number(slot.bookedSlots) > 0 ? 'Slots with bookings can only be disabled' : 'Remove time slot'}
-                aria-label={`Remove time slot on ${slot.slotDate}`}
-              ><Icon name="trash" /></button>
-            </div>
+    <section className="pass-management ts-section">
+      <div className="pass-management-heading">
+        <div>
+          <span className="admin-kicker">OPTIONAL SCHEDULE</span>
+          <h3>Time slots</h3>
+          {slots.length > 0 && (
+            <p className="ts-summary-line">
+              <strong>{slots.length}</strong> {slots.length === 1 ? 'slot' : 'slots'} across{' '}
+              <strong>{dateSummaries.length}</strong> {dateSummaries.length === 1 ? 'date' : 'dates'}
+              {' · '}
+              <span className="ts-summary-active">{activeCount} active</span>
+              {disabledCount > 0 && <> · <span className="ts-summary-disabled">{disabledCount} disabled</span></>}
+              {archivedCount > 0 && <> · <span className="ts-summary-archived">{archivedCount} past / archived</span></>}
+              {bookedTotalCount > 0 && <> · {bookedTotalCount} booked</>}
+            </p>
           )}
-        </div>)}
-      </div> : <p className="admin-muted">No time slots configured yet.</p>}
-      {admin.canUseTimeSlots ? (
-        <form className="admin-form" onSubmit={handleSubmit}>
-          <div className="admin-form-grid">
+        </div>
+        <div className="ts-header-actions">
+          {slots.length > 0 && (
+            <button
+              type="button"
+              className={`admin-secondary-button compact-button ts-collapse-toggle${isListOpen ? ' is-open' : ''}`}
+              aria-expanded={isListOpen}
+              onClick={() => setIsListOpen((open) => !open)}
+            >
+              <span>{isListOpen ? 'Hide slots' : `Show slots (${slots.length})`}</span>
+              <span className="ts-chevron" aria-hidden="true">{isListOpen ? '▴' : '▾'}</span>
+            </button>
+          )}
+          {canManage && (
+            <button
+              type="button"
+              className="admin-secondary-button compact-button"
+              onClick={() => { setError(''); setShowBulkDialog(true) }}
+              disabled={admin.busy || busy}
+            >
+              <Icon name="layers" /> Bulk generate
+            </button>
+          )}
+        </div>
+      </div>
+
+      {slots.length > 0 ? (
+        isListOpen ? (
+          <div className="ts-drawer">
+            <div className="ts-filter-bar">
+              {canManage && filteredSlots.length > 0 && (
+                <label className="ts-select-all-label">
+                  <SelectAllCheckbox
+                    checked={allVisibleSelected}
+                    indeterminate={someVisibleSelected}
+                    disabled={admin.busy || busy}
+                    onChange={toggleVisibleSelection}
+                    ariaLabel="Select all visible time slots"
+                  />
+                  <span>Select all ({filteredSlots.length})</span>
+                </label>
+              )}
+              <div className="ts-filter-controls">
+                {dateSummaries.length > 1 && (
+                  <select
+                    className="admin-filter-select"
+                    aria-label="Filter time slots by date"
+                    value={effectiveDateFilter}
+                    onChange={(e) => setDateFilter(e.target.value)}
+                  >
+                    <option value="all">All dates ({dateSummaries.length})</option>
+                    {dateSummaries.map((d) => (
+                      <option key={d.date} value={d.date}>
+                        {formatSlotDayLabel(d.date)} ({d.count}{d.outOfRange === d.count ? ' · outside dates' : ''})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  className="admin-filter-select"
+                  aria-label="Filter time slots by status"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                >
+                  <option value="all">All statuses ({slots.length})</option>
+                  <option value="active">Active ({activeCount})</option>
+                  <option value="disabled">Disabled ({disabledCount})</option>
+                  {archivedCount > 0 && (
+                    <option value="archived">Past / Archived ({archivedCount})</option>
+                  )}
+                  <option value="booked">With bookings ({bookedTotalCount})</option>
+                  <option value="unbooked">Unbooked ({slots.length - bookedTotalCount})</option>
+                </select>
+                {groupedByDate.length > 1 && (
+                  <button
+                    type="button"
+                    className="admin-secondary-button compact-button ts-expand-all-btn"
+                    onClick={toggleAllDaysCollapse}
+                  >
+                    {allDaysExpanded ? 'Collapse all days' : 'Expand all days'}
+                  </button>
+                )}
+                {(effectiveDateFilter !== 'all' || statusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    className="admin-secondary-button compact-button"
+                    onClick={() => { setDateFilter('all'); setStatusFilter('all') }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {canManage && activeSelectedIds.length > 0 && (
+              <div className="ts-bulk-bar" role="region" aria-label="Bulk time slot actions">
+                <div className="ts-bulk-bar-info">
+                  <strong>{activeSelectedIds.length} {activeSelectedIds.length === 1 ? 'slot' : 'slots'} selected</strong>
+                  <button
+                    type="button"
+                    className="admin-bulk-link"
+                    onClick={() => setSelectedSlotIds([])}
+                    disabled={admin.busy || busy}
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="ts-bulk-bar-actions">
+                  {selectedEnableableIds.length > 0 && (
+                    <button
+                      type="button"
+                      className="admin-secondary-button compact-button trash-restore-button"
+                      onClick={() => handleBulkToggleSelected(true)}
+                      disabled={admin.busy || busy}
+                    >
+                      Enable ({selectedEnableableIds.length})
+                    </button>
+                  )}
+                  {selectedActiveIds.length > 0 && (
+                    <button
+                      type="button"
+                      className="admin-secondary-button compact-button"
+                      onClick={() => handleBulkToggleSelected(false)}
+                      disabled={admin.busy || busy}
+                    >
+                      Disable ({selectedActiveIds.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="admin-secondary-button compact-button registration-delete-button"
+                    onClick={handleBulkRemoveSelected}
+                    disabled={admin.busy || busy || selectedRemovableIds.length === 0}
+                    title={selectedRemovableIds.length === 0
+                      ? 'Selected slots have bookings and can only be disabled'
+                      : `Remove ${selectedRemovableIds.length} unbooked slot(s)`}
+                  >
+                    <Icon name="trash" /> Remove ({selectedRemovableIds.length})
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {groupedByDate.length > 0 ? (
+              <div className="ts-day-groups">
+                {groupedByDate.map((group) => {
+                  const isDayCollapsed = isGroupCollapsed(group.date)
+                  const daySlotIds = group.slots.map((s) => s.id)
+                  const daySelectedCount = daySlotIds.filter((id) => selectedSet.has(id)).length
+                  const allDaySelected = daySlotIds.length > 0 && daySelectedCount === daySlotIds.length
+                  const someDaySelected = daySelectedCount > 0 && !allDaySelected
+                  return (
+                    <div
+                      className={`ts-day-group${!isDayCollapsed ? ' is-open' : ''}${group.allArchived ? ' is-archived' : ''}`}
+                      key={group.date}
+                    >
+                      <div className="ts-day-group-head">
+                        {canManage && (
+                          <SelectAllCheckbox
+                            checked={allDaySelected}
+                            indeterminate={someDaySelected}
+                            disabled={admin.busy || busy}
+                            onChange={() => toggleDaySelection(daySlotIds, allDaySelected)}
+                            ariaLabel={`Select all slots on ${group.label}`}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="ts-day-group-toggle"
+                          aria-expanded={!isDayCollapsed}
+                          onClick={() => toggleDayCollapse(group.date)}
+                        >
+                          <span className="ts-day-group-title">
+                            <strong>{group.label}</strong>
+                            <span className="ts-day-badges">
+                              <span className="ts-day-pill">
+                                {group.slots.length} {group.slots.length === 1 ? 'slot' : 'slots'}
+                              </span>
+                              {group.activeCount > 0 && (
+                                <span className="ts-day-pill is-active">{group.activeCount} active</span>
+                              )}
+                              {group.disabledCount > 0 && (
+                                <span className="ts-day-pill is-disabled">{group.disabledCount} disabled</span>
+                              )}
+                              {group.bookedCount > 0 && (
+                                <span className="ts-day-pill is-booked">{group.bookedCount} booked</span>
+                              )}
+                              {group.allOutOfRange ? (
+                                <span className="ts-day-pill is-archived">Outside event dates</span>
+                              ) : group.allEnded ? (
+                                <span className="ts-day-pill is-archived">Ended</span>
+                              ) : null}
+                            </span>
+                          </span>
+                          <span className="ts-day-chevron-btn" aria-hidden="true">
+                            {isDayCollapsed ? '▾' : '▴'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {!isDayCollapsed && (
+                        <div className="ts-day-slot-list">
+                          {group.allOutOfRange && (
+                            <p className="ts-day-archive-note">
+                              Archived slot{group.slots.length === 1 ? '' : 's'} from a previous schedule outside the current event dates ({eventStartDate} to {eventEndDate}). Cannot be re-enabled, and can be safely removed without losing historical ticket records.
+                            </p>
+                          )}
+                          {group.slots.map((slot) => {
+                            const isSelected = selectedSet.has(slot.id)
+                            const hasBookings = Number(slot.bookedSlots) > 0
+                            const statusLabel = slot.isOutOfRange
+                              ? 'Outside dates'
+                              : slot.isEnded
+                                ? 'Ended'
+                                : slot.isActive
+                                  ? 'Active'
+                                  : 'Disabled'
+                            const statusClass = slot.isArchived
+                              ? 'is-archived'
+                              : slot.isActive
+                                ? 'is-active'
+                                : 'is-paused'
+                            const toggleDisabledReason = !slot.isActive && !slot.canEnable
+                              ? (slot.isOutOfRange
+                                ? 'Outside current event dates — cannot be re-enabled'
+                                : 'This time slot has already ended')
+                              : ''
+
+                            return (
+                              <div
+                                className={`ts-slot-row${!slot.isActive ? ' is-disabled' : ''}${slot.isArchived ? ' is-archived' : ''}${isSelected ? ' is-selected' : ''}`}
+                                key={slot.id}
+                              >
+                                <div className="ts-slot-row-left">
+                                  {canManage && (
+                                    <input
+                                      type="checkbox"
+                                      className="admin-table-checkbox"
+                                      checked={isSelected}
+                                      disabled={admin.busy || busy}
+                                      onChange={() => toggleOneSlot(slot.id)}
+                                      aria-label={`Select time slot ${slot.startHHMM} to ${slot.endHHMM} on ${slot.slotDate}`}
+                                    />
+                                  )}
+                                  <div className="ts-slot-meta">
+                                    <div className="ts-slot-time-line">
+                                      <strong>
+                                        {slot.startHHMM} – {slot.endHHMM}
+                                      </strong>
+                                      <span className={`pass-status-pill ${statusClass}`}>
+                                        {statusLabel}
+                                      </span>
+                                    </div>
+                                    <span className={hasBookings ? 'ts-slot-booked-note' : undefined}>
+                                      {slot.bookedSlots} / {slot.capacity} held or booked across passes
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {canManage && (
+                                  <div className="managed-pass-actions ts-slot-actions">
+                                    <button
+                                      type="button"
+                                      className="admin-secondary-button compact-button"
+                                      onClick={() => { setError(''); setEditingSlot(slot) }}
+                                      disabled={admin.busy || busy || hasBookings || slot.isArchived}
+                                      title={hasBookings
+                                        ? 'Slots with bookings cannot be edited'
+                                        : slot.isArchived
+                                          ? 'Past or out-of-range slots cannot be edited'
+                                          : 'Edit time slot'}
+                                      aria-label={`Edit time slot on ${slot.slotDate}`}
+                                    >
+                                      <Icon name="edit" /> Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="admin-secondary-button compact-button"
+                                      onClick={() => toggleSlot(slot)}
+                                      disabled={admin.busy || busy || (!slot.isActive && !slot.canEnable)}
+                                      title={toggleDisabledReason || (slot.isActive ? 'Disable this time slot' : 'Enable this time slot')}
+                                    >
+                                      {slot.isActive ? 'Disable' : 'Enable'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="icon-button small-icon-button danger-icon"
+                                      onClick={() => removeSlot(slot)}
+                                      disabled={admin.busy || busy || (hasBookings && !slot.isArchived)}
+                                      title={hasBookings && !slot.isArchived
+                                        ? 'Upcoming slots with bookings can only be disabled'
+                                        : hasBookings && slot.isArchived
+                                          ? 'Remove archived slot (historical bookings remain preserved)'
+                                          : 'Remove time slot'}
+                                      aria-label={`Remove time slot on ${slot.slotDate}`}
+                                    >
+                                      <Icon name="trash" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className="admin-muted ts-empty-filter">
+                No time slots match the selected date or status filter.
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="ts-collapsed-bar">
+            <span>
+              <strong>{slots.length}</strong> configured {slots.length === 1 ? 'time slot is' : 'time slots are'} hidden to keep this page compact.
+            </span>
+            <button
+              type="button"
+              className="admin-link-button"
+              onClick={() => setIsListOpen(true)}
+            >
+              Show &amp; manage slots ▾
+            </button>
+          </div>
+        )
+      ) : (
+        <p className="admin-muted">No time slots configured yet. Add a single slot below or use Bulk generate.</p>
+      )}
+
+      {readOnly ? (
+        <p className="admin-muted">This event has ended. Time slots are archived in read-only mode.</p>
+      ) : admin.canUseTimeSlots ? (
+        <form className="admin-form ts-add-single-form" onSubmit={handleSubmit}>
+          <div className="ts-add-single-head">
+            <span className="admin-kicker">ADD SINGLE SLOT</span>
+          </div>
+          <div className="admin-form-grid ts-single-slot-grid">
             <label>Date<DateTimePicker type="date" name="slotDate" label="Time slot date" min={minSlotDate} max={eventEndDate} today={nowParts.date} value={slotDate} onChange={handleSlotDateChange} placeholder="Select date" required /></label>
             <label>Starts<DateTimePicker type="time" name="startTime" label="Time slot starts" min={slotDate === eventStartDate ? eventStartTime : undefined} max={slotDate === eventEndDate ? eventEndTime : undefined} value={startTime} onChange={handleSlotStartChange} placeholder="Select start time" required /></label>
             <label>Ends<DateTimePicker type="time" name="endTime" label="Time slot ends" min={minEndTime} max={slotDate === eventEndDate ? eventEndTime : undefined} value={endTime} onChange={handleSlotEndChange} initialFocusValue={startTime || undefined} placeholder="Select end time" required /></label>
           </div>
           <p className="admin-muted">Each time slot uses the capacity configured on each pass. Availability is tracked separately for every pass, date, and time.</p>
           {error && <p className="admin-form-error" role="alert">{error}</p>}
-          <button className="admin-primary-button" disabled={busy || admin.busy}>{busy || admin.busy ? 'Saving…' : 'Add time slot'} <Icon name="arrow" /></button>
+          <div className="admin-form-actions ts-add-single-actions">
+            {(slotDate || startTime || endTime) && (
+              <button
+                type="button"
+                className="admin-secondary-button"
+                disabled={busy || admin.busy}
+                onClick={() => { setSlotDate(''); setStartTime(''); setEndTime(''); setError('') }}
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              className="admin-primary-button"
+              disabled={busy || admin.busy || !slotDate || !startTime || !endTime}
+            >
+              {busy || admin.busy ? 'Saving…' : 'Add time slot'} <Icon name="arrow" />
+            </button>
+          </div>
         </form>
       ) : (
         <p className="admin-muted">Time-slot management is restricted by your Super Admin permissions.</p>
@@ -2091,44 +4837,123 @@ function TimeSlotManagement({ event, admin, onChange }) {
           }}
         />
       )}
+      {showBulkDialog && (
+        <BulkTimeSlotDialog
+          event={event}
+          admin={admin}
+          onClose={() => setShowBulkDialog(false)}
+          onSaved={async () => {
+            setShowBulkDialog(false)
+            setIsListOpen(true)
+            setOpenDates(null)
+            await onChange()
+          }}
+        />
+      )}
     </section>
   )
 }
 
-function PassDialog({ eventId, pass, admin, onClose, onSaved }) {
+function PassDialog({ eventId, pass, admin, onClose, onSaved, onSaveLocal }) {
+  const isEditing = Boolean(pass?.id || pass?.localId)
+  const minTotalSlots = Math.max(1, Number(pass?.soldSlots || 0))
+  const initialName = sanitizeName(pass?.name || '')
+  const initialDescription = pass?.description || ''
+  const initialPrice = String(pass?.price ?? 0)
+  const initialTotalSlots = String(pass?.totalSlots ?? 100)
+
+  const [name, setName] = useState(initialName)
+  const [description, setDescription] = useState(initialDescription)
+  const [price, setPrice] = useState(initialPrice)
+  const [totalSlots, setTotalSlots] = useState(initialTotalSlots)
   const [error, setError] = useState('')
+
+  const trimmedName = sanitizeName(name).trim()
+  const parsedPrice = Number(price)
+  const parsedSlots = Number(totalSlots)
+  const isValid = Boolean(
+    trimmedName
+    && price !== ''
+    && Number.isFinite(parsedPrice)
+    && parsedPrice >= 0
+    && totalSlots !== ''
+    && Number.isInteger(parsedSlots)
+    && parsedSlots >= minTotalSlots,
+  )
+  const hasChanges = !isEditing || (
+    trimmedName !== initialName.trim()
+    || description.trim() !== initialDescription.trim()
+    || Number(price) !== Number(initialPrice)
+    || Number(totalSlots) !== Number(initialTotalSlots)
+  )
 
   async function handleSubmit(event) {
     event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const result = await admin.savePass(eventId, pass?.publicId || pass?.id, {
-      name: sanitizeName(form.get('name')).trim(),
-      description: form.get('description').trim(),
-      price: Number(form.get('price')),
-      totalSlots: Number(form.get('totalSlots')),
-    })
+    if (!isValid || (isEditing && !hasChanges)) return
+    setError('')
+    const payload = {
+      name: trimmedName,
+      description: description.trim(),
+      price: parsedPrice,
+      totalSlots: parsedSlots,
+    }
+    if (typeof onSaveLocal === 'function') {
+      onSaveLocal(payload)
+      return
+    }
+    const result = await admin.savePass(eventId, pass?.publicId || pass?.id, payload)
     if (result) await onSaved()
     else setError(admin.getLastError() || admin.error || 'Unable to save pass.')
   }
 
-      return createPortal(
-      <div
-        className="admin-modal-backdrop nested-backdrop"
-        onMouseDown={(event) => {
-          event.stopPropagation()
-          if (event.target === event.currentTarget) onClose()
-        }}
-      >
-        <section className="admin-dialog pass-editor" role="dialog" aria-modal="true" aria-labelledby="pass-editor-title">
-          <div className="admin-dialog-heading"><div><span className="admin-kicker">EVENT PASS</span><h2 id="pass-editor-title">{pass ? 'Edit pass' : 'Add a pass'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close pass editor"><Icon name="close" /></button></div>
-          <form className="admin-form" onSubmit={handleSubmit}>
-            <label>Pass name<NameInput name="name" defaultValue={sanitizeName(pass?.name || '')} required /></label>
-            <label>Description<input name="description" defaultValue={pass?.description || ''} /></label>
-            <div className="admin-form-grid"><label>Price (INR)<input name="price" type="number" min="0" step="0.01" defaultValue={pass?.price ?? 0} required /></label><label>Total slots<input name="totalSlots" type="number" min={Math.max(1, Number(pass?.soldSlots || 0))} step="1" defaultValue={pass?.totalSlots ?? 100} required /></label></div>
-            {error && <p className="admin-form-error" role="alert">{error}</p>}
-            <div className="admin-form-actions"><button type="button" className="admin-secondary-button" onClick={onClose}>Cancel</button><button className="admin-primary-button" disabled={admin.busy}>{admin.busy ? 'Saving…' : 'Save pass'} <Icon name="arrow" /></button></div>
-          </form>
-        </section>
+  return createPortal(
+    <div
+      className="admin-modal-backdrop nested-backdrop"
+      onMouseDown={(event) => {
+        event.stopPropagation()
+        if (event.target === event.currentTarget && !admin.busy) onClose()
+      }}
+    >
+      <section className="admin-dialog pass-editor" role="dialog" aria-modal="true" aria-labelledby="pass-editor-title">
+        <div className="admin-dialog-heading">
+          <div>
+            <span className="admin-kicker">EVENT PASS</span>
+            <h2 id="pass-editor-title">{isEditing ? 'Edit pass' : 'Add a pass'}</h2>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} disabled={admin.busy} aria-label="Close pass editor"><Icon name="close" /></button>
+        </div>
+        <form className="admin-form" onSubmit={handleSubmit}>
+          <label>
+            Pass name
+            <NameInput name="name" value={name} onChange={(e) => { setName(e.target.value); setError('') }} required />
+          </label>
+          <label>
+            Description
+            <input name="description" value={description} onChange={(e) => { setDescription(e.target.value); setError('') }} />
+          </label>
+          <div className="admin-form-grid">
+            <label>
+              Price (INR)
+              <input name="price" type="number" min="0" step="0.01" value={price} onChange={(e) => { setPrice(e.target.value); setError('') }} required />
+            </label>
+            <label>
+              Total slots
+              <input name="totalSlots" type="number" min={minTotalSlots} step="1" value={totalSlots} onChange={(e) => { setTotalSlots(e.target.value); setError('') }} required />
+            </label>
+          </div>
+          {error && <p className="admin-form-error" role="alert">{error}</p>}
+          <div className="admin-form-actions">
+            <button type="button" className="admin-secondary-button" onClick={onClose} disabled={admin.busy}>Cancel</button>
+            <button
+              className="admin-primary-button"
+              disabled={admin.busy || !isValid || (isEditing && !hasChanges)}
+              title={isEditing && !hasChanges ? 'Make a change before saving' : undefined}
+            >
+              {admin.busy ? 'Saving…' : isEditing ? 'Save changes' : 'Add pass'} <Icon name="arrow" />
+            </button>
+          </div>
+        </form>
+      </section>
     </div>,
     document.body,
   )
@@ -2145,6 +4970,7 @@ function AdminPanel({ visitor }) {
   const [registrationEventFilter, setRegistrationEventFilter] = useState('all')
   const [registrationOrganizerFilter, setRegistrationOrganizerFilter] = useState('all')
   const [registrationStatusFilter, setRegistrationStatusFilter] = useState('all')
+  const [registrationCheckInFilter, setRegistrationCheckInFilter] = useState('all')
   const [registrationDateMode, setRegistrationDateMode] = useState('all')
   const [registrationSpecificDate, setRegistrationSpecificDate] = useState(todayDateKey)
   const [eventPage, setEventPage] = useState(1)
@@ -2154,6 +4980,8 @@ function AdminPanel({ visitor }) {
   const [registrationSort, setRegistrationSort] = useState(EMPTY_SORT)
   const [overviewRegistrationSort, setOverviewRegistrationSort] = useState(EMPTY_SORT)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [showQuotaBreakdown, setShowQuotaBreakdown] = useState(false)
+  const [showQuotaRequest, setShowQuotaRequest] = useState(false)
   const eventSortAccessors = useMemo(() => ({
     event: (event) => event.name || '',
     organizer: (event) => event.organizer?.name || event.organizer?.email || '',
@@ -2272,6 +5100,28 @@ function AdminPanel({ visitor }) {
       ) {
         return false
       }
+      if (registrationCheckInFilter !== 'all') {
+        const regQty = Math.max(1, Number(registration.quantity ?? 1))
+        const regCheckedIn = Math.min(
+          regQty,
+          Math.max(0, Number(registration.checkedInCount ?? (registration.isCheckedIn ? regQty : 0))),
+        )
+        if (registrationCheckInFilter === 'checked_in' && regCheckedIn < regQty) {
+          return false
+        }
+        if (
+          registrationCheckInFilter === 'partial_checked_in'
+          && (regCheckedIn <= 0 || regCheckedIn >= regQty)
+        ) {
+          return false
+        }
+        if (
+          registrationCheckInFilter === 'not_checked_in'
+          && (regCheckedIn > 0 || String(registration.status || '').toLowerCase() !== 'confirmed')
+        ) {
+          return false
+        }
+      }
       if (registrationDateMode === 'today' || (registrationDateMode === 'date' && registrationSpecificDate)) {
         const targetDate = registrationDateMode === 'today' ? todayDateKey : registrationSpecificDate
         const visitDateKey = String(registration.selectedDate || '').slice(0, 10)
@@ -2292,6 +5142,7 @@ function AdminPanel({ visitor }) {
     registrationOrganizerFilter,
     registrationEventFilter,
     registrationStatusFilter,
+    registrationCheckInFilter,
     registrationDateMode,
     registrationSpecificDate,
     todayDateKey,
@@ -2303,6 +5154,7 @@ function AdminPanel({ visitor }) {
     || (admin.isSuperAdmin && !admin.eventId && registrationOrganizerFilter !== 'all')
     || (!admin.eventId && registrationEventFilter !== 'all')
     || registrationStatusFilter !== 'all'
+    || registrationCheckInFilter !== 'all'
     || registrationDateMode !== 'all',
   )
   function clearRegistrationFilters() {
@@ -2310,10 +5162,39 @@ function AdminPanel({ visitor }) {
     setRegistrationOrganizerFilter('all')
     setRegistrationEventFilter('all')
     setRegistrationStatusFilter('all')
+    setRegistrationCheckInFilter('all')
     setRegistrationDateMode('all')
     setRegistrationSpecificDate(todayDateKey)
     setRegistrationPage(1)
   }
+
+  const eventRegsAnalytics = useMemo(() => {
+    if (!admin.eventId) return null
+    let confirmed = 0
+    let pending = 0
+    let cancelled = 0
+    let revenue = 0
+    let expectedAttendees = 0
+    let checkedInAttendees = 0
+    for (const reg of admin.registrations) {
+      const qty = Math.max(1, Number(reg.quantity ?? 1))
+      if (reg.status === 'confirmed') {
+        confirmed += 1
+        revenue += Number(reg.amount ?? 0)
+        expectedAttendees += qty
+        const regCheckedIn = Math.min(
+          qty,
+          Math.max(0, Number(reg.checkedInCount ?? (reg.isCheckedIn ? qty : 0))),
+        )
+        checkedInAttendees += regCheckedIn
+      } else if (reg.status === 'pending') {
+        pending += 1
+      } else if (reg.status === 'cancelled') {
+        cancelled += 1
+      }
+    }
+    return { confirmed, pending, cancelled, revenue, expectedAttendees, checkedInAttendees }
+  }, [admin.eventId, admin.registrations])
   function handleEventSort(key) {
     setEventSort((prev) => nextSortState(prev, key))
     setEventPage(1)
@@ -2390,6 +5271,14 @@ function AdminPanel({ visitor }) {
     )
   }
 
+  async function handleDuplicateEvent(event) {
+    if (!event?.id || !admin.canCreateEvents || admin.isQuotaReached) return
+    const cloned = await admin.duplicateEvent(event.publicId || event.id)
+    if (cloned?.id) {
+      admin.openManageEvent(cloned)
+    }
+  }
+
   function backToRegistrations() {
     admin.backToRegistrations()
   }
@@ -2417,80 +5306,180 @@ function AdminPanel({ visitor }) {
           </button>
         </div>
         <div className="admin-sidebar-scroll">
-          <div className="sidebar-section-label">{admin.isGateStaff ? 'GATE CHECK-IN' : 'WORKSPACE'}</div>
-          <nav className="admin-nav" aria-label="Admin navigation">
-            {[
-              ['overview', 'Overview', 'overview', !admin.isGateStaff],
-              ['events', 'Events', 'events', !admin.isGateStaff],
-              ['highlights', 'Sponsors & Guests', 'sparkles', admin.canManageHighlights],
-              ['registrations', 'Registrations', 'registrations', !admin.isGateStaff],
-              ['trash', 'Trash', 'trash', !admin.isGateStaff],
-              ['scanner', 'Scan QR', 'qr', admin.canScanQr],
-              ['scan-history', 'Scan History', 'history', admin.canViewScanHistory],
-              ['gate-staff', 'Gate Staff', 'badge', admin.canManageGateStaff],
-            ].filter(([, , , visible]) => visible).map(([section, label, icon]) => (
-              <button
-                key={section}
-                className={
-                  admin.section === section
-                    ? 'admin-nav-active'
-                    : ''
-                }
-                onClick={() => changeSection(section)}
-              >
-                <Icon name={icon} />
-                <span>{label}</span>
-                {section === 'events' && (
-                  <b>{admin.events.length}</b>
-                )}
-                {section === 'highlights' && (
-                  <b>{admin.highlightsEnabledEvents.length}</b>
-                )}
-                {section === 'scan-history' && admin.totalScanCount?.totalScanCount != null && (
-                  <b>{admin.totalScanCount.totalScanCount}</b>
-                )}
-                {section === 'gate-staff' && admin.gateStaff.length > 0 && (
-                  <b>{admin.gateStaff.length}</b>
-                )}
-              </button>
-            ))}
-          </nav>
-          {admin.isSuperAdmin && (
-            <>
-              <div className="sidebar-section-label sidebar-section-divider">SUPER ADMIN</div>
-              <nav className="admin-nav" aria-label="Super Admin navigation">
-                {[
-                  ['organizers', 'Organizers', 'shield'],
-                  ['users', 'Users', 'users'],
-                  ['audit-logs', 'Audit Log', 'audit'],
-                  ['settings', 'Settings', 'settings'],
-                ].map(([section, label, icon]) => {
-                  const organizersBadge = admin.organizers.length || admin.platformOverview?.accounts?.organizers || 0
-                  const usersBadge = admin.users.length || admin.platformOverview?.accounts?.total || 0
-                  const auditBadge = admin.platformOverview?.auditLogCount ?? admin.auditLogsMeta?.total ?? 0
-                  return (
+          {(() => {
+            const approvalsBadge = admin.platformOverview?.approvalsSummary?.totalPendingApprovals
+              ?? admin.approvals?.summary?.totalPendingApprovals
+              ?? 0
+            const supportAttentionBadge = admin.supportSummary?.needsAttentionCount ?? 0
+            const supportOpenFallback = admin.supportSummary?.open ?? 0
+            const organizersBadge = admin.organizers.length || admin.platformOverview?.accounts?.organizers || 0
+            const usersBadge = admin.users.length || admin.platformOverview?.accounts?.total || 0
+            const auditBadge = admin.platformOverview?.auditLogCount ?? admin.auditLogsMeta?.total ?? 0
+
+            const sidebarGroups = admin.isSuperAdmin
+              ? [
+                  {
+                    id: 'platform',
+                    label: 'PLATFORM',
+                    items: [
+                      { section: 'overview', label: 'Overview', icon: 'overview' },
+                      { section: 'events', label: 'Events', icon: 'events', badge: admin.events.length },
+                      { section: 'registrations', label: 'Registrations', icon: 'registrations' },
+                    ],
+                  },
+                  {
+                    id: 'operations',
+                    label: 'OPERATIONS',
+                    items: [
+                      {
+                        section: 'approvals',
+                        label: 'Approvals',
+                        icon: 'approvals',
+                        badge: approvalsBadge > 0 ? approvalsBadge : null,
+                        alert: approvalsBadge > 0,
+                      },
+                      {
+                        section: 'support',
+                        label: 'Support Desk',
+                        icon: 'support',
+                        badge: supportAttentionBadge > 0 ? supportAttentionBadge : null,
+                        alert: supportAttentionBadge > 0,
+                      },
+                    ],
+                  },
+                  {
+                    id: 'administration',
+                    label: 'ADMINISTRATION',
+                    items: [
+                      { section: 'organizers', label: 'Organizers', icon: 'shield', badge: organizersBadge > 0 ? organizersBadge : null },
+                      { section: 'users', label: 'Users', icon: 'users', badge: usersBadge > 0 ? usersBadge : null },
+                      { section: 'audit-logs', label: 'Audit Log', icon: 'audit', badge: auditBadge > 0 ? auditBadge : null },
+                      { section: 'trash', label: 'Trash', icon: 'trash', badge: admin.trashCount > 0 ? admin.trashCount : null, visible: admin.canSeeTrash },
+                      { section: 'settings', label: 'Settings', icon: 'settings' },
+                    ],
+                  },
+                ]
+              : admin.isGateStaff
+                ? [
+                    {
+                      id: 'gate-checkin',
+                      label: 'GATE CHECK-IN',
+                      items: [
+                        { section: 'scanner', label: 'Scan QR', icon: 'qr', visible: admin.canScanQr },
+                        {
+                          section: 'scan-history',
+                          label: 'Scan History',
+                          icon: 'history',
+                          badge: admin.totalScanCount?.totalScanCount != null ? admin.totalScanCount.totalScanCount : null,
+                          visible: admin.canViewScanHistory,
+                        },
+                      ],
+                    },
+                    {
+                      id: 'help',
+                      label: 'HELP',
+                      items: [
+                        {
+                          section: 'support',
+                          label: 'Support',
+                          icon: 'support',
+                          badge: supportAttentionBadge > 0 ? supportAttentionBadge : supportOpenFallback > 0 ? supportOpenFallback : null,
+                          alert: supportAttentionBadge > 0,
+                        },
+                      ],
+                    },
+                  ]
+                : [
+                    {
+                      id: 'workspace',
+                      label: 'WORKSPACE',
+                      items: [
+                        { section: 'overview', label: 'Overview', icon: 'overview' },
+                        { section: 'events', label: 'Events', icon: 'events', badge: admin.events.length },
+                        {
+                          section: 'highlights',
+                          label: 'Sponsors & Guests',
+                          icon: 'sparkles',
+                          badge: admin.highlightsEnabledEvents.length,
+                          visible: admin.canManageHighlights,
+                        },
+                        { section: 'registrations', label: 'Registrations', icon: 'registrations' },
+                      ],
+                    },
+                    {
+                      id: 'gate-operations',
+                      label: 'GATE OPERATIONS',
+                      items: [
+                        { section: 'scanner', label: 'Scan QR', icon: 'qr', visible: admin.canScanQr },
+                        {
+                          section: 'scan-history',
+                          label: 'Scan History',
+                          icon: 'history',
+                          badge: admin.totalScanCount?.totalScanCount != null ? admin.totalScanCount.totalScanCount : null,
+                          visible: admin.canViewScanHistory,
+                        },
+                        {
+                          section: 'gate-staff',
+                          label: 'Gate Staff',
+                          icon: 'badge',
+                          badge: admin.gateStaff.length > 0 ? admin.gateStaff.length : null,
+                          visible: admin.canManageGateStaff,
+                        },
+                      ],
+                    },
+                    {
+                      id: 'support-archive',
+                      label: 'SUPPORT & ARCHIVE',
+                      items: [
+                        {
+                          section: 'support',
+                          label: 'Support',
+                          icon: 'support',
+                          badge: supportAttentionBadge > 0 ? supportAttentionBadge : supportOpenFallback > 0 ? supportOpenFallback : null,
+                          alert: supportAttentionBadge > 0,
+                        },
+                        {
+                          section: 'trash',
+                          label: 'Trash',
+                          icon: 'trash',
+                          badge: admin.trashCount > 0 ? admin.trashCount : null,
+                          visible: admin.canSeeTrash,
+                        },
+                      ],
+                    },
+                  ]
+
+            const visibleGroups = sidebarGroups
+              .map((group) => ({
+                ...group,
+                items: group.items.filter((item) => item.visible !== false),
+              }))
+              .filter((group) => group.items.length > 0)
+
+            return visibleGroups.map((group, groupIndex) => (
+              <div key={group.id} className="sidebar-nav-group">
+                <div className={`sidebar-section-label${groupIndex > 0 ? ' sidebar-section-divider' : ''}`}>
+                  {group.label}
+                </div>
+                <nav className="admin-nav" aria-label={group.label}>
+                  {group.items.map((item) => (
                     <button
-                      key={section}
-                      className={admin.section === section ? 'admin-nav-active' : ''}
-                      onClick={() => changeSection(section)}
+                      key={item.section}
+                      type="button"
+                      className={admin.section === item.section ? 'admin-nav-active' : ''}
+                      onClick={() => changeSection(item.section)}
                     >
-                      <Icon name={icon} />
-                      <span>{label}</span>
-                      {section === 'organizers' && organizersBadge > 0 && (
-                        <b>{organizersBadge}</b>
-                      )}
-                      {section === 'users' && usersBadge > 0 && (
-                        <b>{usersBadge}</b>
-                      )}
-                      {section === 'audit-logs' && auditBadge > 0 && (
-                        <b>{auditBadge}</b>
+                      <Icon name={item.icon} />
+                      <span>{item.label}</span>
+                      {item.badge != null && (
+                        <b className={item.alert ? 'sidebar-badge-alert' : ''}>{item.badge}</b>
                       )}
                     </button>
-                  )
-                })}
-              </nav>
-            </>
-          )}
+                  ))}
+                </nav>
+              </div>
+            ))
+          })()}
         </div>
         <div className="sidebar-bottom"><div className="admin-user-chip"><span className="admin-user-avatar">{visitor.email?.[0]?.toUpperCase() || 'A'}</span><span><strong>{visitor.email || getRoleLabel(visitor.role)}</strong><small>{getRoleLabel(visitor.role)}</small></span></div><button className="admin-view-as-visitor" onClick={visitor.viewAsVisitor}><Icon name="eye" /> View as visitor</button><button className="admin-signout" onClick={visitor.signOut}>Sign out <Icon name="arrow" /></button></div>
       </aside>
@@ -2503,11 +5492,41 @@ function AdminPanel({ visitor }) {
           >
             ☰
           </button>
-        )}        <div><span className="admin-breadcrumb">{['organizers', 'users', 'audit-logs', 'settings'].includes(admin.section) ? 'Super Admin' : admin.isGateStaff ? 'Gate Check-In' : 'Workspace'}</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration ${formatEntityRef(null, admin.registrationId)}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage ${formatEntityRef(null, admin.managedEventId, 'event #')}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'highlights' ? 'Sponsors & Guests' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : admin.section === 'gate-staff' ? 'Gate Staff' : admin.section === 'organizers' ? 'Organizers' : admin.section === 'users' ? 'Users' : admin.section === 'audit-logs' ? 'Audit Log' : admin.section === 'settings' ? 'Platform Settings' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
+        )}        <div><span className="admin-breadcrumb">{admin.isSuperAdmin ? (['approvals', 'support'].includes(admin.section) ? 'Operations' : ['organizers', 'users', 'audit-logs', 'trash', 'settings'].includes(admin.section) ? 'Administration' : 'Platform') : admin.isGateStaff ? (admin.section === 'support' ? 'Help' : 'Gate Check-In') : (['scanner', 'scan-history', 'gate-staff'].includes(admin.section) ? 'Gate Operations' : ['support', 'trash'].includes(admin.section) ? 'Support & Archive' : 'Workspace')}</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration ${formatEntityRef(null, admin.registrationId)}` : admin.supportTicketId ? `Ticket ${formatEntityRef(null, admin.supportTicketId)}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage ${formatEntityRef(null, admin.managedEventId, 'event #')}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'highlights' ? 'Sponsors & Guests' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : admin.section === 'gate-staff' ? 'Gate Staff' : admin.section === 'support' ? (admin.isSuperAdmin ? 'Support Desk' : 'Support') : admin.section === 'approvals' ? 'Approvals' : admin.section === 'organizers' ? 'Organizers' : admin.section === 'users' ? 'Users' : admin.section === 'audit-logs' ? 'Audit Log' : admin.section === 'settings' ? 'Platform Settings' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
         <div className="admin-content">
           {admin.error && <div className="admin-alert" role="alert"><span>{admin.error}</span><button onClick={() => admin.refresh()}>Retry</button></div>}
           {admin.section === 'overview' && <>
-            <div className="admin-page-title"><div><span className="admin-kicker">{admin.isSuperAdmin ? 'SUPER ADMIN · PLATFORM CONTROL' : 'ORGANIZER OPERATIONS'}</span><h1>Overview</h1><p>{admin.isSuperAdmin ? 'Unified view of platform accounts, approvals, database health, events, and revenue.' : 'A clear view of your events and attendance.'}</p></div>{admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}</div>
+            <div className="admin-page-title">
+              <div>
+                <span className="admin-kicker">{admin.isSuperAdmin ? 'SUPER ADMIN · PLATFORM CONTROL' : 'ORGANIZER OPERATIONS'}</span>
+                <div className="admin-title-with-badge">
+                  <h1>Overview</h1>
+                  {admin.isOrganizer && admin.maxActiveEvents !== null && (
+                    <span
+                      className={`organizer-quota-pill${admin.isQuotaReached ? ' is-full' : admin.isPublishedQuotaReached ? ' is-warn' : ''}`}
+                    >
+                      Quota: {admin.activeQuotaUsed}/{admin.maxActiveEvents} published
+                      {admin.draftQuotaUsed > 0 ? ` · ${admin.draftQuotaUsed} draft` : ' (+1 draft)'}
+                    </span>
+                  )}
+                </div>
+                <p>{admin.isSuperAdmin ? 'Unified view of platform accounts, approvals, database health, events, and revenue.' : 'Revenue, attendance, setup alerts, and quick actions across your events.'}</p>
+              </div>
+              {admin.canCreateEvents && (
+                <button
+                  className="admin-primary-button"
+                  onClick={createNewEvent}
+                  disabled={admin.isQuotaReached}
+                  title={admin.isQuotaReached
+                    ? `Event quota reached (${admin.maxActiveEvents} published + 1 draft)`
+                    : admin.isPublishedQuotaReached
+                      ? 'Published quota full — create using your +1 extra Draft slot'
+                      : 'Create a new event'}
+                >
+                  <Icon name="plus" /> {admin.isPublishedQuotaReached && admin.canCreateExtraDraft ? 'New draft' : 'New event'}
+                </button>
+              )}
+            </div>
             {admin.isSuperAdmin ? (
               <SuperAdminDashboardBlock
                 admin={admin}
@@ -2517,12 +5536,16 @@ function AdminPanel({ visitor }) {
                 onPublishDraft={handlePublishDraft}
               />
             ) : (
-              <div className="admin-metrics">
-                <Metric label="Total revenue" value={formatMoney(summary.totalRevenue)} note="Across all registrations" icon="overview" accent="green" />
-                <Metric label="Registrations" value={summary.totalRegistrations ?? '—'} note={`${summary.totalSoldSlots ?? 0} tickets reserved`} icon="registrations" accent="coral" />
-                <Metric label="Booking open" value={summary.activeEvents ?? '—'} note={`${summary.upcomingEvents ?? 0} upcoming · ${(summary.closedEvents ?? 0) + (summary.draftEvents ?? 0)} closed/draft`} icon="events" accent="gold" />
-                <Metric label="Pass types" value={summary.totalPasses ?? '—'} note="Across all events" icon="overview" accent="blue" />
-              </div>
+              <OrganizerOverviewBlock
+                admin={admin}
+                summary={summary}
+                onNavigate={changeSection}
+                onCreateEvent={createNewEvent}
+                onManageEvent={editEvent}
+                onExportAttendees={() => downloadRegistrationsCsv(sortedRegistrations, { includeOrganizer: false })}
+                onOpenQuotaModal={() => setShowQuotaBreakdown(true)}
+                onRequestQuota={() => setShowQuotaRequest(true)}
+              />
             )}
             <section className="admin-panel-section">
               <div className="admin-section-heading"><div><span className="admin-kicker">YOUR CALENDAR</span><h2>Recent events</h2></div><button className="admin-link-button" onClick={() => changeSection('events')}>View all <Icon name="arrow" /></button></div>
@@ -2532,6 +5555,10 @@ function AdminPanel({ visitor }) {
                 onEdit={editEvent}
                 onView={viewEventRegistrations}
                 onQuickToggle={handleQuickBookingToggle}
+                onDuplicate={admin.canCreateEvents ? handleDuplicateEvent : null}
+                duplicateDisabled={admin.isQuotaReached}
+                publishQuotaDisabled={admin.isPublishedQuotaReached}
+                quotaLimit={admin.maxActiveEvents}
                 onBulkDelete={admin.canDeleteRecords ? admin.removeEvents : null}
                 showOrganizer={admin.isSuperAdmin}
                 canPublish={admin.canPublishEvents}
@@ -2563,24 +5590,66 @@ function AdminPanel({ visitor }) {
               onBack={admin.backToEvents}
               onViewRegistrations={viewEventRegistrations}
               onCreated={(newEventId) => admin.openManageEvent(newEventId)}
+              onOpenQuotaModal={() => setShowQuotaBreakdown(true)}
+              onRequestQuota={() => setShowQuotaRequest(true)}
             />
           ) : admin.section === 'events' && <>
             <div className="admin-page-title">
-              <div><span className="admin-kicker">EVENT CATALOG</span><h1>Events</h1><p>Create events, control booking windows, and manage passes.</p></div>
+              <div>
+                <span className="admin-kicker">EVENT CATALOG</span>
+                <div className="admin-title-with-badge">
+                  <h1>Events</h1>
+                  {admin.isOrganizer && admin.maxActiveEvents !== null && (
+                    <span
+                      className={`organizer-quota-pill${admin.isQuotaReached ? ' is-full' : admin.isPublishedQuotaReached ? ' is-warn' : ''}`}
+                    >
+                      Quota: {admin.activeQuotaUsed}/{admin.maxActiveEvents} published
+                      {admin.draftQuotaUsed > 0 ? ` · ${admin.draftQuotaUsed} draft` : ' (+1 draft)'}
+                    </span>
+                  )}
+                </div>
+                <p>Create events, control booking windows, and manage passes.</p>
+              </div>
               <div className="scan-history-header-actions">
-                {admin.isSuperAdmin && (
+                {admin.isOrganizer && admin.maxActiveEvents !== null && (
                   <button
                     type="button"
                     className="admin-secondary-button"
-                    onClick={() => downloadEventsCsv(filteredEvents, { includeOrganizer: true })}
-                    disabled={filteredEvents.length === 0}
+                    onClick={() => setShowQuotaBreakdown(true)}
                   >
-                    <Icon name="download" /> Export CSV
+                    <Icon name="layers" /> Quota breakdown
                   </button>
                 )}
-                {admin.canCreateEvents && <button className="admin-primary-button" onClick={createNewEvent}><Icon name="plus" /> New event</button>}
+                <button
+                  type="button"
+                  className="admin-secondary-button"
+                  onClick={() => downloadEventsCsv(filteredEvents, { includeOrganizer: admin.isSuperAdmin })}
+                  disabled={filteredEvents.length === 0}
+                >
+                  <Icon name="download" /> Export CSV
+                </button>
+                {admin.canCreateEvents && (
+                  <button
+                    className="admin-primary-button"
+                    onClick={createNewEvent}
+                    disabled={admin.isQuotaReached}
+                    title={admin.isQuotaReached
+                      ? `Event quota reached (${admin.maxActiveEvents} published + 1 draft)`
+                      : admin.isPublishedQuotaReached
+                        ? 'Published quota full — create using your +1 extra Draft slot'
+                        : 'Create a new event'}
+                  >
+                    <Icon name="plus" /> {admin.isPublishedQuotaReached && admin.canCreateExtraDraft ? 'New draft' : 'New event'}
+                  </button>
+                )}
               </div>
             </div>
+            <OrganizerQuotaBanner
+              admin={admin}
+              context="events"
+              onOpenBreakdown={() => setShowQuotaBreakdown(true)}
+              onRequestQuota={() => setShowQuotaRequest(true)}
+            />
             <div className="admin-toolbar scan-filters-bar">
               <label className="admin-search"><span>⌕</span><input value={eventSearch} onChange={(event) => { setEventSearch(event.target.value); setEventPage(1) }} placeholder={admin.isSuperAdmin ? 'Search events, locations, or organizers' : 'Search events or locations'} /></label>
               <div className="scan-filter-controls">
@@ -2632,6 +5701,10 @@ function AdminPanel({ visitor }) {
                 onEdit={editEvent}
                 onView={viewEventRegistrations}
                 onQuickToggle={handleQuickBookingToggle}
+                onDuplicate={admin.canCreateEvents ? handleDuplicateEvent : null}
+                duplicateDisabled={admin.isQuotaReached}
+                publishQuotaDisabled={admin.isPublishedQuotaReached}
+                quotaLimit={admin.maxActiveEvents}
                 onBulkDelete={admin.canDeleteRecords ? admin.removeEvents : null}
                 showOrganizer={admin.isSuperAdmin}
                 canPublish={admin.canPublishEvents}
@@ -2676,16 +5749,17 @@ function AdminPanel({ visitor }) {
                   </p>
                 </div>
                 <div className="scan-history-header-actions">
-                  {admin.isSuperAdmin && (
-                    <button
-                      type="button"
-                      className="admin-secondary-button"
-                      onClick={() => downloadRegistrationsCsv(filteredRegistrations, { includeOrganizer: true })}
-                      disabled={filteredRegistrations.length === 0}
-                    >
-                      <Icon name="download" /> Export CSV
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="admin-secondary-button"
+                    onClick={() => downloadRegistrationsCsv(filteredRegistrations, {
+                      includeOrganizer: admin.isSuperAdmin,
+                      filenamePrefix: admin.eventId ? `gather-attendees-${admin.eventId}` : 'gather-registrations',
+                    })}
+                    disabled={filteredRegistrations.length === 0}
+                  >
+                    <Icon name="download" /> Export CSV
+                  </button>
                   {admin.eventId && (
                     <button
                       type="button"
@@ -2697,6 +5771,29 @@ function AdminPanel({ visitor }) {
                   )}
                 </div>
               </div>
+
+              {eventRegsAnalytics && (
+                <div className="event-regs-analytics-strip" role="region" aria-label="Event registration summary">
+                  <div className="event-regs-stat">
+                    <span>Confirmed revenue</span>
+                    <strong>{formatMoney(eventRegsAnalytics.revenue)}</strong>
+                  </div>
+                  <div className="event-regs-stat">
+                    <span>Confirmed bookings</span>
+                    <strong>{eventRegsAnalytics.confirmed}</strong>
+                  </div>
+                  <div className="event-regs-stat">
+                    <span>Pending / Cancelled</span>
+                    <strong>{eventRegsAnalytics.pending} / {eventRegsAnalytics.cancelled}</strong>
+                  </div>
+                  <div className="event-regs-stat">
+                    <span>Checked-in attendees</span>
+                    <strong>
+                      {eventRegsAnalytics.checkedInAttendees} / {eventRegsAnalytics.expectedAttendees}
+                    </strong>
+                  </div>
+                </div>
+              )}
 
               <div className="admin-toolbar scan-filters-bar">
                 <label className="admin-search">
@@ -2759,6 +5856,21 @@ function AdminPanel({ visitor }) {
                     <option value="confirmed">Confirmed</option>
                     <option value="pending">Pending</option>
                     <option value="cancelled">Cancelled</option>
+                  </select>
+
+                  <select
+                    className="admin-filter-select"
+                    aria-label="Filter registrations by check-in status"
+                    value={registrationCheckInFilter}
+                    onChange={(event) => {
+                      setRegistrationCheckInFilter(event.target.value)
+                      setRegistrationPage(1)
+                    }}
+                  >
+                    <option value="all">All check-ins</option>
+                    <option value="checked_in">Checked in (full)</option>
+                    <option value="partial_checked_in">Partially checked in</option>
+                    <option value="not_checked_in">Not checked in</option>
                   </select>
 
                   <select
@@ -2845,6 +5957,14 @@ function AdminPanel({ visitor }) {
             />
           )}
 
+          {admin.section === 'approvals' && admin.isSuperAdmin && (
+            <ApprovalsSection
+              admin={admin}
+              onManageEvent={editEvent}
+              onPublishDraft={handlePublishDraft}
+            />
+          )}
+
           {admin.section === 'organizers' && admin.isSuperAdmin && (
             <OrganizersSection admin={admin} />
           )}
@@ -2857,11 +5977,34 @@ function AdminPanel({ visitor }) {
             <AuditLogsSection admin={admin} />
           )}
 
+          {admin.section === 'support' && (
+            <SupportSection
+              admin={admin}
+              currentUserId={visitor.userId}
+              onNavigateSection={changeSection}
+              onManageEvent={editEvent}
+            />
+          )}
+
           {admin.section === 'settings' && admin.isSuperAdmin && (
             <PlatformSettingsSection admin={admin} />
           )}
         </div>
       </main>
+      {showQuotaBreakdown && admin.isOrganizer && admin.maxActiveEvents !== null && (
+        <OrganizerQuotaBreakdownModal
+          admin={admin}
+          onManageEvent={editEvent}
+          onRequestQuota={() => setShowQuotaRequest(true)}
+          onClose={() => setShowQuotaBreakdown(false)}
+        />
+      )}
+      {showQuotaRequest && admin.isOrganizer && admin.maxActiveEvents !== null && (
+        <QuotaRequestModal
+          admin={admin}
+          onClose={() => setShowQuotaRequest(false)}
+        />
+      )}
       {admin.notice && <div className="admin-toast" role="status"><span>{admin.notice.message}</span><button onClick={admin.dismissNotice} aria-label="Dismiss notification"><Icon name="close" /></button></div>}
     </div>
     </AdminConfirmProvider>
@@ -2874,6 +6017,10 @@ function EventTable({
   onEdit,
   onView,
   onQuickToggle,
+  onDuplicate,
+  duplicateDisabled = false,
+  publishQuotaDisabled = false,
+  quotaLimit = null,
   onBulkDelete,
   showOrganizer = false,
   canPublish = true,
@@ -2885,6 +6032,20 @@ function EventTable({
   const confirmAction = useAdminConfirm()
   const selection = useTableSelection(allEvents, events)
   const allowSelection = Boolean(onBulkDelete)
+
+  async function handleDuplicateRow(event) {
+    if (!onDuplicate || duplicateDisabled) return
+    const ok = await confirmAction({
+      kicker: 'DUPLICATE EVENT',
+      title: `Duplicate “${event.name}”?`,
+      description: 'Creates a new Draft copy scheduled 7 days ahead with all pass tiers cloned (starting at 0 sold).',
+      note: 'Time slots and past registrations are not copied so you can start fresh.',
+      confirmLabel: 'Duplicate as Draft',
+      tone: 'primary',
+    })
+    if (!ok) return
+    await onDuplicate(event)
+  }
 
   async function handleBulkDelete() {
     if (!onBulkDelete || selection.selectedCount === 0) return
@@ -2956,11 +6117,13 @@ function EventTable({
       </tr></thead><tbody>{events.map((event) => {
         const isSelected = allowSelection && event.id != null && selection.selectedSet.has(event.id)
         const meta = getEventStateMeta(event)
-        const secondaryNote = getEventSecondaryStateNote(event, meta)
+        const secondaryNote = getEventSecondaryStateNote(event, meta, canPublish)
         const rawQuickAction = onQuickToggle ? getQuickBookingAction(event) : null
         const quickAction = rawQuickAction && (rawQuickAction.tone !== 'publish' || canPublish)
           ? rawQuickAction
           : null
+        const missingPasses = meta.eventPhase !== 'ended' && event.passesCount === 0
+        const missingSlots = meta.eventPhase !== 'ended' && Boolean(event.timeSlotsEnabled) && event.activeTimeSlotsCount === 0
         return <tr key={event.id} className={isSelected ? 'is-selected' : ''}>
           {allowSelection && (
             <td className="table-select-col">
@@ -2974,7 +6137,16 @@ function EventTable({
               />
             </td>
           )}
-          <td><strong className="table-primary">{event.name}</strong><span className="table-secondary">{event.publicId ? `${event.publicId} · ` : ''}{event.description || 'No description added'}</span></td>
+          <td>
+            <strong className="table-primary">{event.name}</strong>
+            <span className="table-secondary">{event.publicId ? `${event.publicId} · ` : ''}{event.description || 'No description added'}</span>
+            {(missingPasses || missingSlots) && (
+              <div className="event-setup-warnings">
+                {missingPasses && <span className="event-setup-warning-tag">No active passes</span>}
+                {missingSlots && <span className="event-setup-warning-tag">No active time slots</span>}
+              </div>
+            )}
+          </td>
           {showOrganizer && (
             <td>
               <strong className="table-primary">{event.organizer?.name || 'Unassigned'}</strong>
@@ -2995,9 +6167,25 @@ function EventTable({
                   type="button"
                   className={`admin-secondary-button row-edit-button quick-state-button is-${quickAction.tone}`}
                   onClick={() => onQuickToggle(event)}
-                  disabled={busy}
+                  disabled={busy || (quickAction.tone === 'publish' && publishQuotaDisabled)}
+                  title={quickAction.tone === 'publish' && publishQuotaDisabled
+                    ? `Active published quota (${quotaLimit ?? 'limit'}) is full`
+                    : undefined}
                 >
                   {quickAction.label}
+                </button>
+              )}
+              {onDuplicate && (
+                <button
+                  type="button"
+                  className="admin-secondary-button row-edit-button"
+                  onClick={() => handleDuplicateRow(event)}
+                  disabled={busy || duplicateDisabled}
+                  title={duplicateDisabled
+                    ? `Active event quota (${quotaLimit ?? 'limit'}) reached`
+                    : `Duplicate ${event.name} as a new Draft`}
+                >
+                  <Icon name="copy" /> Duplicate
                 </button>
               )}
               <button type="button" className="admin-secondary-button row-view-button" onClick={() => onView(event)}><Icon name="eye" /> Registrations</button>
@@ -3114,13 +6302,44 @@ function RegistrationTable({ registrations, allRegistrations = registrations, on
               />
             </td>
           )}
-          <td><strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong><span className="table-secondary">{registration.publicId ? `${registration.publicId} · ` : ''}{registration.email || 'No email provided'}</span></td>
+          <td>
+            <strong className="table-primary">{registration.attendeeName || 'Visitor'}</strong>
+            <span className="table-secondary">
+              {[registration.publicId, registration.phone, registration.email].filter(Boolean).join(' · ') || 'No contact provided'}
+            </span>
+          </td>
           <td><strong className="table-primary">{registrationEventName(registration)}</strong><span className="table-secondary">{registrationPassName(registration)}{registrationPassPrice(registration) != null && ` · ${formatMoney(registrationPassPrice(registration))} per person`}</span></td>
           <td><span className="table-date">{formatDate(registration.createdAt, true)}</span></td>
           <td><span className="table-date">{formatDate(registration.selectedDate)}</span></td>
           <td><span className="people-count">{registration.quantity ?? 1}</span></td>
           <td><strong className="amount-cell">{formatMoney(registration.amount)}</strong></td>
-          <td><span className={`payment-status ${registration.status}`}>{registration.status}</span></td>
+          <td>
+            <div className="reg-status-cell">
+              <span className={`payment-status ${registration.status}`}>{registration.status}</span>
+              {String(registration.status || '').toLowerCase() === 'confirmed' && (() => {
+                const regQty = Math.max(1, Number(registration.quantity ?? 1))
+                const regCheckedIn = Math.min(
+                  regQty,
+                  Math.max(0, Number(registration.checkedInCount ?? (registration.isCheckedIn ? regQty : 0))),
+                )
+                const isFull = regCheckedIn >= regQty
+                const isPartial = regCheckedIn > 0 && regCheckedIn < regQty
+                return (
+                  <span
+                    className={`checkin-tag ${
+                      isFull ? 'is-checked-in' : isPartial ? 'is-partial' : 'is-pending-checkin'
+                    }`}
+                  >
+                    {isFull
+                      ? (regQty > 1 ? `Checked in (${regCheckedIn}/${regQty})` : 'Checked in')
+                      : isPartial
+                        ? `Partial (${regCheckedIn}/${regQty})`
+                        : 'Not checked in'}
+                  </span>
+                )
+              })()}
+            </div>
+          </td>
           <td className="registration-actions">
             <div className="table-action-group">
               <button type="button" className="admin-secondary-button row-edit-button registration-view-button" onClick={() => onView(registration)} aria-label={`View registration ${formatEntityRef(registration.publicId, registration.id)}`}><Icon name="eye" /> View</button>
@@ -3223,6 +6442,33 @@ function RegistrationDetail({ registrationId, admin, onBack }) {
               <div><dt>Quantity</dt><dd>{registration.quantity ?? 1}</dd></div>
               <div><dt>Amount</dt><dd>{formatMoney(registration.amount)}</dd></div>
               <div><dt>Payment status</dt><dd><span className={`payment-status ${String(registration.status || '').toLowerCase()}`}>{registration.status || 'Unknown'}</span></dd></div>
+              {String(registration.status || '').toLowerCase() === 'confirmed' && (() => {
+                const regQty = Math.max(1, Number(registration.quantity ?? 1))
+                const regCheckedIn = Math.min(
+                  regQty,
+                  Math.max(0, Number(registration.checkedInCount ?? (registration.isCheckedIn ? regQty : 0))),
+                )
+                const isFull = regCheckedIn >= regQty
+                const isPartial = regCheckedIn > 0 && regCheckedIn < regQty
+                return (
+                  <div>
+                    <dt>Check-in status</dt>
+                    <dd>
+                      <span
+                        className={`checkin-tag ${
+                          isFull ? 'is-checked-in' : isPartial ? 'is-partial' : 'is-pending-checkin'
+                        }`}
+                      >
+                        {isFull
+                          ? `Checked in${regQty > 1 ? ` (${regCheckedIn}/${regQty})` : ''}${Number(registration.scanCount || 0) > 1 ? ` · ${registration.scanCount} scans` : ''}`
+                          : isPartial
+                            ? `Partially checked in (${regCheckedIn} of ${regQty} entered · ${regQty - regCheckedIn} remaining)`
+                            : 'Not checked in yet'}
+                      </span>
+                    </dd>
+                  </div>
+                )
+              })()}
             </dl>
           </article>
         </div>
@@ -4095,7 +7341,6 @@ function ScanHistorySection({ admin }) {
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [eventFilter, setEventFilter] = useState('all')
-  const [organizerFilter, setOrganizerFilter] = useState('all')
   const [scannerFilter, setScannerFilter] = useState('all')
   const [resultFilter, setResultFilter] = useState('all')
   const [methodFilter, setMethodFilter] = useState('all')
@@ -4124,7 +7369,6 @@ function ScanHistorySection({ admin }) {
     }
     if (debouncedSearch) filters.search = debouncedSearch
     if (eventFilter !== 'all') filters.eventId = eventFilter
-    if (admin.isSuperAdmin && organizerFilter !== 'all') filters.organizerId = organizerFilter
     if (scannerFilter !== 'all') filters.scannedByAdminId = scannerFilter
     if (resultFilter !== 'all') filters.result = resultFilter
     if (methodFilter !== 'all') filters.method = methodFilter
@@ -4146,8 +7390,6 @@ function ScanHistorySection({ admin }) {
     page,
     debouncedSearch,
     eventFilter,
-    admin.isSuperAdmin,
-    organizerFilter,
     scannerFilter,
     resultFilter,
     methodFilter,
@@ -4189,26 +7431,9 @@ function ScanHistorySection({ admin }) {
   const rows = admin.scanHistory
   const meta = admin.scanHistoryMeta || {}
   const pagination = meta.pagination || { page: 1, limit: PAGE_LIMIT, total: rows.length, pageCount: 1 }
-  const facets = meta.facets || { scanners: [], organizers: [] }
+  const facets = meta.facets || { scanners: [] }
   const stats = admin.totalScanCount || {}
   const progress = admin.checkInProgress
-
-  const organizerOptions = useMemo(() => {
-    const map = new Map()
-    for (const org of admin.organizers || []) {
-      map.set(String(org.publicId || org.id), {
-        value: org.publicId || String(org.id),
-        label: org.name || org.email,
-      })
-    }
-    for (const org of facets.organizers || []) {
-      const key = String(org.publicId || org.id)
-      if (!map.has(key)) {
-        map.set(key, { value: key, label: org.name })
-      }
-    }
-    return [...map.values()].sort((a, b) => a.label.localeCompare(b.label))
-  }, [admin.organizers, facets.organizers])
 
   const scannerOptions = useMemo(() => {
     const map = new Map()
@@ -4226,7 +7451,6 @@ function ScanHistorySection({ admin }) {
   const hasActiveFilters = Boolean(
     search.trim()
     || eventFilter !== 'all'
-    || (admin.isSuperAdmin && organizerFilter !== 'all')
     || scannerFilter !== 'all'
     || resultFilter !== 'all'
     || methodFilter !== 'all'
@@ -4237,7 +7461,6 @@ function ScanHistorySection({ admin }) {
     setSearch('')
     setDebouncedSearch('')
     setEventFilter('all')
-    setOrganizerFilter('all')
     setScannerFilter('all')
     setResultFilter('all')
     setMethodFilter('all')
@@ -4253,7 +7476,7 @@ function ScanHistorySection({ admin }) {
     setExporting(true)
     try {
       const exportRows = await admin.fetchScanHistoryExport(buildQueryFilters)
-      downloadScanHistoryCsv(exportRows, { includeOrganizer: admin.isSuperAdmin })
+      downloadScanHistoryCsv(exportRows, { includeOrganizer: false })
     } finally {
       setExporting(false)
     }
@@ -4309,18 +7532,10 @@ function ScanHistorySection({ admin }) {
       <div className="admin-page-title">
         <div>
           <span className="admin-kicker">
-            {admin.isSuperAdmin
-              ? 'PLATFORM ENTRY AUDIT'
-              : admin.isGateStaff
-                ? 'GATE CHECK-IN LOG'
-                : 'ENTRY TRACKING'}
+            {admin.isGateStaff ? 'GATE CHECK-IN LOG' : 'ENTRY TRACKING'}
           </span>
           <h1>Scan History</h1>
-          <p>
-            {admin.isSuperAdmin
-              ? 'Audit every allowed, repeated, and rejected check-in across all organizers and gate staff.'
-              : 'Monitor live check-in progress and verify entry attempts across your events.'}
-          </p>
+          <p>Monitor live check-in progress and verify entry attempts across your events.</p>
         </div>
         <div className="scan-history-header-actions">
           <button
@@ -4403,23 +7618,6 @@ function ScanHistorySection({ admin }) {
               </option>
             ))}
           </select>
-
-          {admin.isSuperAdmin && organizerOptions.length > 0 && (
-            <select
-              className="admin-filter-select"
-              aria-label="Filter by organizer"
-              value={organizerFilter}
-              onChange={(event) => {
-                setOrganizerFilter(event.target.value)
-                setPage(1)
-              }}
-            >
-              <option value="all">All organizers</option>
-              {organizerOptions.map((org) => (
-                <option key={org.value} value={org.value}>{org.label}</option>
-              ))}
-            </select>
-          )}
 
           {scannerOptions.length > 0 && (
             <select
@@ -4575,9 +7773,6 @@ function ScanHistorySection({ admin }) {
                   )}
                   <SortableTh label="ATTENDEE" sortKey="attendee" sortState={sortState} onSort={handleSort} />
                   <SortableTh label="EVENT & PASS" sortKey="eventPass" sortState={sortState} onSort={handleSort} />
-                  {admin.isSuperAdmin && (
-                    <SortableTh label="ORGANIZER" sortKey="organizer" sortState={sortState} onSort={handleSort} />
-                  )}
                   <SortableTh label="SCANNED BY" sortKey="scanner" sortState={sortState} onSort={handleSort} />
                   <SortableTh label="SCANNED AT" sortKey="scannedAt" sortState={sortState} onSort={handleSort} />
                   <SortableTh label="VISIT DATE" sortKey="visitDate" sortState={sortState} onSort={handleSort} />
@@ -4600,20 +7795,36 @@ function ScanHistorySection({ admin }) {
                   const isExpiredRejection =
                     scan.scanResult === 'rejected'
                     && (scan.failureReason === 'expired' || scan.failureReason === 'event_ended')
-                  const resultClass = scan.scanResult === 'allowed'
-                    ? 'is-allowed'
-                    : scan.scanResult === 'repeated'
-                      ? 'is-repeated'
-                      : isExpiredRejection
-                        ? 'is-expired'
-                        : 'is-rejected'
-                  const resultLabel = scan.scanResult === 'allowed'
-                    ? 'Allowed'
-                    : scan.scanResult === 'repeated'
-                      ? `Repeated (#${scan.scanNumber ?? 2})`
-                      : isExpiredRejection
-                        ? 'Expired'
-                        : 'Rejected'
+                  const scanQty = Math.max(1, Number(scan.quantity ?? 1))
+                  const admittedCount = Number(scan.admittedCount ?? 0)
+                  const checkedInAfter = scan.checkedInAfter != null ? Number(scan.checkedInAfter) : null
+                  const isPartialAllowed =
+                    scan.scanResult === 'allowed'
+                    && scanQty > 1
+                    && checkedInAfter !== null
+                    && checkedInAfter < scanQty
+                  const resultClass = isPartialAllowed
+                    ? 'is-partial'
+                    : scan.scanResult === 'allowed'
+                      ? 'is-allowed'
+                      : scan.scanResult === 'repeated'
+                        ? 'is-repeated'
+                        : isExpiredRejection
+                          ? 'is-expired'
+                          : 'is-rejected'
+                  const resultLabel = isPartialAllowed
+                    ? `Partial (+${admittedCount || 1})`
+                    : scan.scanResult === 'allowed'
+                      ? (scanQty > 1 && admittedCount > 0 ? `Allowed (+${admittedCount})` : 'Allowed')
+                      : scan.scanResult === 'repeated'
+                        ? `Repeated (#${scan.scanNumber ?? 2})`
+                        : isExpiredRejection
+                          ? 'Expired'
+                          : 'Rejected'
+                  const groupProgressNote =
+                    scan.scanResult === 'allowed' && scanQty > 1 && checkedInAfter !== null
+                      ? `${checkedInAfter}/${scanQty} entered`
+                      : null
 
                   return (
                     <tr key={scan.id} className={isSelected ? 'is-selected' : ''}>
@@ -4645,12 +7856,6 @@ function ScanHistorySection({ admin }) {
                               : ''}
                         </span>
                       </td>
-                      {admin.isSuperAdmin && (
-                        <td>
-                          <strong className="table-primary">{scan.organizerName || 'Platform'}</strong>
-                          <span className="table-secondary">{scan.organizerPublicId || '—'}</span>
-                        </td>
-                      )}
                       <td>
                         <strong className="table-primary">{scan.scannedByName || 'Staff'}</strong>
                         <span className="table-secondary">
@@ -4678,6 +7883,9 @@ function ScanHistorySection({ admin }) {
                           <span className={`payment-status ${resultClass}`}>
                             {resultLabel}
                           </span>
+                          {groupProgressNote && (
+                            <span className="table-secondary scan-failure-note">{groupProgressNote}</span>
+                          )}
                           {failureLabel && !isExpiredRejection && (
                             <span className="table-secondary scan-failure-note">{failureLabel}</span>
                           )}

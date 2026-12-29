@@ -239,28 +239,66 @@ function Hero({ featuredEvent, onExplore, onOpenFeatured }) {
   )
 }
 
-function EventCard({ event, index, onOpen }) {
+function MaintenanceIcon({ className = 'maint-svg-icon', spin = false }) {
+  return (
+    <svg
+      className={`${className}${spin ? ' is-spinning' : ''}`}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.95"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
+    </svg>
+  )
+}
+
+function MaintenanceCogIcon({ className = 'maint-cog-icon' }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+    </svg>
+  )
+}
+
+function EventCard({ event, index, onOpen, isMaintenanceMode = false }) {
   const meta = getEventStateMeta(event)
   const ended = meta.bookingState === 'ended'
+  const inMaintenance = Boolean(isMaintenanceMode && !ended)
   const timeZone = event.timeZone || getBrowserTimeZone()
   const organizer = event.organizer
   const organizerName = organizer?.name || organizer?.company || ''
   const startMonth = dateLabel(event.startDate, { month: 'short' }, timeZone).toUpperCase()
   const startDay = dateLabel(event.startDate, { day: '2-digit' }, timeZone)
   const hasValidDate = startMonth !== 'DATE TO BE ANNOUNCED' && /^\d{1,2}$/.test(startDay)
-  const isLiveNow = meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
-  const cardBadgeTone = isLiveNow ? 'ongoing' : meta.tone
-  const statusNote = meta.bookingState === 'upcoming' && event.bookingStartDate
-    ? `Opens ${formatEventTimestamp(event.bookingStartDate, timeZone)}`
-    : isLiveNow
-      ? 'Live now'
-      : ended
-        ? 'Past event'
-        : ''
+  const isLiveNow = !inMaintenance && meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
+  const cardBadgeTone = inMaintenance ? 'maintenance' : isLiveNow ? 'ongoing' : meta.tone
+  const statusNote = inMaintenance
+    ? ''
+    : meta.bookingState === 'upcoming' && event.bookingStartDate
+      ? `Opens ${formatEventTimestamp(event.bookingStartDate, timeZone)}`
+      : isLiveNow
+        ? 'Live now'
+        : ended
+          ? 'Past event'
+          : ''
   const statusNoteTone = isLiveNow ? 'ongoing' : meta.tone
 
   return (
-    <article className={`event-card${ended ? ' event-card-ended' : ''}`}>
+    <article className={`event-card${ended ? ' event-card-ended' : ''}${inMaintenance ? ' event-card-maintenance' : ''}`}>
       <button
         type="button"
         className="event-image-button"
@@ -269,13 +307,22 @@ function EventCard({ event, index, onOpen }) {
       >
         <EventImage event={event} slot="card" index={index} alt={`${event.name} event`} loading="lazy" />
         <span className={`image-category badge-${cardBadgeTone}`}>
-          <i aria-hidden="true" />
-          {meta.visitorCardBadge}
+          {inMaintenance ? <MaintenanceIcon className="maint-badge-icon" /> : <i aria-hidden="true" />}
+          {inMaintenance ? 'In Maintenance' : meta.visitorCardBadge}
         </span>
         {hasValidDate && (
           <span className="card-date-chip" aria-hidden="true">
             <small>{startMonth}</small>
             <strong>{startDay}</strong>
+          </span>
+        )}
+        {inMaintenance && (
+          <span className="card-maintenance-strip" aria-hidden="true">
+            <span className="card-maintenance-strip-inner">
+              <MaintenanceCogIcon className="maint-strip-cog" />
+              <span>Bookings temporarily paused</span>
+            </span>
+            <span className="maint-loading-track"><span className="maint-loading-bar" /></span>
           </span>
         )}
         <span className="image-arrow" aria-hidden="true">↗</span>
@@ -318,11 +365,11 @@ function EventCard({ event, index, onOpen }) {
           </span>
           <button
             type="button"
-            className={`event-card-cta-pill${ended ? ' is-archive' : ''}`}
+            className={`event-card-cta-pill${ended ? ' is-archive' : ''}${inMaintenance ? ' is-maintenance-view' : ''}`}
             onClick={() => onOpen(event)}
             aria-label={ended ? `View past details for ${event.name}` : `Details for ${event.name}`}
           >
-            {ended ? 'View details' : 'Explore'} <span aria-hidden="true">→</span>
+            {ended || inMaintenance ? 'View details' : 'Explore'} <span aria-hidden="true">→</span>
           </button>
         </div>
       </div>
@@ -577,17 +624,63 @@ function EventHighlightsShowcase({ highlights }) {
   )
 }
 
-function EventDetails({ event, loading, onClose, onReserve }) {
+function EventDetails({
+  event,
+  loading,
+  onClose,
+  onReserve,
+  isMaintenanceMode = false,
+  maintenanceNotice = '',
+}) {
+  const detailHeroRef = useRef(null)
+  const [showFloatingTape, setShowFloatingTape] = useState(false)
+  const meta = event ? getEventStateMeta(event) : null
+  const ended = meta?.bookingState === 'ended'
+  const inMaintenance = Boolean(event && !loading && isMaintenanceMode && !ended)
+
+  useEffect(() => {
+    if (!inMaintenance) return undefined
+    let frameId = 0
+    const evaluateVisibility = () => {
+      frameId = 0
+      const heroEl = detailHeroRef.current
+      if (!heroEl) {
+        setShowFloatingTape(false)
+        return
+      }
+      const heroBottom = heroEl.getBoundingClientRect().bottom
+      const isCompactViewport = window.innerWidth <= 768
+      const minScrollY = isCompactViewport ? 90 : 120
+      const clearThreshold = isCompactViewport
+        ? Math.min(window.innerHeight * 0.38, 250)
+        : Math.min(window.innerHeight * 0.42, 340)
+      const visible = window.scrollY > minScrollY && heroBottom <= clearThreshold
+      setShowFloatingTape((prev) => (prev === visible ? prev : visible))
+    }
+    const handleScrollOrResize = () => {
+      if (frameId) return
+      frameId = window.requestAnimationFrame(evaluateVisibility)
+    }
+    evaluateVisibility()
+    window.addEventListener('scroll', handleScrollOrResize, { passive: true })
+    window.addEventListener('resize', handleScrollOrResize, { passive: true })
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId)
+      window.removeEventListener('scroll', handleScrollOrResize)
+      window.removeEventListener('resize', handleScrollOrResize)
+    }
+  }, [inMaintenance, event?.id])
+
   if (loading) return <section className="event-detail-page"><div className="event-detail-state">Loading event details…</div></section>
   if (!event) return <section className="event-detail-page"><div className="event-detail-state"><h1>Event unavailable</h1><button className="secondary-button" onClick={onClose}>Back to events</button></div></section>
 
   const passes = Array.isArray(event.passes) ? event.passes.filter((pass) => pass.isActive !== false) : []
   const timeZone = event.timeZone || getBrowserTimeZone()
-  const meta = getEventStateMeta(event)
-  const ended = meta.bookingState === 'ended'
-  const isLiveNow = meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
+  const isLiveNow = !inMaintenance && meta.eventPhase === 'ongoing' && meta.bookingState === 'active'
   const heroTone = isLiveNow ? 'ongoing' : meta.tone
   const heroStatusLabel = isLiveNow ? 'Live Now · Open' : meta.label
+  const effectiveTone = inMaintenance ? 'maintenance' : meta.tone
+  const effectiveStatusLabel = inMaintenance ? 'Temporarily Paused' : meta.label
   const organizer = event.organizer
   const hasOrganizerDetails = Boolean(
     organizer && (organizer.name || organizer.company || organizer.email || organizer.phone),
@@ -604,33 +697,50 @@ function EventDetails({ event, loading, onClose, onReserve }) {
   const startingPrice = passes.length
     ? Math.min(...passes.map((pass) => Number(event.dynamicPricingEnabled && !event.timeSlotsEnabled ? (pass.currentPrice ?? pass.price) : pass.price) || 0))
     : null
-  const canJumpToPasses = meta.canBook && passes.length > 0
+  const canJumpToPasses = !inMaintenance && meta.canBook && passes.length > 0
 
   const hasHighlights = Boolean(
     event.highlightsEnabled && Array.isArray(event.highlights) && event.highlights.length > 0,
   )
 
   return (
-    <article className={`event-detail-page${ended ? ' is-ended-event' : ''}${hasHighlights ? ' has-highlights' : ''}`}>
+    <article className={`event-detail-page${ended ? ' is-ended-event' : ''}${inMaintenance ? ' is-maintenance-event' : ''}${hasHighlights ? ' has-highlights' : ''}`}>
       <div className="event-detail-toolbar">
         <button type="button" className="event-back-button" onClick={onClose}>← <span>All events</span></button>
         <div className="event-detail-toolbar-badges">
           {event.publicId && <span className="visitor-reg-ref">{event.publicId}</span>}
-          <span className={`visitor-event-pill tone-${heroTone}`}><i aria-hidden="true" />{heroStatusLabel}</span>
+          {!inMaintenance && (
+            <span className={`visitor-event-pill tone-${heroTone}`}>
+              <i aria-hidden="true" />
+              {heroStatusLabel}
+            </span>
+          )}
         </div>
       </div>
 
-      <div className={`event-detail-hero${ended ? ' is-ended-hero' : ''}`}>
+      <div ref={detailHeroRef} className={`event-detail-hero${ended ? ' is-ended-hero' : ''}${inMaintenance ? ' is-maintenance-hero' : ''}`}>
         <EventImage event={event} slot="banner" alt={`${event.name} event banner`} />
         <div className="event-detail-hero-shade" />
+        {inMaintenance && (
+          <div className="hero-maintenance-ribbon" role="status">
+            <div className="hero-maintenance-ribbon-copy">
+              <MaintenanceCogIcon className="maint-strip-cog" />
+              <span><strong>Scheduled Maintenance</strong> — Ticket bookings are temporarily paused</span>
+            </div>
+            <span className="maint-loading-track" aria-hidden="true"><span className="maint-loading-bar" /></span>
+          </div>
+        )}
         <div className="event-detail-title">
           <div className="event-detail-hero-top">
             <span className="detail-kicker">
               {organizer?.company ? `PRESENTED BY ${organizer.company.toUpperCase()}` : 'GATHER EXPERIENCE'}
             </span>
-            <span className={`hero-status-chip tone-${heroTone}`}>
-              <i aria-hidden="true" />{heroStatusLabel}
-            </span>
+            {!inMaintenance && (
+              <span className={`hero-status-chip tone-${heroTone}`}>
+                <i aria-hidden="true" />
+                {heroStatusLabel}
+              </span>
+            )}
           </div>
           <h1>{event.name}</h1>
           <div className="event-detail-hero-pills">
@@ -657,6 +767,87 @@ function EventDetails({ event, loading, onClose, onReserve }) {
       </div>
 
       <div className="event-detail-body">
+        {inMaintenance && (
+          <div className={`detail-maint-tape-overlay${showFloatingTape ? ' is-visible' : ''}`} aria-hidden="true">
+            <div className="detail-maint-tape-stage">
+              <div className="detail-maint-ribbon is-back">
+                <div className="detail-maint-marquee-track is-reverse">
+                  {[0, 1].map((copy) => (
+                    <div className="detail-maint-marquee-group" key={copy}>
+                      {[0, 1, 2].map((repeat) => (
+                        <span className="detail-maint-marquee-segment" key={repeat}>
+                          <span className="detail-maint-item">
+                            <MaintenanceCogIcon className="detail-maint-tape-cog" />
+                            <span>SCHEDULED MAINTENANCE</span>
+                          </span>
+                          <span className="detail-maint-sep">//</span>
+                          <span className="detail-maint-item">
+                            <MaintenanceIcon className="detail-maint-tape-icon" />
+                            <span>BOOKINGS TEMPORARILY PAUSED</span>
+                          </span>
+                          <span className="detail-maint-sep">//</span>
+                          <span className="detail-maint-item">
+                            <span>SYSTEM UPGRADE IN PROGRESS</span>
+                          </span>
+                          <span className="detail-maint-sep">//</span>
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="detail-maint-ribbon is-front">
+                <div className="detail-maint-marquee-track">
+                  {[0, 1].map((copy) => (
+                    <div className="detail-maint-marquee-group" key={copy}>
+                      {[0, 1, 2].map((repeat) => (
+                        <span className="detail-maint-marquee-segment" key={repeat}>
+                          <span className="detail-maint-item">
+                            <MaintenanceIcon className="detail-maint-tape-icon" />
+                            <span>UNDER MAINTENANCE</span>
+                          </span>
+                          <span className="detail-maint-sep">///</span>
+                          <span className="detail-maint-item">
+                            <MaintenanceCogIcon className="detail-maint-tape-cog" />
+                            <span>TICKET BOOKING PAUSED</span>
+                          </span>
+                          <span className="detail-maint-sep">///</span>
+                          <span className="detail-maint-item">
+                            <span>BACK ONLINE SOON</span>
+                          </span>
+                          <span className="detail-maint-sep">///</span>
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {inMaintenance && (
+          <ScrollReveal className="event-maintenance-banner" role="status" aria-live="polite">
+            <div className="event-maintenance-banner-main">
+              <div className="event-maintenance-icon-badge" aria-hidden="true">
+                <MaintenanceCogIcon className="maint-badge-cog" />
+                <MaintenanceIcon className="maint-badge-wrench" />
+              </div>
+              <div className="event-maintenance-copy">
+                <span className="event-maintenance-kicker">MAINTENANCE NOTICE</span>
+                <strong>Online bookings are temporarily paused</strong>
+                <p>{maintenanceNotice}</p>
+              </div>
+            </div>
+            {hasOrganizerDetails && (
+              <a className="secondary-button maint-help-jump" href="#event-organizer-help">
+                Contact organizer ↓
+              </a>
+            )}
+          </ScrollReveal>
+        )}
+
         {ended && (
           <ScrollReveal className="event-ended-callout" role="status">
             <div className="event-ended-callout-copy">
@@ -712,13 +903,17 @@ function EventDetails({ event, loading, onClose, onReserve }) {
               </div>
               <div className="event-fact-tile">
                 <span className="fact-tile-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6l-8-3Z" /><path d="m9 12 2 2 4-4" />
-                  </svg>
+                  {inMaintenance ? (
+                    <MaintenanceIcon className="fact-maint-icon" />
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6l-8-3Z" /><path d="m9 12 2 2 4-4" />
+                    </svg>
+                  )}
                 </span>
                 <div>
                   <span>BOOKING STATUS</span>
-                  <strong className={`detail-state-${meta.tone}`}>{meta.label}</strong>
+                  <strong className={`detail-state-${effectiveTone}`}>{effectiveStatusLabel}</strong>
                 </div>
               </div>
               {bookingWindowSummary && (
@@ -750,7 +945,7 @@ function EventDetails({ event, loading, onClose, onReserve }) {
                 </div>
                 <span className="passes-count-badge">{passes.length} {passes.length === 1 ? 'pass type' : 'pass types'}</span>
               </ScrollReveal>
-              {!meta.canBook && !ended && (
+              {!inMaintenance && !meta.canBook && !ended && (
                 <ScrollReveal className={`event-booking-banner tone-${meta.tone}`}>
                   <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
                   <p>{meta.bookingMessage}</p>
@@ -764,16 +959,18 @@ function EventDetails({ event, loading, onClose, onReserve }) {
                 const capacity = !event.timeSlotsEnabled && Number(pass.totalSlots || 0) > 0
                   ? Math.min(100, Number(pass.soldSlots || 0) / Number(pass.totalSlots) * 100)
                   : 0
-                const disabled = ended || soldOut || !meta.canBook
+                const disabled = inMaintenance || ended || soldOut || !meta.canBook
                 const buttonLabel = ended
                   ? 'Event ended'
-                  : soldOut
-                    ? 'Sold out'
-                    : meta.canBook
-                      ? 'Reserve this pass'
-                      : meta.ctaLabel
+                  : inMaintenance
+                    ? 'In Maintenance'
+                    : soldOut
+                      ? 'Sold out'
+                      : meta.canBook
+                        ? 'Reserve this pass'
+                        : meta.ctaLabel
                 return <ScrollReveal className="event-pass-reveal" key={pass.id}>
-                  <article className={`event-pass-card${disabled ? ' is-pass-disabled' : ''}`}>
+                  <article className={`event-pass-card${disabled ? ' is-pass-disabled' : ''}${inMaintenance ? ' is-pass-maintenance' : ''}`}>
                     <div className="event-pass-topline">
                       <span>{pass.publicId || `PASS ${String(pass.id).padStart(2, '0')}`}</span>
                       <strong>{formatPrice(event.dynamicPricingEnabled && !event.timeSlotsEnabled ? pass.currentPrice : pass.price)}</strong>
@@ -799,10 +996,11 @@ function EventDetails({ event, loading, onClose, onReserve }) {
                     </div>
                     <button
                       type="button"
-                      className="primary-button event-pass-cta"
+                      className={`primary-button event-pass-cta${inMaintenance ? ' is-maintenance-btn' : ''}`}
                       disabled={disabled}
                       onClick={() => { if (!disabled) onReserve(pass) }}
                     >
+                      {inMaintenance && <MaintenanceIcon className="maint-btn-icon" />}
                       {buttonLabel} {!disabled && <span aria-hidden="true">→</span>}
                     </button>
                   </article>
@@ -813,10 +1011,15 @@ function EventDetails({ event, loading, onClose, onReserve }) {
           </div>
 
           <aside className="event-detail-aside" aria-label="Booking summary and organizer contact">
-            <ScrollReveal className="event-summary-aside-card">
+            <ScrollReveal className={`event-summary-aside-card${inMaintenance ? ' is-aside-maintenance' : ''}`}>
               <div className="aside-summary-head">
                 <span className="aside-summary-label">{ended ? 'EVENT ARCHIVE' : 'TICKETS & ENTRY'}</span>
-                <span className={`visitor-event-pill tone-${meta.tone}`}><i aria-hidden="true" />{meta.label}</span>
+                {!inMaintenance && (
+                  <span className={`visitor-event-pill tone-${effectiveTone}`}>
+                    <i aria-hidden="true" />
+                    {effectiveStatusLabel}
+                  </span>
+                )}
               </div>
               <div className="aside-price-row">
                 <small>{startingPrice != null ? (passes.length > 1 ? 'Starting from' : 'Pass price') : 'Pricing'}</small>
@@ -825,7 +1028,9 @@ function EventDetails({ event, loading, onClose, onReserve }) {
               <p className="aside-summary-note">
                 {ended
                   ? 'This event has concluded. All reservation buttons are disabled.'
-                  : meta.bookingMessage || 'Select your preferred pass to reserve your spot with instant QR pass delivery.'}
+                  : inMaintenance
+                    ? 'Registrations are temporarily paused. Check back soon or reach out to the organizer below.'
+                    : meta.bookingMessage || 'Select your preferred pass to reserve your spot with instant QR pass delivery.'}
               </p>
               <dl className="aside-summary-list">
                 <div>
@@ -843,7 +1048,7 @@ function EventDetails({ event, loading, onClose, onReserve }) {
               </dl>
               <button
                 type="button"
-                className="primary-button aside-book-button"
+                className={`primary-button aside-book-button${inMaintenance ? ' is-maintenance-btn' : ''}`}
                 disabled={!canJumpToPasses}
                 onClick={() => {
                   if (canJumpToPasses) {
@@ -853,9 +1058,11 @@ function EventDetails({ event, loading, onClose, onReserve }) {
               >
                 {ended
                   ? 'Event ended'
-                  : canJumpToPasses
-                    ? <>Choose a pass <span aria-hidden="true">↓</span></>
-                    : meta.ctaLabel || 'Booking unavailable'}
+                  : inMaintenance
+                    ? <><MaintenanceIcon className="maint-btn-icon" /> In Maintenance</>
+                    : canJumpToPasses
+                      ? <>Choose a pass <span aria-hidden="true">↓</span></>
+                      : meta.ctaLabel || 'Booking unavailable'}
               </button>
             </ScrollReveal>
 
@@ -1113,30 +1320,76 @@ function AuthDialog({ open, onClose, onSubmit, onRequestCode, onCompleteSignup, 
   )
 }
 
+function getUpcomingSlotDates(timeSlots, { minBookableDate, endDate, todayDate, nowTime }) {
+  if (!Array.isArray(timeSlots)) return []
+  const dates = new Set()
+  for (const slot of timeSlots) {
+    if (!slot || slot.isActive === false || !slot.slotDate) continue
+    if (minBookableDate && slot.slotDate < minBookableDate) continue
+    if (endDate && slot.slotDate > endDate) continue
+    const endHHMM = String(slot.endTime || '').slice(0, 5)
+    if (slot.slotDate === todayDate && nowTime && endHHMM && endHHMM <= nowTime) continue
+    dates.add(slot.slotDate)
+  }
+  return [...dates].sort()
+}
+
 function BookingDialog({ visitor }) {
   const [error, setError] = useState('')
   const [quantity, setQuantity] = useState(1)
+  const [emailOverride, setEmailOverride] = useState(null)
+  const [phoneOverride, setPhoneOverride] = useState(null)
   const event = visitor.bookingEvent
   const timeZone = event?.timeZone || getBrowserTimeZone()
   const startDate = event ? getDateTimeParts(event.startDate, timeZone).date : ''
   const endDate = event ? getDateTimeParts(event.endDate, timeZone).date : ''
-  const todayDate = event ? getDateTimeParts(new Date(), timeZone).date : ''
+  const nowParts = event ? getDateTimeParts(new Date(), timeZone) : { date: '', time: '' }
+  const todayDate = nowParts.date
+  const nowTime = nowParts.time
   const minBookableDate = startDate && todayDate && todayDate > startDate
     ? todayDate
     : startDate
   const hasBookableDates = Boolean(minBookableDate && endDate && minBookableDate <= endDate)
-  const initialDate = hasBookableDates ? minBookableDate : ''
+  const usesTimeSlots = event?.timeSlotsEnabled === true
+
+  const upcomingSlotDates = usesTimeSlots
+    ? getUpcomingSlotDates(event?.timeSlots, { minBookableDate, endDate, todayDate, nowTime })
+    : []
+
+  const initialDate = hasBookableDates
+    ? (usesTimeSlots && upcomingSlotDates.length > 0 ? upcomingSlotDates[0] : minBookableDate)
+    : ''
   const [selectedDate, setSelectedDate] = useState(initialDate)
   const [selectedTimeSlotId, setSelectedTimeSlotId] = useState('')
   const [slotResult, setSlotResult] = useState(null)
   const pass = visitor.selectedPass
   const eventId = event?.publicId || event?.id
-  const usesTimeSlots = event?.timeSlotsEnabled === true
   const isBookingOpen = visitor.bookingOpen
+  const setBookingOpen = visitor.setBookingOpen
+  const isDialogVisible = Boolean(isBookingOpen && event && pass && !visitor.isMaintenanceMode)
   const getEventTimeSlots = visitor.getEventTimeSlots
+  const emailValue = emailOverride !== null ? emailOverride : (visitor.email || '')
+  const phoneValue = phoneOverride !== null ? phoneOverride : (visitor.phone || '')
 
   useEffect(() => {
-    if (!isBookingOpen || !usesTimeSlots || !eventId || !selectedDate) return undefined
+    if (!isDialogVisible) return undefined
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+
+    const handleKeyDown = (keyboardEvent) => {
+      if (keyboardEvent.key === 'Escape' && !document.querySelector('.dtp-backdrop')) {
+        setBookingOpen(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isDialogVisible, setBookingOpen])
+
+  useEffect(() => {
+    if (!isDialogVisible || !usesTimeSlots || !eventId || !selectedDate) return undefined
 
     let active = true
     getEventTimeSlots(eventId, selectedDate, pass?.publicId || pass?.id)
@@ -1158,9 +1411,9 @@ function BookingDialog({ visitor }) {
       })
 
     return () => { active = false }
-  }, [isBookingOpen, usesTimeSlots, eventId, selectedDate, pass?.publicId, pass?.id, getEventTimeSlots])
+  }, [isDialogVisible, usesTimeSlots, eventId, selectedDate, pass?.publicId, pass?.id, getEventTimeSlots])
 
-  if (!isBookingOpen || !event || !pass) return null
+  if (!isDialogVisible) return null
 
   const timeSlots = slotResult?.slotDate === selectedDate ? slotResult.slots : []
   const availableTimeSlots = timeSlots.filter((slot) => Number(slot.remainingCapacity) > 0)
@@ -1225,34 +1478,207 @@ function BookingDialog({ visitor }) {
   }
 
   return (
-    <div className="modal-backdrop modal-top" onMouseDown={(e) => e.target === e.currentTarget && visitor.setBookingOpen(false)}>
+    <div
+      className="modal-backdrop modal-top booking-modal-backdrop"
+      onMouseDown={(e) => e.target === e.currentTarget && setBookingOpen(false)}
+    >
       <section className="dialog booking-dialog" role="dialog" aria-modal="true" aria-labelledby="booking-title">
-        <button className="dialog-close" onClick={() => visitor.setBookingOpen(false)} aria-label="Close reservation">×</button>
-        <p className="eyebrow">ONE STEP FROM A GOOD DAY</p>
-        <h2 id="booking-title">Reserve your spot</h2>
-        <div className="booking-summary"><div><strong>{event.name}</strong><span>{pass.name} · {formatPrice(unitPrice)} per person{priceIncreasePercent > 0 ? ` (${priceIncreasePercent}% capacity increase)` : ''}</span></div><span className="summary-date">{selectedDate ? formatDateKey(selectedDate, { month: 'short', day: 'numeric' }) : ''}{selectedTimeSlot ? ` · ${String(selectedTimeSlot.startTime).slice(0, 5)}` : ''}</span></div>
-        <form className="form-stack" onSubmit={handleSubmit}>
-          <label>Attendee name<NameInput name="attendeeName" autoComplete="name" placeholder="Full name" required /></label>
-          <div className="form-grid">
-            <label>Email<input name="email" type="email" autoComplete="email" defaultValue={visitor.email} placeholder="you@example.com" required /></label>
-            <label>Phone number<input name="phone" type="tel" autoComplete="tel" inputMode="numeric" pattern="[0-9]{10}" minLength="10" maxLength="10" placeholder="10-digit phone number" title="Enter exactly 10 digits" required /></label>
+        <header className="booking-dialog-header">
+          <div className="booking-dialog-header-copy">
+            <p className="eyebrow">ONE STEP FROM A GOOD DAY</p>
+            <h2 id="booking-title">Reserve your spot</h2>
           </div>
-          <div className="form-grid">
-            <label>Visit date<DateTimePicker type="date" name="selectedDate" label="Visit date" min={minBookableDate} max={endDate} today={todayDate} value={selectedDate} onChange={(nextDate) => { setSelectedDate(nextDate); setSelectedTimeSlotId(''); setError('') }} placeholder="Select visit date" disabled={!hasBookableDates} required /></label>
-            {!usesTimeSlots && <label>People<select name="quantity" value={selectedQuantity} onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))}>{Array.from({ length: Math.min(10, remainingPassSlots) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>)}</select></label>}
+          <button
+            type="button"
+            className="dialog-close booking-dialog-close"
+            onClick={() => setBookingOpen(false)}
+            aria-label="Close reservation"
+          >
+            ×
+          </button>
+        </header>
+
+        <form className="booking-dialog-form" onSubmit={handleSubmit}>
+          <div className="booking-dialog-body">
+            <div className="booking-summary">
+              <div>
+                <strong>{event.name}</strong>
+                <span>{pass.name} · {formatPrice(unitPrice)} per person{priceIncreasePercent > 0 ? ` (${priceIncreasePercent}% capacity increase)` : ''}</span>
+              </div>
+              {selectedDate && (
+                <span className="summary-date">
+                  {formatDateKey(selectedDate, { month: 'short', day: 'numeric' })}
+                  {selectedTimeSlot ? ` · ${String(selectedTimeSlot.startTime).slice(0, 5)}` : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="form-stack">
+              <label>
+                Attendee name
+                <NameInput name="attendeeName" autoComplete="name" placeholder="Full name" required />
+              </label>
+
+              <div className="form-grid">
+                <label>
+                  Email
+                  <input
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    value={emailValue}
+                    onChange={(changeEvent) => setEmailOverride(changeEvent.target.value)}
+                    placeholder="you@example.com"
+                    required
+                  />
+                </label>
+                <label>
+                  Phone number
+                  <input
+                    name="phone"
+                    type="tel"
+                    autoComplete="tel"
+                    inputMode="numeric"
+                    pattern="[0-9]{10}"
+                    minLength="10"
+                    maxLength="10"
+                    value={phoneValue}
+                    onChange={(changeEvent) => setPhoneOverride(changeEvent.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder="10-digit phone number"
+                    title="Enter exactly 10 digits"
+                    required
+                  />
+                </label>
+              </div>
+
+              <div className={usesTimeSlots ? 'form-stack-single' : 'form-grid'}>
+                <label>
+                  Visit date
+                  <DateTimePicker
+                    type="date"
+                    name="selectedDate"
+                    label="Visit date"
+                    min={minBookableDate}
+                    max={endDate}
+                    today={todayDate}
+                    value={selectedDate}
+                    onChange={(nextDate) => { setSelectedDate(nextDate); setSelectedTimeSlotId(''); setError('') }}
+                    placeholder="Select visit date"
+                    disabled={!hasBookableDates}
+                    required
+                  />
+                </label>
+                {!usesTimeSlots && (
+                  <label>
+                    People
+                    <select
+                      name="quantity"
+                      value={selectedQuantity}
+                      onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))}
+                    >
+                      {Array.from({ length: Math.min(10, remainingPassSlots) }, (_, index) => (
+                        <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              {usesTimeSlots && (
+                <>
+                  <div className="form-grid">
+                    <label>
+                      Visit time
+                      <select
+                        name="timeSlotId"
+                        value={selectedTimeSlotId}
+                        onChange={(changeEvent) => { setSelectedTimeSlotId(changeEvent.target.value); setError('') }}
+                        required
+                        disabled={timeSlotsLoading || !availableTimeSlots.length}
+                      >
+                        <option value="">
+                          {timeSlotsLoading
+                            ? 'Loading available times…'
+                            : availableTimeSlots.length
+                              ? 'Select a time'
+                              : timeSlots.length
+                                ? 'All time slots are full for this date'
+                                : 'No times available for this date'}
+                        </option>
+                        {availableTimeSlots.map((slot) => (
+                          <option key={slot.id} value={slot.id}>
+                            {String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)} · {slot.remainingCapacity} places left
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      People
+                      <select
+                        name="quantity"
+                        value={selectedQuantity}
+                        onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))}
+                        disabled={!selectedTimeSlot}
+                      >
+                        {Array.from({ length: Math.min(10, remaining) }, (_, index) => (
+                          <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {!timeSlotsLoading && !availableTimeSlots.length && !timeSlots.length && upcomingSlotDates.length > 0 && (() => {
+                    const nextAvailableDate = upcomingSlotDates.find((d) => d > selectedDate) || upcomingSlotDates[0]
+                    if (!nextAvailableDate || nextAvailableDate === selectedDate) return null
+                    return (
+                      <div className="booking-next-slot-hint">
+                        <span>No time slots are scheduled for this date.</span>
+                        <button
+                          type="button"
+                          className="booking-next-slot-btn"
+                          onClick={() => { setSelectedDate(nextAvailableDate); setSelectedTimeSlotId(''); setError('') }}
+                        >
+                          Jump to {formatDateKey(nextAvailableDate, { weekday: 'short', month: 'short', day: 'numeric' })} →
+                        </button>
+                      </div>
+                    )
+                  })()}
+                </>
+              )}
+
+              {timeSlotsError && <p className="form-error" role="alert">{timeSlotsError}</p>}
+              {error && <p className="form-error" role="alert">{error}</p>}
+            </div>
           </div>
-          {usesTimeSlots && <>
-            <label>Visit time<select name="timeSlotId" value={selectedTimeSlotId} onChange={(changeEvent) => { setSelectedTimeSlotId(changeEvent.target.value); setError('') }} required disabled={timeSlotsLoading || !availableTimeSlots.length}>
-              <option value="">{timeSlotsLoading ? 'Loading available times…' : availableTimeSlots.length ? 'Select a time' : timeSlots.length ? 'All time slots are full for this date' : 'No times available for this date'}</option>
-              {availableTimeSlots.map((slot) => <option key={slot.id} value={slot.id}>{String(slot.startTime).slice(0, 5)}–{String(slot.endTime).slice(0, 5)} · {slot.remainingCapacity} places left</option>)}
-            </select></label>
-            <label>People<select name="quantity" value={selectedQuantity} onChange={(changeEvent) => setQuantity(Number(changeEvent.target.value))} disabled={!selectedTimeSlot}>{Array.from({ length: Math.min(10, remaining) }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'person' : 'people'}</option>)}</select></label>
-          </>}
-          {timeSlotsError && <p className="form-error" role="alert">{timeSlotsError}</p>}
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="booking-total"><span>Amount due at event</span><strong>{formatPrice(unitPrice * selectedQuantity)}</strong></div>
-          <button className="primary-button full-button" disabled={visitor.submitting || !hasBookableDates || !remaining || (usesTimeSlots && !selectedTimeSlot)}>{visitor.submitting ? 'Reserving…' : 'Confirm reservation'} <span aria-hidden="true">→</span></button>
-          <p className="booking-fineprint">{event.dynamicPricingEnabled ? 'Price is based on current remaining capacity and is confirmed when you reserve.' : 'Enter your details to confirm reservation.'} A 15-minute hold begins after the reservation is created.</p>
+
+          <footer className="booking-dialog-footer">
+            <div className="booking-total">
+              <span>Amount due at event</span>
+              <strong>{formatPrice(unitPrice * selectedQuantity)}</strong>
+            </div>
+            <div className="booking-dialog-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => setBookingOpen(false)}
+                disabled={visitor.submitting}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="primary-button"
+                disabled={visitor.submitting || !hasBookableDates || !remaining || (usesTimeSlots && !selectedTimeSlot)}
+              >
+                {visitor.submitting ? 'Reserving…' : 'Confirm reservation'} <span aria-hidden="true">→</span>
+              </button>
+            </div>
+            <p className="booking-fineprint">
+              {event.dynamicPricingEnabled
+                ? 'Price reflects remaining capacity and is confirmed on reservation.'
+                : 'A 15-minute hold begins once your reservation is created.'}
+            </p>
+          </footer>
         </form>
       </section>
     </div>
@@ -1988,8 +2414,18 @@ function ProfilePage({ visitor }) {
   }
 
   const initials = `${profile.firstName?.[0] || ''}${profile.lastName?.[0] || ''}`.toUpperCase() || 'G'
-  const hasChanges = Object.keys(savedDetails).some(
-    (field) => draftDetails[field] !== savedDetails[field],
+  const hasChanges = (
+    sanitizeName(draftDetails.firstName).trim() !== sanitizeName(savedDetails.firstName).trim()
+    || sanitizeName(draftDetails.lastName).trim() !== sanitizeName(savedDetails.lastName).trim()
+    || draftDetails.gender !== savedDetails.gender
+    || draftDetails.city.trim() !== savedDetails.city.trim()
+    || draftDetails.company.trim() !== savedDetails.company.trim()
+  )
+  const isProfileValid = Boolean(
+    sanitizeName(draftDetails.firstName).trim().length >= 2
+    && sanitizeName(draftDetails.lastName).trim().length >= 2
+    && draftDetails.gender
+    && draftDetails.city.trim().length >= 2,
   )
 
   async function handleSubmit(event) {
@@ -2071,7 +2507,28 @@ function ProfilePage({ visitor }) {
             <label className="company-field">Company (optional)<input name="company" value={draftDetails.company} onChange={(event) => updateDraft('company', event.target.value)} autoComplete="organization" maxLength="150" placeholder="Optional — leave blank if not applicable" /></label>
           </div>
           {visitor.profileError && <p className="form-error" role="alert">{visitor.profileError}</p>}
-          <div className="profile-form-actions"><span>Only name, gender, city, and optional company can be edited.</span><div className="profile-form-buttons">{hasChanges && <button className="secondary-button" type="button" disabled={visitor.profileSaving} onClick={() => setProfileDraft({ profile, details: savedDetails })}>Cancel</button>}<button className="primary-button profile-save-button" disabled={!hasChanges || visitor.profileSaving}>{visitor.profileSaving ? 'Saving…' : 'Save changes'} <span aria-hidden="true">→</span></button></div></div>
+          <div className="profile-form-actions">
+            <span>Only name, gender, city, and optional company can be edited.</span>
+            <div className="profile-form-buttons">
+              {hasChanges && (
+                <button
+                  className="secondary-button"
+                  type="button"
+                  disabled={visitor.profileSaving}
+                  onClick={() => setProfileDraft({ profile, details: savedDetails })}
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                className="primary-button profile-save-button"
+                disabled={!hasChanges || !isProfileValid || visitor.profileSaving}
+                title={!hasChanges ? 'Make a change before saving' : undefined}
+              >
+                {visitor.profileSaving ? 'Saving…' : 'Save changes'} <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
         </form>
       </ScrollReveal>
       {passwordModalOpen && (
@@ -2220,7 +2677,16 @@ function VisitorPortal({ visitor }) {
     <div className="app-shell">
       <Header visitor={visitor} scrolled={headerScrolled} scrollProgressRef={scrollProgressRef} />
       <main>
-        {visitor.activePage === 'event' ? <EventDetails event={visitor.selectedEvent} loading={visitor.detailLoading} onClose={visitor.closeEvent} onReserve={visitor.beginReservation} /> : visitor.activePage === 'my-events' ?
+        {visitor.activePage === 'event' ? (
+          <EventDetails
+            event={visitor.selectedEvent}
+            loading={visitor.detailLoading}
+            onClose={visitor.closeEvent}
+            onReserve={visitor.beginReservation}
+            isMaintenanceMode={visitor.isMaintenanceMode}
+            maintenanceNotice={visitor.maintenanceNotice}
+          />
+        ) : visitor.activePage === 'my-events' ?
           <MyEventsPage visitor={visitor} /> : visitor.activePage === 'registration-details' ? (<RegistrationDetailsPage visitor={visitor} />) : visitor.activePage === 'profile' ? <ProfilePage visitor={visitor} /> : <>
             <Hero
               featuredEvent={visitor.featuredEvent}
@@ -2291,7 +2757,7 @@ function VisitorPortal({ visitor }) {
                 <div className="event-grid" aria-label="Loading events"><div className="skeleton-card" /><div className="skeleton-card" /><div className="skeleton-card" /></div>
               ) : visitor.filteredEvents.length ? (
                 <>
-                  <div className="event-grid">{visibleEvents.map((event, index) => <ScrollReveal className="event-card-reveal" delay={Math.min(index * 70, 280)} key={event.id}><EventCard event={event} index={firstEventIndex + index} onOpen={visitor.openEvent} /></ScrollReveal>)}</div>
+                  <div className="event-grid">{visibleEvents.map((event, index) => <ScrollReveal className="event-card-reveal" delay={Math.min(index * 70, 280)} key={event.id}><EventCard event={event} index={firstEventIndex + index} onOpen={visitor.openEvent} isMaintenanceMode={visitor.isMaintenanceMode} /></ScrollReveal>)}</div>
                   {visitor.filteredEvents.length > eventsPerPage && <nav className="event-pagination" aria-label="Event pages">
                     <button type="button" className="pagination-direction" onClick={() => changeEventPage(currentEventPage - 1)} disabled={currentEventPage === 1} aria-label="Previous page">← <span>Previous</span></button>
                     <div className="pagination-pages">

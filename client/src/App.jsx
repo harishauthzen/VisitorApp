@@ -8,6 +8,7 @@ import {
   EVENT_ID_REGEX,
   REGISTRATION_ID_PATTERN,
   REGISTRATION_ID_REGEX,
+  SUPPORT_TICKET_ID_PATTERN,
 } from './utils/publicId.js'
 import { Navigate, useLocation } from 'react-router-dom'
 import './App.css'
@@ -84,7 +85,7 @@ function App() {
     }
     if (page === 'admin') {
       const normalizedSection = section === 'platform' ? 'overview' : section
-      const validSection = ['events', 'highlights', 'registrations', 'trash', 'scanner', 'scan-history', 'gate-staff', 'organizers', 'users', 'audit-logs', 'settings'].includes(normalizedSection)
+      const validSection = ['events', 'highlights', 'registrations', 'trash', 'scanner', 'scan-history', 'gate-staff', 'support', 'approvals', 'organizers', 'users', 'audit-logs', 'settings'].includes(normalizedSection)
       const destination = registrationId
         && REGISTRATION_ID_REGEX.test(registrationId)
         ? `/admin/registrations/${registrationId}`
@@ -104,6 +105,7 @@ function App() {
   const registrationRouteRegex = new RegExp(`^/registrations/${REGISTRATION_ID_PATTERN}$`, 'i')
   const adminRegistrationRouteRegex = new RegExp(`^/admin/registrations/${REGISTRATION_ID_PATTERN}$`, 'i')
   const adminEventSubRouteRegex = new RegExp(`^/admin/events/${EVENT_ID_PATTERN}/(registrations|manage)$`, 'i')
+  const adminSupportTicketRouteRegex = new RegExp(`^/admin/support/${SUPPORT_TICKET_ID_PATTERN}$`, 'i')
 
   if (location.pathname === '/admin/platform') {
     return <Navigate replace to="/admin" />
@@ -112,9 +114,10 @@ function App() {
   if (!['/', '/my-events', '/profile'].includes(location.pathname) &&
       !eventRouteRegex.test(location.pathname) &&
       !registrationRouteRegex.test(location.pathname) &&
-      !['/admin', '/admin/events', '/admin/events/new', '/admin/highlights', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history', '/admin/gate-staff', '/admin/organizers', '/admin/users', '/admin/audit-logs', '/admin/settings'].includes(location.pathname) &&
+      !['/admin', '/admin/events', '/admin/events/new', '/admin/highlights', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history', '/admin/gate-staff', '/admin/support', '/admin/approvals', '/admin/organizers', '/admin/users', '/admin/audit-logs', '/admin/settings'].includes(location.pathname) &&
       !adminRegistrationRouteRegex.test(location.pathname) &&
-      !adminEventSubRouteRegex.test(location.pathname)) {
+      !adminEventSubRouteRegex.test(location.pathname) &&
+      !adminSupportTicketRouteRegex.test(location.pathname)) {
     return <Navigate replace to="/" />
   }
 

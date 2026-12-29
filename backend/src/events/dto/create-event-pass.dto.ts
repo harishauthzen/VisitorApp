@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { NoEmoji } from '../../common/emojiValidator.decorator.js';
 
 export class CreateEventPassDto {
@@ -20,4 +20,8 @@ export class CreateEventPassDto {
   @IsNumber()
   @Min(1)
   totalSlots: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }
