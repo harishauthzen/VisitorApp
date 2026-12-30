@@ -1259,31 +1259,33 @@ function SupportTicketDetail({
           {canManage ? (
             <form className="sup-side-card" onSubmit={handleSaveManagerControls}>
               <h3>Manage Ticket</h3>
-              <label className="sup-field">
-                <span>Status</span>
-                <select
-                  value={statusDraft}
-                  onChange={(e) => setStatusDraft(e.target.value)}
-                  disabled={admin.busy}
-                >
-                  {STATUS_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-              </label>
+              <div className="sup-manage-selects-row">
+                <label className="sup-field">
+                  <span>Status</span>
+                  <select
+                    value={statusDraft}
+                    onChange={(e) => setStatusDraft(e.target.value)}
+                    disabled={admin.busy}
+                  >
+                    {STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
 
-              <label className="sup-field">
-                <span>Priority</span>
-                <select
-                  value={priorityDraft}
-                  onChange={(e) => setPriorityDraft(e.target.value)}
-                  disabled={admin.busy}
-                >
-                  {PRIORITY_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-              </label>
+                <label className="sup-field">
+                  <span>Priority</span>
+                  <select
+                    value={priorityDraft}
+                    onChange={(e) => setPriorityDraft(e.target.value)}
+                    disabled={admin.busy}
+                  >
+                    {PRIORITY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
 
               <label className="sup-field">
                 <span>Status note (optional)</span>
@@ -1671,10 +1673,12 @@ function SupportTicketDetail({
 
           {canManage && (
             <div className="sup-side-card sup-danger-card">
-              <h3>Delete Ticket</h3>
-              <p className="sup-side-hint">
-                Permanently remove this ticket and its uploaded screenshots.
-              </p>
+              <div className="sup-danger-copy">
+                <h3>Delete Ticket</h3>
+                <p className="sup-side-hint">
+                  Permanently remove this ticket and its uploaded screenshots.
+                </p>
+              </div>
               <button
                 type="button"
                 className="admin-danger-button"
@@ -2103,13 +2107,13 @@ export function SupportSection({ admin, currentUserId, onNavigateSection, onMana
         )}
       </div>
 
-      {/* Organizer Scope Tabs */}
+      {/* Organizer Segmented Inbox Switch */}
       {admin.isOrganizer && (
         <div className="sup-scope-tabs" role="tablist" aria-label="Ticket inbox">
           {[
-            ['all', 'All Tickets', summary.total],
-            ['mine', 'My Tickets (Super Admin)', Math.max(0, summary.total - summary.teamCount)],
-            ['team', 'Gate Staff Tickets', summary.teamCount],
+            ['all', 'All', summary.total],
+            ['mine', 'My Tickets', Math.max(0, summary.total - summary.teamCount)],
+            ['team', 'Gate Staff', summary.teamCount],
           ].map(([key, label, count]) => (
             <button
               key={key}

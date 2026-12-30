@@ -189,4 +189,54 @@ export const visitorModel = {
       token,
     })
   },
+
+  async getNotifications(token, filters = {}) {
+    const params = new URLSearchParams()
+    if (filters.filter && filters.filter !== 'all') params.set('filter', filters.filter)
+    if (filters.category && filters.category !== 'all') params.set('category', filters.category)
+    if (filters.limit) params.set('limit', String(filters.limit))
+    const query = params.toString() ? `?${params.toString()}` : ''
+    try {
+      return await request(`/notifications${query}`, { token, cache: 'no-store' })
+    } catch {
+      return { notifications: [], unreadCount: 0, total: 0 }
+    }
+  },
+
+  async getUnreadNotificationCount(token) {
+    try {
+      const res = await request('/notifications/unread-count', { token, cache: 'no-store' })
+      return Number(res?.unreadCount || 0)
+    } catch {
+      return 0
+    }
+  },
+
+  markNotificationRead(id, token) {
+    return request(`/notifications/${id}/read`, {
+      method: 'PATCH',
+      token,
+    })
+  },
+
+  markAllNotificationsRead(token) {
+    return request('/notifications/read-all', {
+      method: 'PATCH',
+      token,
+    })
+  },
+
+  deleteNotification(id, token) {
+    return request(`/notifications/${id}`, {
+      method: 'DELETE',
+      token,
+    })
+  },
+
+  clearReadNotifications(token) {
+    return request('/notifications/clear-read', {
+      method: 'DELETE',
+      token,
+    })
+  },
 }

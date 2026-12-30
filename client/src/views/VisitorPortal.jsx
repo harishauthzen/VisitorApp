@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import NameInput from './NameInput.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
 import EventImage from './EventImage.jsx'
+import NotificationBell from './NotificationBell.jsx'
 import { sanitizeName } from '../utils/nameText.js'
 import { formatDateKey, getBrowserTimeZone, getDateTimeParts } from '../utils/eventTime.js'
 import { formatEventTimestamp, getEventStateMeta } from '../utils/eventState.js'
@@ -121,6 +122,13 @@ function Header({ visitor, scrolled, scrollProgressRef }) {
       </a>
       <div className="header-actions">
         {visitor.isStaff && <button className="return-user-button" onClick={visitor.returnToAdmin}>← <span>{visitor.isSuperAdmin ? 'Super Admin' : visitor.role === 'gate_staff' ? 'Gate scanner' : 'Organizer panel'}</span></button>}
+        {visitor.token && (
+          <NotificationBell
+            token={visitor.token}
+            variant="visitor"
+            refreshSignal={visitor.notifRefreshSignal}
+          />
+        )}
         {visitor.token ? (
           <div className="account-menu" ref={profileMenuRef} onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setProfileMenuOpen(false)

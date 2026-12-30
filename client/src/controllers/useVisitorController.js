@@ -147,6 +147,7 @@ export function useVisitorController() {
   const [paymentOriginPage, setPaymentOriginPage] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [notice, setNotice] = useState(null)
+  const [notifRefreshSignal, setNotifRefreshSignal] = useState(0)
   const routeNotice = routerLocation.state?.routeNotice
   const visibleNotice = notice || routeNotice
   const loadedEventPublicIdRef = useRef('')
@@ -713,6 +714,7 @@ export function useVisitorController() {
       setPendingPayment(registration)
       setPaymentOriginPage(activePage)
       setPaymentOpen(true)
+      setNotifRefreshSignal((n) => n + 1)
       setNotice({
         type: 'success',
         message: 'Your reservation is recorded as pending. Confirm the demo payment to finish registration.',
@@ -759,6 +761,7 @@ export function useVisitorController() {
         ? { ...current, status: 'cancelled' }
         : current)
       setNotice({ type: 'success', message: 'Your pending reservation has been cancelled and its places released.' })
+      setNotifRefreshSignal((n) => n + 1)
       await loadMyEvents()
     } catch (error) {
       setNotice({ type: 'error', message: error.message || 'Unable to cancel this reservation.' })
@@ -804,6 +807,7 @@ export function useVisitorController() {
       setPaymentOpen(false)
       setPendingPayment(null)
       setPaymentOriginPage(null)
+      setNotifRefreshSignal((n) => n + 1)
       setNotice({ type: 'success', message: 'Demo payment confirmed. Your registration is complete.' })
       if (originPage === 'my-events') {
         await loadMyEvents()
@@ -952,6 +956,7 @@ export function useVisitorController() {
     myEventsDetailsError,
     viewRegistration,
     submitting,
+    notifRefreshSignal,
     token,
     userId,
     email,

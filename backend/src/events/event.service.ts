@@ -36,6 +36,7 @@ import {
 import { User } from '../users/user.entity.js';
 import { PlatformSettings } from '../admin/platform-settings.entity.js';
 import { AdminAuditLog } from '../admin/admin-audit-log.entity.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { getFinalUnitPrice, getPriceIncreasePercent } from './pricing-policy.js';
@@ -97,6 +98,8 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @InjectRepository(AdminAuditLog)
     private readonly auditLogRepository?: Repository<AdminAuditLog>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) { }
 
   onModuleInit(): void {
@@ -698,6 +701,23 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
             ),
           )
         : await persistCreate(this.eventRepository);
+
+    if (!saved.isPublished && this.isOrganizerScope(actor) && !actor?.permissions?.canPublishEvents) {
+      const eventRef = saved.publicId || `#${saved.id}`;
+      await this.notificationsService?.notifySuperAdmins(
+        {
+          type: 'event_approval_needed',
+          category: 'approval',
+          severity: 'warning',
+          title: `Draft event awaiting approval (${eventRef})`,
+          message: `“${saved.name}” was created as a draft and requires Super Admin approval to publish.`,
+          actionUrl: '/admin/approvals',
+          entityRef: eventRef,
+          actorName: actor?.email || null,
+        },
+        actor?.id,
+      );
+    }
 
     return {
       ...saved,
@@ -2614,7 +2634,30 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         qrToken: randomUUID(),
       });
 
-      return registrationRepository.save(registration);
+      const savedRegistration = await registrationRepository.save(registration);
+      const regRef = savedRegistration.publicId || `#${savedRegistration.id}`;
+      await this.notificationsService?.notifyUser(userId, {
+        type: 'booking_pending',
+        category: 'booking',
+        severity: 'info',
+        title: `Reservation created (${regRef})`,
+        message: `Your hold for ${event.name} (${dto.quantity} ${dto.quantity === 1 ? 'pass' : 'passes'}) is active. Complete payment to unlock your QR pass.`,
+        actionUrl: `/registrations/${regRef}`,
+        entityRef: regRef,
+      });
+      if (event.organizerId && event.organizerId !== userId) {
+        await this.notificationsService?.notifyUser(event.organizerId, {
+          type: 'new_registration',
+          category: 'booking',
+          severity: 'info',
+          title: `New reservation (${regRef})`,
+          message: `${savedRegistration.attendeeName} reserved ${dto.quantity} ${dto.quantity === 1 ? 'pass' : 'passes'} for ${event.name} (pending payment).`,
+          actionUrl: `/admin/registrations/${regRef}`,
+          entityRef: regRef,
+          actorName: savedRegistration.attendeeName,
+        });
+      }
+      return savedRegistration;
     });
   }
 
@@ -3340,6 +3383,21 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
         scannedByAdminId: userId,
         scanRepo,
       });
+      if (registration.userId) {
+        const regRef = registration.publicId || `#${registration.id}`;
+        await this.notificationsService?.notifyUser(registration.userId, {
+          type: 'checkin_recorded',
+          category: 'checkin',
+          severity: 'success',
+          title: isFullyCheckedIn ? 'Check-in completed' : 'Partial group check-in recorded',
+          message:
+            totalQty > 1
+              ? `${toAdmit} ${toAdmit === 1 ? 'attendee' : 'attendees'} admitted at ${eventName} (${checkedInAfter}/${totalQty} checked in).`
+              : `You have been checked in at ${eventName}. Enjoy the event!`,
+          actionUrl: `/registrations/${regRef}`,
+          entityRef: regRef,
+        });
+      }
       const previousEntries = totalQty > 1
         ? await this.getRecentAllowedEntries(registration.id, scanRepo)
         : [];

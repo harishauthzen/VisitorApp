@@ -3,6 +3,7 @@ import {
     ForbiddenException,
     Injectable,
     NotFoundException,
+    Optional,
     UnauthorizedException,
 } from '@nestjs/common';
 import { CreatePaymentDto } from './dto/create-payment.dto.js';
@@ -11,6 +12,7 @@ import { EventRegistration } from '../events/event-registration.entity.js';
 import { EventEntity } from '../events/event.entity.js';
 import { Repository } from 'typeorm';
 import { EventService } from '../events/event.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 function getDateTimePartsInZone(date: Date, timeZone: string): {
     date: string;
@@ -60,6 +62,8 @@ export class PaymentService {
         @InjectRepository(EventRegistration)
         private readonly registrationRepository: Repository<EventRegistration>,
         private readonly eventService: EventService,
+        @Optional()
+        private readonly notificationsService?: NotificationsService,
     ) { }
 
     async getPayment(id: number, userId: number) {
@@ -107,21 +111,22 @@ export class PaymentService {
             }
 
             let timeZone = 'UTC';
+            let eventRecord: EventEntity | null = null;
             if (findPayment.eventId) {
                 const eventRepository = manager.getRepository(EventEntity);
-                const event = await eventRepository?.findOne({
+                eventRecord = await eventRepository?.findOne({
                     where: { id: findPayment.eventId },
                 });
-                if (!event) {
+                if (!eventRecord) {
                     throw new BadRequestException('This event is no longer available for payment.');
                 }
-                const eventEnd = new Date(event.endDate);
+                const eventEnd = new Date(eventRecord.endDate);
                 if (!Number.isNaN(eventEnd.getTime()) && eventEnd <= now) {
                     throw new BadRequestException(
                         'This event has already ended and this reservation is no longer payable.',
                     );
                 }
-                timeZone = event.timeZone || 'UTC';
+                timeZone = eventRecord.timeZone || 'UTC';
             }
 
             if (findPayment.selectedDate) {
@@ -147,6 +152,32 @@ export class PaymentService {
 
             findPayment.status = 'confirmed';
             const paymentDetails = await registrationRepository.save(findPayment);
+            const regRef = paymentDetails.publicId || `#${paymentDetails.id}`;
+            const evName = paymentDetails.eventNameSnapshot || eventRecord?.name || 'your event';
+
+            await this.notificationsService?.notifyUser(userId, {
+                type: 'payment_confirmed',
+                category: 'booking',
+                severity: 'success',
+                title: 'Ticket confirmed — QR pass ready',
+                message: `Payment confirmed for ${evName} (${paymentDetails.quantity} ${paymentDetails.quantity === 1 ? 'pass' : 'passes'}). View your entry QR code.`,
+                actionUrl: `/registrations/${regRef}`,
+                entityRef: regRef,
+            });
+
+            if (eventRecord?.organizerId && eventRecord.organizerId !== userId) {
+                await this.notificationsService?.notifyUser(eventRecord.organizerId, {
+                    type: 'payment_received',
+                    category: 'booking',
+                    severity: 'success',
+                    title: `Booking confirmed (${regRef})`,
+                    message: `${paymentDetails.attendeeName || 'A visitor'} confirmed ${paymentDetails.quantity} ${paymentDetails.quantity === 1 ? 'pass' : 'passes'} for ${evName}.`,
+                    actionUrl: `/admin/registrations/${regRef}`,
+                    entityRef: regRef,
+                    actorName: paymentDetails.attendeeName || null,
+                });
+            }
+
             return { message: 'Payment confirmed successfully', paymentDetails };
         });
     }

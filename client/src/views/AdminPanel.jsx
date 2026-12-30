@@ -28,6 +28,7 @@ import EventHighlightsSection, { HighlightsPasswordModal } from './EventHighligh
 import { AdminConfirmProvider } from './AdminConfirmModal.jsx'
 import { useAdminConfirm } from '../controllers/useAdminConfirm.js'
 import { SupportSection } from './SupportSection.jsx'
+import NotificationBell from './NotificationBell.jsx'
 import {
   ApprovalsSection,
   AuditLogsSection,
@@ -5311,10 +5312,6 @@ function AdminPanel({ visitor }) {
               ?? admin.approvals?.summary?.totalPendingApprovals
               ?? 0
             const supportAttentionBadge = admin.supportSummary?.needsAttentionCount ?? 0
-            const supportOpenFallback = admin.supportSummary?.open ?? 0
-            const organizersBadge = admin.organizers.length || admin.platformOverview?.accounts?.organizers || 0
-            const usersBadge = admin.users.length || admin.platformOverview?.accounts?.total || 0
-            const auditBadge = admin.platformOverview?.auditLogCount ?? admin.auditLogsMeta?.total ?? 0
 
             const sidebarGroups = admin.isSuperAdmin
               ? [
@@ -5323,7 +5320,7 @@ function AdminPanel({ visitor }) {
                     label: 'PLATFORM',
                     items: [
                       { section: 'overview', label: 'Overview', icon: 'overview' },
-                      { section: 'events', label: 'Events', icon: 'events', badge: admin.events.length },
+                      { section: 'events', label: 'Events', icon: 'events' },
                       { section: 'registrations', label: 'Registrations', icon: 'registrations' },
                     ],
                   },
@@ -5351,10 +5348,10 @@ function AdminPanel({ visitor }) {
                     id: 'administration',
                     label: 'ADMINISTRATION',
                     items: [
-                      { section: 'organizers', label: 'Organizers', icon: 'shield', badge: organizersBadge > 0 ? organizersBadge : null },
-                      { section: 'users', label: 'Users', icon: 'users', badge: usersBadge > 0 ? usersBadge : null },
-                      { section: 'audit-logs', label: 'Audit Log', icon: 'audit', badge: auditBadge > 0 ? auditBadge : null },
-                      { section: 'trash', label: 'Trash', icon: 'trash', badge: admin.trashCount > 0 ? admin.trashCount : null, visible: admin.canSeeTrash },
+                      { section: 'organizers', label: 'Organizers', icon: 'shield' },
+                      { section: 'users', label: 'Users', icon: 'users' },
+                      { section: 'audit-logs', label: 'Audit Log', icon: 'audit' },
+                      { section: 'trash', label: 'Trash', icon: 'trash', visible: admin.canSeeTrash },
                       { section: 'settings', label: 'Settings', icon: 'settings' },
                     ],
                   },
@@ -5366,13 +5363,7 @@ function AdminPanel({ visitor }) {
                       label: 'GATE CHECK-IN',
                       items: [
                         { section: 'scanner', label: 'Scan QR', icon: 'qr', visible: admin.canScanQr },
-                        {
-                          section: 'scan-history',
-                          label: 'Scan History',
-                          icon: 'history',
-                          badge: admin.totalScanCount?.totalScanCount != null ? admin.totalScanCount.totalScanCount : null,
-                          visible: admin.canViewScanHistory,
-                        },
+                        { section: 'scan-history', label: 'Scan History', icon: 'history', visible: admin.canViewScanHistory },
                       ],
                     },
                     {
@@ -5383,7 +5374,7 @@ function AdminPanel({ visitor }) {
                           section: 'support',
                           label: 'Support',
                           icon: 'support',
-                          badge: supportAttentionBadge > 0 ? supportAttentionBadge : supportOpenFallback > 0 ? supportOpenFallback : null,
+                          badge: supportAttentionBadge > 0 ? supportAttentionBadge : null,
                           alert: supportAttentionBadge > 0,
                         },
                       ],
@@ -5395,14 +5386,8 @@ function AdminPanel({ visitor }) {
                       label: 'WORKSPACE',
                       items: [
                         { section: 'overview', label: 'Overview', icon: 'overview' },
-                        { section: 'events', label: 'Events', icon: 'events', badge: admin.events.length },
-                        {
-                          section: 'highlights',
-                          label: 'Sponsors & Guests',
-                          icon: 'sparkles',
-                          badge: admin.highlightsEnabledEvents.length,
-                          visible: admin.canManageHighlights,
-                        },
+                        { section: 'events', label: 'Events', icon: 'events' },
+                        { section: 'highlights', label: 'Sponsors & Guests', icon: 'sparkles', visible: admin.canManageHighlights },
                         { section: 'registrations', label: 'Registrations', icon: 'registrations' },
                       ],
                     },
@@ -5411,20 +5396,8 @@ function AdminPanel({ visitor }) {
                       label: 'GATE OPERATIONS',
                       items: [
                         { section: 'scanner', label: 'Scan QR', icon: 'qr', visible: admin.canScanQr },
-                        {
-                          section: 'scan-history',
-                          label: 'Scan History',
-                          icon: 'history',
-                          badge: admin.totalScanCount?.totalScanCount != null ? admin.totalScanCount.totalScanCount : null,
-                          visible: admin.canViewScanHistory,
-                        },
-                        {
-                          section: 'gate-staff',
-                          label: 'Gate Staff',
-                          icon: 'badge',
-                          badge: admin.gateStaff.length > 0 ? admin.gateStaff.length : null,
-                          visible: admin.canManageGateStaff,
-                        },
+                        { section: 'scan-history', label: 'Scan History', icon: 'history', visible: admin.canViewScanHistory },
+                        { section: 'gate-staff', label: 'Gate Staff', icon: 'badge', visible: admin.canManageGateStaff },
                       ],
                     },
                     {
@@ -5435,16 +5408,10 @@ function AdminPanel({ visitor }) {
                           section: 'support',
                           label: 'Support',
                           icon: 'support',
-                          badge: supportAttentionBadge > 0 ? supportAttentionBadge : supportOpenFallback > 0 ? supportOpenFallback : null,
+                          badge: supportAttentionBadge > 0 ? supportAttentionBadge : null,
                           alert: supportAttentionBadge > 0,
                         },
-                        {
-                          section: 'trash',
-                          label: 'Trash',
-                          icon: 'trash',
-                          badge: admin.trashCount > 0 ? admin.trashCount : null,
-                          visible: admin.canSeeTrash,
-                        },
+                        { section: 'trash', label: 'Trash', icon: 'trash', visible: admin.canSeeTrash },
                       ],
                     },
                   ]
@@ -5492,7 +5459,7 @@ function AdminPanel({ visitor }) {
           >
             ☰
           </button>
-        )}        <div><span className="admin-breadcrumb">{admin.isSuperAdmin ? (['approvals', 'support'].includes(admin.section) ? 'Operations' : ['organizers', 'users', 'audit-logs', 'trash', 'settings'].includes(admin.section) ? 'Administration' : 'Platform') : admin.isGateStaff ? (admin.section === 'support' ? 'Help' : 'Gate Check-In') : (['scanner', 'scan-history', 'gate-staff'].includes(admin.section) ? 'Gate Operations' : ['support', 'trash'].includes(admin.section) ? 'Support & Archive' : 'Workspace')}</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration ${formatEntityRef(null, admin.registrationId)}` : admin.supportTicketId ? `Ticket ${formatEntityRef(null, admin.supportTicketId)}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage ${formatEntityRef(null, admin.managedEventId, 'event #')}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'highlights' ? 'Sponsors & Guests' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : admin.section === 'gate-staff' ? 'Gate Staff' : admin.section === 'support' ? (admin.isSuperAdmin ? 'Support Desk' : 'Support') : admin.section === 'approvals' ? 'Approvals' : admin.section === 'organizers' ? 'Organizers' : admin.section === 'users' ? 'Users' : admin.section === 'audit-logs' ? 'Audit Log' : admin.section === 'settings' ? 'Platform Settings' : 'Registrations'}</strong></div><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button></header>
+        )}        <div className="admin-topbar-breadcrumb"><span className="admin-breadcrumb">{admin.isSuperAdmin ? (['approvals', 'support'].includes(admin.section) ? 'Operations' : ['organizers', 'users', 'audit-logs', 'trash', 'settings'].includes(admin.section) ? 'Administration' : 'Platform') : admin.isGateStaff ? (admin.section === 'support' ? 'Help' : 'Gate Check-In') : (['scanner', 'scan-history', 'gate-staff'].includes(admin.section) ? 'Gate Operations' : ['support', 'trash'].includes(admin.section) ? 'Support & Archive' : 'Workspace')}</span><span className="breadcrumb-divider">/</span><strong>{admin.registrationId ? `Registration ${formatEntityRef(null, admin.registrationId)}` : admin.supportTicketId ? `Ticket ${formatEntityRef(null, admin.supportTicketId)}` : admin.eventEditorMode === 'new' ? 'New event' : admin.eventEditorMode === 'manage' ? `Manage ${formatEntityRef(null, admin.managedEventId, 'event #')}` : admin.section === 'overview' ? 'Overview' : admin.section === 'events' ? 'Events' : admin.section === 'highlights' ? 'Sponsors & Guests' : admin.section === 'trash' ? 'Trash' : admin.section === 'scanner' ? 'Scan QR' : admin.section === 'scan-history' ? 'Scan History' : admin.section === 'gate-staff' ? 'Gate Staff' : admin.section === 'support' ? (admin.isSuperAdmin ? 'Support Desk' : 'Support') : admin.section === 'approvals' ? 'Approvals' : admin.section === 'organizers' ? 'Organizers' : admin.section === 'users' ? 'Users' : admin.section === 'audit-logs' ? 'Audit Log' : admin.section === 'settings' ? 'Platform Settings' : 'Registrations'}</strong></div><div className="admin-topbar-actions"><button className="admin-refresh" onClick={() => admin.refresh()} disabled={admin.loading}><Icon name="refresh" /> <span>{admin.loading ? 'Refreshing' : 'Refresh data'}</span></button><NotificationBell token={visitor.token} variant="admin" refreshSignal={admin.detailRefreshKey} /></div></header>
         <div className="admin-content">
           {admin.error && <div className="admin-alert" role="alert"><span>{admin.error}</span><button onClick={() => admin.refresh()}>Retry</button></div>}
           {admin.section === 'overview' && <>

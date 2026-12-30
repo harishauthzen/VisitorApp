@@ -153,9 +153,11 @@ select:focus-visible {
 }
 
 .header-actions {
-  min-width: 120px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 12px;
+  flex: 0 0 auto;
 }
 
 .sign-in-button,
@@ -189,17 +191,22 @@ select:focus-visible {
 }
 
 .account-button {
-  padding: 5px;
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  justify-content: center;
 }
 
 .account-avatar {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   display: grid;
   place-items: center;
   border-radius: 50%;
   color: white;
   background: var(--green);
+  font-size: 14.5px;
+  font-weight: 700;
   transition: transform .22s cubic-bezier(.22, 1, .36, 1), box-shadow .22s ease;
 }
 
@@ -359,21 +366,28 @@ select:focus-visible {
 }
 
 .return-user-button {
-  border: 0;
-  padding: 8px 0 8px 10px;
+  border: 1px solid #d5e3db;
+  border-radius: 999px;
+  padding: 7px 14px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
   color: var(--green-dark);
-  background: transparent;
+  background: #f5faf7;
   cursor: pointer;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 700;
+  white-space: nowrap;
+  transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+}
+
+.return-user-button:hover {
+  background: #e8f4ee;
+  border-color: #a9cab9;
 }
 
 .return-user-button span {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  text-decoration: none;
 }
 
 .hero {
@@ -6543,7 +6557,7 @@ h1,
   }
 
   .header-actions {
-    min-width: auto;
+    gap: 8px;
   }
 
   .profile-popover {
@@ -6551,7 +6565,8 @@ h1,
   }
 
   .return-user-button {
-    font-size: 14px;
+    padding: 6px 11px;
+    font-size: 12.8px;
   }
 
   .secondary-button {

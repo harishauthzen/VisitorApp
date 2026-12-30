@@ -18,6 +18,7 @@ import { QrScanHistory } from '../events/qr-scan-history.entity.js';
 import { AdminAuditLog } from './admin-audit-log.entity.js';
 import { PlatformSettings } from './platform-settings.entity.js';
 import { QuotaRequest } from './quota-request.entity.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { resolveEventState } from '../events/event-state.js';
 import { getCloudinaryConfig } from '../events/event-media.util.js';
 import {
@@ -74,6 +75,8 @@ export class AdminService {
     @Optional()
     @InjectRepository(QuotaRequest)
     private readonly quotaRequestRepository?: Repository<QuotaRequest>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   private sanitizeUser(
@@ -291,6 +294,22 @@ export class AdminService {
           : 'Resumed platform-wide ticket registrations (maintenance mode disabled)',
       );
       metadata.bookingsPaused = saved.bookingsPaused;
+      await this.notificationsService?.notifyActiveOrganizers(
+        {
+          type: 'maintenance_mode',
+          category: 'system',
+          severity: saved.bookingsPaused ? 'warning' : 'success',
+          title: saved.bookingsPaused
+            ? 'Platform maintenance mode enabled'
+            : 'Platform maintenance mode ended',
+          message: saved.bookingsPaused
+            ? saved.maintenanceNotice || 'New visitor ticket bookings are temporarily paused platform-wide.'
+            : 'New visitor ticket bookings are now open again across the platform.',
+          actionUrl: '/admin',
+          actorName: actor.email || 'Super Admin',
+        },
+        actor.id,
+      );
     }
 
     if (updatingBookingPolicy) {
@@ -1051,6 +1070,15 @@ export class AdminService {
       targetLabel: `${saved.firstName ?? ''} ${saved.lastName ?? ''}`.trim() || saved.email,
       summary: `Updated feature permissions for organizer ${saved.email}.`,
       metadata: saved.permissions as unknown as Record<string, unknown>,
+    });
+    await this.notificationsService?.notifyUser(saved.id, {
+      type: 'permissions_updated',
+      category: 'system',
+      severity: 'info',
+      title: 'Your organizer permissions were updated',
+      message: 'Super Admin updated your feature access or event quota. Refresh to apply any new capabilities.',
+      actionUrl: '/admin',
+      actorName: actor?.email || 'Super Admin',
     });
     return this.sanitizeUser(saved);
   }
@@ -2278,6 +2306,21 @@ export class AdminService {
     });
     const saved = await this.quotaRequestRepository.save(entity);
     saved.organizer = organizer;
+    const reqRef = saved.publicId || `#${saved.id}`;
+    const orgDisplay = [organizer.firstName, organizer.lastName].filter(Boolean).join(' ').trim() || organizer.email;
+    await this.notificationsService?.notifySuperAdmins(
+      {
+        type: 'quota_request_created',
+        category: 'approval',
+        severity: 'warning',
+        title: `Quota increase requested (${reqRef})`,
+        message: `${orgDisplay} requested an active event quota increase to ${requestedLimit} events.`,
+        actionUrl: '/admin/approvals',
+        entityRef: reqRef,
+        actorName: orgDisplay,
+      },
+      organizer.id,
+    );
     return this.serializeQuotaRequest(saved);
   }
 
@@ -2473,6 +2516,17 @@ export class AdminService {
         },
       });
 
+      await this.notificationsService?.notifyUser(organizer.id, {
+        type: 'quota_request_reviewed',
+        category: 'approval',
+        severity: 'success',
+        title: `Quota request ${req.publicId || `#${req.id}`} approved`,
+        message: `Your active event limit has been updated to ${finalLimit}${note ? ` — ${note}` : '.'}`,
+        actionUrl: '/admin/events',
+        entityRef: req.publicId || `#${req.id}`,
+        actorName: actor.email || 'Super Admin',
+      });
+
       return this.serializeQuotaRequest(saved);
     }
 
@@ -2499,6 +2553,19 @@ export class AdminService {
         requestedLimit: req.requestedLimit,
         reviewNote: note,
       },
+    });
+
+    await this.notificationsService?.notifyUser(organizer.id, {
+      type: 'quota_request_reviewed',
+      category: 'approval',
+      severity: 'warning',
+      title: `Quota request ${req.publicId || `#${req.id}`} declined`,
+      message: note
+        ? `Super Admin declined your quota request: ${note}`
+        : 'Super Admin declined your event quota increase request.',
+      actionUrl: '/admin/events',
+      entityRef: req.publicId || `#${req.id}`,
+      actorName: actor.email || 'Super Admin',
     });
 
     return this.serializeQuotaRequest(saved);

@@ -306,11 +306,28 @@
   backdrop-filter: blur(12px);
 }
 
-.admin-topbar>div {
+.admin-topbar > .admin-topbar-breadcrumb {
   display: flex;
   align-items: center;
   gap: 11px;
   font-size: 14.5px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.admin-topbar > .admin-topbar-breadcrumb strong {
+  color: var(--admin-ink);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-topbar > .admin-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  flex: 0 0 auto;
 }
 
 .admin-breadcrumb {
@@ -321,15 +338,10 @@
   color: #c6cfca;
 }
 
-.admin-topbar>div strong {
-  color: var(--admin-ink);
-  font-weight: 600;
-}
-
 .admin-refresh {
-  min-height: 36px;
+  min-height: 38px;
   border: 1px solid #dce5df;
-  border-radius: 4px;
+  border-radius: 6px;
   padding: 0 12px;
   display: inline-flex;
   align-items: center;
@@ -1968,14 +1980,23 @@
     font-size: 14px;
   }
 
-  .admin-topbar>div {
+  .admin-topbar > .admin-topbar-breadcrumb {
     margin-right: auto;
     gap: 7px;
   }
 
+  .admin-topbar > .admin-topbar-actions {
+    margin-right: 0;
+    gap: 8px;
+    overflow: visible;
+  }
+
   .admin-refresh {
-    min-height: 31px;
-    padding: 0 8px;
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+    justify-content: center;
   }
 
   .admin-refresh span {
@@ -2141,7 +2162,7 @@
     font-size: 19px;
   }
 
-  .admin-topbar>div {
+  .admin-topbar > .admin-topbar-breadcrumb {
     font-size: 13px;
   }
 
@@ -5736,11 +5757,16 @@
 }
 
 @media (max-width: 480px) {
-  .admin-topbar > div {
+  .admin-topbar > .admin-topbar-breadcrumb {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .admin-topbar > .admin-topbar-actions {
+    overflow: visible;
+    flex: 0 0 auto;
   }
 
   .admin-dialog .admin-form-actions:not(.audit-detail-footer):not(.quota-breakdown-footer) {

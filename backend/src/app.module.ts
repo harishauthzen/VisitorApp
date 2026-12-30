@@ -13,6 +13,7 @@ import { CustomJwtModule } from './jwt/jwt.module.js';
 import { EventsModule } from './events/events.module.js';
 import { PaymentModule } from './payment/payment.module.js';
 import { SupportModule } from './support/support.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 
 export const {
   ObserveModule,
@@ -69,6 +70,7 @@ export const {
     EventsModule,
     CustomJwtModule,
     PaymentModule,
+    NotificationsModule,
     SupportModule,
   ],
 

@@ -17,6 +17,7 @@ import { SupportTicketMessage } from './support-ticket-message.entity.js';
 import { User } from '../users/user.entity.js';
 import { EventEntity } from '../events/event.entity.js';
 import { AdminAuditLog } from '../admin/admin-audit-log.entity.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import {
   getEffectivePermissions,
   isGateStaffRole,
@@ -96,6 +97,8 @@ export class SupportService {
     @Optional()
     @InjectRepository(AdminAuditLog)
     private readonly auditLogRepository?: Repository<AdminAuditLog>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   private formatUserName(user?: Partial<User> | SupportActor | null): string {
@@ -618,6 +621,26 @@ export class SupportService {
     });
     await this.messageRepository.save(initialMessage);
 
+    const ticketRef = saved.publicId || `#${saved.id}`;
+    const requesterName = this.formatUserName(requester);
+    const notifPayload = {
+      type: 'support_ticket_created',
+      category: 'support' as const,
+      severity: saved.priority === 'urgent' ? ('urgent' as const) : saved.priority === 'high' ? ('warning' as const) : ('info' as const),
+      title: isGateTicket
+        ? `New gate staff ticket (${ticketRef})`
+        : `New organizer ticket (${ticketRef})`,
+      message: `${requesterName}: ${saved.subject}`,
+      actionUrl: `/admin/support/${ticketRef}`,
+      entityRef: ticketRef,
+      actorName: requesterName,
+    };
+    if (isGateTicket) {
+      await this.notificationsService?.notifyUser(parentOrganizerId, notifPayload);
+    } else {
+      await this.notificationsService?.notifySuperAdmins(notifPayload, requester.id);
+    }
+
     return this.getTicketDetail(saved.publicId || saved.id, actor, { markRead: false });
   }
 
@@ -790,6 +813,30 @@ export class SupportService {
     }
 
     await this.ticketRepository.save(ticket);
+
+    if (!isInternal) {
+      const ticketRef = ticket.publicId || `#${ticket.id}`;
+      const senderDisplay = this.formatUserName(sender || actor);
+      const preview = (trimmedBody || 'Sent a screenshot attachment.').slice(0, 140);
+      const replyPayload = {
+        type: 'support_reply',
+        category: 'support' as const,
+        severity: 'info' as const,
+        title: `New reply on ${ticketRef}`,
+        message: `${senderDisplay}: ${preview}`,
+        actionUrl: `/admin/support/${ticketRef}`,
+        entityRef: ticketRef,
+        actorName: senderDisplay,
+      };
+      if (isManager) {
+        await this.notificationsService?.notifyUser(ticket.requesterId, replyPayload);
+      } else if (ticket.requesterRole === 'gate_staff') {
+        await this.notificationsService?.notifyUser(ticket.parentOrganizerId, replyPayload);
+      } else {
+        await this.notificationsService?.notifySuperAdmins(replyPayload, actor.id);
+      }
+    }
+
     return this.getTicketDetail(ticket.id, actor, { markRead: true });
   }
 
@@ -892,6 +939,25 @@ export class SupportService {
       isSystemEvent: true,
     });
     await this.messageRepository.save(systemMessage);
+
+    const statusTicketRef = ticket.publicId || `#${ticket.id}`;
+    const statusNotifPayload = {
+      type: 'support_status_changed',
+      category: 'support' as const,
+      severity: ticket.status === 'resolved' ? ('success' as const) : ('info' as const),
+      title: `Ticket ${statusTicketRef} updated`,
+      message: `${actorName}: ${changes.join(' · ')}${noteSuffix}`,
+      actionUrl: `/admin/support/${statusTicketRef}`,
+      entityRef: statusTicketRef,
+      actorName,
+    };
+    if (isManager) {
+      await this.notificationsService?.notifyUser(ticket.requesterId, statusNotifPayload);
+    } else if (ticket.requesterRole === 'gate_staff') {
+      await this.notificationsService?.notifyUser(ticket.parentOrganizerId, statusNotifPayload);
+    } else {
+      await this.notificationsService?.notifySuperAdmins(statusNotifPayload, actor.id);
+    }
 
     if (isAdmin) {
       await this.recordAuditLog({
