@@ -135,6 +135,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     needsAttentionCount: 0,
   })
   const [supportContextEvents, setSupportContextEvents] = useState([])
+  const [contactInquiries, setContactInquiries] = useState([])
   const [formerGateTeam, setFormerGateTeam] = useState({
     previousOrganizer: null,
     formerGateStaff: [],
@@ -369,6 +370,13 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     return result
   }, [token])
 
+  const loadContactInquiries = useCallback(async () => {
+    if (!token || !isSuperAdmin) return []
+    const list = await adminModel.getContactInquiries(token)
+    setContactInquiries(list)
+    return list
+  }, [token, isSuperAdmin])
+
   useEffect(() => {
     if (isGateStaff) {
       if (!gateStaffAllowedSections.includes(section) || registrationId || eventEditorMode) {
@@ -449,7 +457,11 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       }
       await loadSupportSummary()
       if (route.section === 'support') {
-        await Promise.all([loadSupportTickets(), loadSupportContextEvents()])
+        await Promise.all([
+          loadSupportTickets(),
+          loadSupportContextEvents(),
+          ...(isSuperAdmin ? [loadContactInquiries()] : []),
+        ])
       }
       if (route.section === 'approvals' && isSuperAdmin) await loadApprovals()
       if (route.section === 'organizers' && isSuperAdmin) await loadOrganizers()
@@ -613,7 +625,11 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
         } else if (nextRoute.section === 'gate-staff' && canManageGateStaff) {
           await loadGateStaff()
         } else if (nextRoute.section === 'support') {
-          await Promise.all([loadSupportTickets(), loadSupportContextEvents()])
+          await Promise.all([
+            loadSupportTickets(),
+            loadSupportContextEvents(),
+            ...(isSuperAdmin ? [loadContactInquiries()] : []),
+          ])
         } else if (nextRoute.section === 'overview' && isSuperAdmin) {
           await loadPlatformOverview()
         } else if (nextRoute.section === 'approvals' && isSuperAdmin) {
@@ -641,7 +657,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
 
     void loadSectionData()
     return () => { active = false }
-  }, [location.pathname, token, isSuperAdmin, isGateStaff, canViewScanHistory, canManageGateStaff, loadDeletedRecords, loadScanHistory, loadCheckInProgress, loadGateStaff, loadSupportTickets, loadSupportContextEvents, loadPlatformOverview, loadPlatformSettings, loadAuditLogs, loadApprovals, loadOrganizers, loadUsers])
+  }, [location.pathname, token, isSuperAdmin, isGateStaff, canViewScanHistory, canManageGateStaff, loadDeletedRecords, loadScanHistory, loadCheckInProgress, loadGateStaff, loadSupportTickets, loadSupportContextEvents, loadContactInquiries, loadPlatformOverview, loadPlatformSettings, loadAuditLogs, loadApprovals, loadOrganizers, loadUsers])
 
   async function selectSection(nextSection) {
     if (!sections.includes(nextSection)) return;
@@ -825,6 +841,56 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
       setNotice({
         type: 'error',
         message: requestError.message || 'Unable to purge closed tickets.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function updateContactInquiryStatus(idOrPublicId, status) {
+    setBusy(true)
+    try {
+      const updated = await adminModel.updateContactInquiryStatus(idOrPublicId, status, token)
+      setContactInquiries((prev) =>
+        prev.map((item) =>
+          item.publicId === idOrPublicId || String(item.id) === String(idOrPublicId)
+            ? { ...item, status: updated?.status || status, updatedAt: updated?.updatedAt || new Date().toISOString() }
+            : item,
+        ),
+      )
+      setNotice({
+        type: 'success',
+        message: `Inquiry status updated to ${status.replace('_', ' ')}.`,
+      })
+      return updated
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to update inquiry status.',
+      })
+      throw requestError
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteContactInquiry(idOrPublicId) {
+    setBusy(true)
+    try {
+      await adminModel.deleteContactInquiry(idOrPublicId, token)
+      setContactInquiries((prev) =>
+        prev.filter((item) => item.publicId !== idOrPublicId && String(item.id) !== String(idOrPublicId)),
+      )
+      setNotice({
+        type: 'success',
+        message: 'Visitor inquiry deleted permanently.',
+      })
+      return true
+    } catch (requestError) {
+      setNotice({
+        type: 'error',
+        message: requestError.message || 'Unable to delete visitor inquiry.',
       })
       throw requestError
     } finally {
@@ -1584,6 +1650,25 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     }
   }
 
+  async function sendPlatformTestEmail(to) {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await adminModel.sendPlatformTestEmail(to, token)
+      setNotice({
+        type: result?.sent ? 'success' : 'info',
+        message: result?.message || 'Test email processed.',
+      })
+      return { ok: true, data: result }
+    } catch (actionError) {
+      const message = actionError.message || 'Unable to send test email.'
+      setError(message)
+      return { ok: false, message }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function deleteAuditLog(id) {
     const deleted = await runAction(
       () => adminModel.deleteAuditLog(id, token),
@@ -1951,6 +2036,7 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     loadPlatformOverview,
     loadPlatformSettings,
     updatePlatformSettings,
+    sendPlatformTestEmail,
     loadAuditLogs,
     fetchAuditLogsExport,
     deleteAuditLog,
@@ -1988,6 +2074,10 @@ export function useAdminController(token, role = 'super_admin', rawPermissions =
     deleteSupportTicket,
     bulkDeleteSupportTickets,
     purgeClosedSupportTickets,
+    contactInquiries,
+    loadContactInquiries,
+    updateContactInquiryStatus,
+    deleteContactInquiry,
     registrationId,
     viewRegistration,
     backToRegistrations,

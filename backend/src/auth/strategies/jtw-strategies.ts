@@ -43,6 +43,13 @@ export class AdminJwtStrategy extends PassportStrategy(Strategy, 'admin-jwt') {
       if (!user || user.isActive === false) {
         return null;
       }
+      const userTokenVersion = typeof user.tokenVersion === 'number' ? user.tokenVersion : 0;
+      if (userTokenVersion > 0 && payload?.tv !== userTokenVersion) {
+        return null;
+      }
+      if (typeof payload?.tv === 'number' && payload.tv !== userTokenVersion) {
+        return null;
+      }
       const liveRole = normalizeUserRole(user.role);
       if (!isStaffRole(liveRole)) {
         return null;
@@ -103,6 +110,13 @@ export class UserJwtStrategy extends PassportStrategy(Strategy, 'user-jwt') {
         where: { id: Number(payload.id) },
       });
       if (!user || user.isActive === false) {
+        return null;
+      }
+      const userTokenVersion = typeof user.tokenVersion === 'number' ? user.tokenVersion : 0;
+      if (userTokenVersion > 0 && payload?.tv !== userTokenVersion) {
+        return null;
+      }
+      if (typeof payload?.tv === 'number' && payload.tv !== userTokenVersion) {
         return null;
       }
       const liveRole = normalizeUserRole(user.role);

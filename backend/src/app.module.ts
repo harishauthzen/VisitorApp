@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { createObserveModule } from '@nestjs/observe';
 
 import { AppController } from './app.controller.js';
@@ -14,6 +16,8 @@ import { EventsModule } from './events/events.module.js';
 import { PaymentModule } from './payment/payment.module.js';
 import { SupportModule } from './support/support.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
+import { PublicModule } from './public/public.module.js';
+import { MailModule } from './mail/mail.module.js';
 
 export const {
   ObserveModule,
@@ -26,6 +30,14 @@ export const {
       isGlobal: true,
       envFilePath: ['../.env.local', '.env'],
     }),
+
+    ThrottlerModule.forRoot([
+      {
+        name: 'default',
+        ttl: 60_000,
+        limit: 150,
+      },
+    ]),
 
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
@@ -72,10 +84,18 @@ export const {
     PaymentModule,
     NotificationsModule,
     SupportModule,
+    PublicModule,
+    MailModule,
   ],
 
   controllers: [AppController],
 
-  providers: [AppService],
+  providers: [
+    AppService,
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
+  ],
 })
 export class AppModule {}

@@ -13,15 +13,23 @@ import {
   getEntityRouteId,
   REGISTRATION_ID_PATTERN,
 } from '../utils/publicId.js'
+import {
+  clearStoredSessionTokens,
+  getStoredAccessToken,
+  getStoredRefreshToken,
+  setStoredSessionTokens,
+} from '../utils/sessionStorage.js'
 
-const TOKEN_KEY = 'access_token'
-const LEGACY_SESSION_KEYS = [
-  'visitor_access_token',
-  'visitor_email',
-  'visitor_role',
-  'admin_access_token',
-  'admin_email',
-]
+const PUBLIC_PAGES = new Set([
+  'discover',
+  'event',
+  'terms',
+  'privacy',
+  'refund-policy',
+  'faq',
+  'contact',
+  'not-found',
+])
 
 function getTokenClaims(token) {
   if (!token) return {}
@@ -56,14 +64,12 @@ function normalizePhone10(rawPhone) {
   return digits
 }
 
-function clearLegacySessionData() {
-  LEGACY_SESSION_KEYS.forEach((key) => localStorage.removeItem(key))
-}
-
-function setStoredToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token)
-  else localStorage.removeItem(TOKEN_KEY)
-  clearLegacySessionData()
+function setStoredToken(token, refreshToken) {
+  if (token) {
+    setStoredSessionTokens(token, refreshToken)
+  } else {
+    clearStoredSessionTokens()
+  }
 }
 
 const VISITOR_EVENT_ROUTE_REGEX = new RegExp(`^/events/(${EVENT_ID_PATTERN})$`, 'i')
@@ -73,18 +79,23 @@ function getRouteInfo(pathname) {
   if (pathname === '/') return { page: 'discover' }
   if (pathname === '/my-events') return { page: 'my-events' }
   if (pathname === '/profile') return { page: 'profile' }
+  if (pathname === '/terms') return { page: 'terms' }
+  if (pathname === '/privacy') return { page: 'privacy' }
+  if (pathname === '/refund-policy') return { page: 'refund-policy' }
+  if (pathname === '/faq') return { page: 'faq' }
+  if (pathname === '/contact') return { page: 'contact' }
   const event = pathname.match(VISITOR_EVENT_ROUTE_REGEX)
   if (event) return { page: 'event', eventId: event[1] }
   const registration = pathname.match(VISITOR_REG_ROUTE_REGEX)
   if (registration) return { page: 'registration-details', registrationId: registration[1] }
   if (pathname === '/admin' || pathname.startsWith('/admin/')) return { page: 'admin' }
-  return { page: 'discover' }
+  return { page: 'not-found' }
 }
 
 
 function getStoredSession() {
-  const token = localStorage.getItem(TOKEN_KEY) || ''
-  setStoredToken(token)
+  const token = getStoredAccessToken()
+  if (token) setStoredSessionTokens(token)
   return getSessionFromToken(token)
 }
 
@@ -92,6 +103,11 @@ function getPathForPage(page) {
   if (page === 'my-events') return '/my-events'
   if (page === 'profile') return '/profile'
   if (page === 'admin') return '/admin'
+  if (page === 'terms') return '/terms'
+  if (page === 'privacy') return '/privacy'
+  if (page === 'refund-policy') return '/refund-policy'
+  if (page === 'faq') return '/faq'
+  if (page === 'contact') return '/contact'
   return '/'
 }
 
@@ -126,7 +142,7 @@ export function useVisitorController() {
   )
   const initialPage = route.page === 'admin' && token && !isStaffRole(role) ? 'discover' : route.page
   const activePage = initialPage
-  const needsAuthentication = !token && !['discover', 'event'].includes(route.page)
+  const needsAuthentication = !token && !PUBLIC_PAGES.has(route.page)
   const [pendingPageOverride, setPendingPageOverride] = useState(null)
   const pendingPage = needsAuthentication ? route.page : pendingPageOverride
   const [myEvents, setMyEvents] = useState([])
@@ -174,7 +190,7 @@ export function useVisitorController() {
       setBookingOpen(false)
     }
     return status
-  }, [])
+  }, [setPlatformStatus, setBookingOpen])
 
   const loadEventDetails = useCallback(async (eventId) => {
     void refreshPlatformStatus()
@@ -199,7 +215,7 @@ export function useVisitorController() {
     } finally {
       setDetailLoading(false)
     }
-  }, [navigate, routerLocation.search, setNotice, refreshPlatformStatus])
+  }, [navigate, routerLocation.search, setDetailLoading, setSelectedEvent, setNotice, refreshPlatformStatus])
 
   async function refreshEvents() {
     setLoading(true)
@@ -266,7 +282,7 @@ export function useVisitorController() {
       return () => { active = false }
     }
 
-    if (!token && !['discover', 'event'].includes(page)) {
+    if (!token && !PUBLIC_PAGES.has(page)) {
       return () => { active = false }
     }
 
@@ -414,48 +430,82 @@ export function useVisitorController() {
       type: 'error',
       message: 'Your session has expired. Please sign in again.',
     })
-  }, [activePage, navigate, role, setBookingOpen, setAuthModalOpen, setNotice])
+  }, [
+    activePage,
+    navigate,
+    role,
+    setToken,
+    setUserId,
+    setEmail,
+    setPhone,
+    setRole,
+    setPermissions,
+    setProfile,
+    setMyEvents,
+    setMyEventsDetails,
+    setMyEventsError,
+    setProfileError,
+    setBookingOpen,
+    setPaymentOpen,
+    setPendingPayment,
+    setPendingPageOverride,
+    setAuthModalOpen,
+    setNotice,
+  ])
 
   useEffect(() => {
-    if (!token) return undefined;
+    if (!token) return undefined
 
     function handleSessionExpired() {
-      handleExpiredSession();
+      handleExpiredSession()
     }
 
-    window.addEventListener(
-      'gather:session-expired',
-      handleSessionExpired
-    );
+    function handleSessionRefreshed(event) {
+      const detail = event?.detail
+      if (!detail?.token) return
+      const session = getSessionFromToken(detail.token)
+      const liveRole = normalizeClientRole(detail.role) || session.role
+      setToken(detail.token)
+      if (session.id != null) setUserId(session.id)
+      if (session.email) setEmail(session.email)
+      if (liveRole) {
+        setRole(liveRole)
+        setPermissions(getEffectivePermissions(liveRole, detail.permissions))
+      }
+    }
 
-    const claims = getTokenClaims(token);
+    window.addEventListener('gather:session-expired', handleSessionExpired)
+    window.addEventListener('gather:session-refreshed', handleSessionRefreshed)
 
-    let timeoutId;
+    const claims = getTokenClaims(token)
+    let timeoutId
 
     if (typeof claims.exp === 'number') {
-      const remainingMs = claims.exp * 1000 - Date.now();
+      const remainingMs = claims.exp * 1000 - Date.now()
+      const hasRefresh = Boolean(getStoredRefreshToken())
 
-      if (remainingMs <= 0) {
+      if (hasRefresh) {
+        // Proactively refresh 2 minutes before access token expiry
+        const refreshDelay = Math.max(remainingMs - 120_000, 0)
+        timeoutId = window.setTimeout(async () => {
+          const refreshed = await visitorModel.refreshSession()
+          if (!refreshed?.token) {
+            handleExpiredSession()
+          }
+        }, refreshDelay)
+      } else if (remainingMs <= 0) {
         timeoutId = window.setTimeout(handleExpiredSession, 0)
       } else {
-        timeoutId = window.setTimeout(
-          handleExpiredSession,
-          remainingMs
-        );
+        timeoutId = window.setTimeout(handleExpiredSession, remainingMs)
       }
     }
 
     return () => {
-      window.removeEventListener(
-        'gather:session-expired',
-        handleSessionExpired
-      );
-
-      if (timeoutId) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [token, handleExpiredSession]);
+      window.removeEventListener('gather:session-expired', handleSessionExpired)
+      window.removeEventListener('gather:session-refreshed', handleSessionRefreshed)
+      if (timeoutId) window.clearTimeout(timeoutId)
+    }
+  }, [token, handleExpiredSession])
 
   async function openEvent(event) {
     setNotice(null);
@@ -499,6 +549,16 @@ export function useVisitorController() {
       return
     }
     const targetPath = getPathForPage(page)
+    if (PUBLIC_PAGES.has(page)) {
+      const alreadyOnTarget = routerLocation.pathname === targetPath
+      navigate(`${targetPath}${visitorMode}`)
+      setPendingPageOverride(null)
+      setAuthModalOpen(false)
+      if (alreadyOnTarget) {
+        window.scrollTo({ top: 0, left: 0, behavior: 'smooth' })
+      }
+      return
+    }
     if (!token) {
       navigate(targetPath)
       setPendingPageOverride(page)
@@ -568,6 +628,10 @@ export function useVisitorController() {
     if (!token) return { ok: false, message: 'You must be signed in to change your password.' }
     try {
       const result = await visitorModel.changePassword(details, token)
+      if (result?.token) {
+        setStoredToken(result.token, result.refreshToken || '')
+        setToken(result.token)
+      }
       setNotice({ type: 'success', message: result?.message || 'Your password has been updated.' })
       return { ok: true, message: result?.message || 'Your password has been updated.' }
     } catch (error) {
@@ -596,7 +660,7 @@ export function useVisitorController() {
       if (pendingPage === 'admin' && !isStaffRole(resolvedRole)) {
         throw new Error('This account does not have organizer or admin access.')
       }
-      setStoredToken(result.token)
+      setStoredToken(result.token, result.refreshToken || '')
       setToken(result.token)
       setUserId(session.id)
       setEmail(session.email)
@@ -682,7 +746,7 @@ export function useVisitorController() {
       const result = await visitorModel.login(details.email, details.password)
       const session = getSessionFromToken(result.token)
       if (session.role !== 'user') throw new Error('Unable to read user information from the access token.')
-      setStoredToken(result.token)
+      setStoredToken(result.token, result.refreshToken || '')
       setToken(result.token)
       setUserId(session.id)
       setEmail(session.email)
@@ -861,6 +925,10 @@ export function useVisitorController() {
 
 
   function signOut(customMessage) {
+    const refreshToken = getStoredRefreshToken()
+    if (refreshToken) {
+      void visitorModel.logout(refreshToken)
+    }
     navigate('/', { replace: true })
     setStoredToken('')
     setToken('')
@@ -877,6 +945,22 @@ export function useVisitorController() {
         ? customMessage
         : 'You have signed out.',
     })
+  }
+
+  async function signOutAllDevices() {
+    if (!token) return
+    setSubmitting(true)
+    try {
+      await visitorModel.logoutAll(token)
+      signOut('Signed out of all devices. Please sign in again.')
+    } catch (error) {
+      setNotice({
+        type: 'error',
+        message: error.message || 'Unable to sign out other devices right now.',
+      })
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   function setAuthOpen(open) {
@@ -986,6 +1070,8 @@ export function useVisitorController() {
     saveProfile,
     changePassword,
     signOut,
+    signOutAllDevices,
+    pathname: routerLocation.pathname,
     notice: visibleNotice,
     dismissNotice: () => {
       setNotice(null)

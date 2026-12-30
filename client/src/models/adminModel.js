@@ -706,4 +706,37 @@ export const adminModel = {
       ),
     })
   },
+
+  sendPlatformTestEmail(to, token) {
+    return request('/admin/platform/mail-test', {
+      token,
+      method: 'POST',
+      body: JSON.stringify(to ? { to } : {}),
+    })
+  },
+
+  async getContactInquiries(token, status) {
+    const query = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : ''
+    try {
+      const result = await request(`/public/inquiries${query}`, { token, cache: 'no-store' })
+      return Array.isArray(result) ? result : []
+    } catch {
+      return []
+    }
+  },
+
+  updateContactInquiryStatus(id, status, token) {
+    return request(`/public/inquiries/${id}/status`, {
+      token,
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    })
+  },
+
+  deleteContactInquiry(id, token) {
+    return request(`/public/inquiries/${id}`, {
+      token,
+      method: 'DELETE',
+    })
+  },
 }

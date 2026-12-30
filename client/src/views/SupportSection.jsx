@@ -1,8 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useAdminConfirm } from '../controllers/useAdminConfirm.js'
 import { formatEntityRef } from '../utils/publicId.js'
 import './SupportSection.css'
+
+const INQUIRY_CATEGORY_LABELS = {
+  general: 'General Question',
+  booking: 'Booking / Ticket Help',
+  organizer: 'Host on Gather',
+  technical: 'Bug / Issue',
+  privacy: 'Privacy & Data',
+}
+
+const INQUIRY_STATUS_OPTIONS = [
+  { value: 'open', label: 'Open' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'resolved', label: 'Resolved' },
+]
+
+function getInquiryCategoryLabel(category) {
+  return INQUIRY_CATEGORY_LABELS[category] || category || 'General'
+}
+
+function getInquiryStatusLabel(status) {
+  return INQUIRY_STATUS_OPTIONS.find((item) => item.value === status)?.label || status || 'Open'
+}
 
 const CATEGORY_OPTIONS = [
   { value: 'bug', label: 'Application Bug / Glitch', shortLabel: 'App Bug' },
@@ -1697,8 +1720,155 @@ function SupportTicketDetail({
   )
 }
 
+function VisitorInquiryDetailModal({ inquiry, onClose, onUpdateStatus, onDelete, busy }) {
+  useEffect(() => {
+    if (!inquiry) return undefined
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !busy) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [inquiry, busy, onClose])
+
+  if (!inquiry) return null
+
+  const refLabel = inquiry.publicId || `#${inquiry.id}`
+  const replyHref = `mailto:${encodeURIComponent(inquiry.email)}?subject=${encodeURIComponent(`Re: [${refLabel}] ${inquiry.subject}`)}`
+
+  return createPortal(
+    <div
+      className="sup-modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose()
+      }}
+    >
+      <section className="sup-modal-dialog sup-inquiry-modal" role="dialog" aria-modal="true" aria-labelledby="sup-inq-title">
+        <header className="sup-modal-header">
+          <div className="sup-modal-header-lead">
+            <span className="sup-modal-icon-badge" aria-hidden="true">
+              <SupportSvg name="mail" />
+            </span>
+            <div>
+              <div className="sup-ticket-id-line">
+                <span className="sup-ticket-ref">{refLabel}</span>
+                <span className="sup-ticket-cat-inline">{getInquiryCategoryLabel(inquiry.category)}</span>
+                <span className={`sup-badge sup-status-${inquiry.status}`}>
+                  {getInquiryStatusLabel(inquiry.status)}
+                </span>
+              </div>
+              <h2 id="sup-inq-title">{inquiry.subject}</h2>
+              <p className="sup-modal-subtitle">
+                Submitted {formatDateTime(inquiry.createdAt)}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="sup-modal-close"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close inquiry details"
+          >
+            <SupportSvg name="close" />
+          </button>
+        </header>
+
+        <div className="sup-modal-body sup-inquiry-modal-body">
+          <div className="sup-inquiry-meta-grid">
+            <div className="sup-inquiry-meta-item">
+              <span>VISITOR NAME</span>
+              <strong>{inquiry.name}</strong>
+            </div>
+            <div className="sup-inquiry-meta-item">
+              <span>EMAIL ADDRESS</span>
+              <a href={replyHref}>{inquiry.email}</a>
+            </div>
+            <div className="sup-inquiry-meta-item">
+              <span>PHONE</span>
+              {inquiry.phone ? (
+                <a href={`tel:${inquiry.phone}`}>{inquiry.phone}</a>
+              ) : (
+                <strong>Not provided</strong>
+              )}
+            </div>
+            <div className="sup-inquiry-meta-item">
+              <span>LINKED REFERENCE</span>
+              <strong>{inquiry.referenceCode || 'None'}</strong>
+            </div>
+          </div>
+
+          <div className="sup-inquiry-message-box">
+            <span>MESSAGE</span>
+            <p>{inquiry.message}</p>
+          </div>
+
+          <div className="sup-inquiry-status-bar">
+            <span>UPDATE STATUS</span>
+            <div className="sup-inquiry-status-pills">
+              {INQUIRY_STATUS_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={busy || inquiry.status === opt.value}
+                  className={`sup-inquiry-status-btn is-${opt.value}${inquiry.status === opt.value ? ' is-selected' : ''}`}
+                  onClick={() => onUpdateStatus(inquiry, opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <footer className="sup-modal-footer sup-inquiry-modal-footer">
+          <button
+            type="button"
+            className="admin-danger-button compact-button"
+            disabled={busy}
+            onClick={() => onDelete(inquiry)}
+          >
+            <SupportSvg name="trash" /> Delete
+          </button>
+          <div className="sup-inquiry-footer-right">
+            <a className="admin-secondary-button compact-button" href={replyHref}>
+              <SupportSvg name="mail" /> Reply via Email
+            </a>
+            <button
+              type="button"
+              className="admin-primary-button compact-button"
+              onClick={onClose}
+            >
+              Done
+            </button>
+          </div>
+        </footer>
+      </section>
+    </div>,
+    document.body,
+  )
+}
+
 export function SupportSection({ admin, currentUserId, onNavigateSection, onManageEvent }) {
   const confirmAction = useAdminConfirm()
+  const routerLocation = useLocation()
+  const navigate = useNavigate()
+  const searchParams = new URLSearchParams(routerLocation.search)
+  const urlTab = searchParams.get('tab')
+  const urlInquiryRef = searchParams.get('inquiry') || ''
+  const activeDeskTab = admin.isSuperAdmin && urlTab === 'inquiries' ? 'inquiries' : 'tickets'
+  const loadContactInquiries = admin.loadContactInquiries
+
+  useEffect(() => {
+    if (admin.isSuperAdmin && activeDeskTab === 'inquiries' && loadContactInquiries) {
+      void loadContactInquiries()
+    }
+  }, [admin.isSuperAdmin, activeDeskTab, urlInquiryRef, loadContactInquiries])
+
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [priorityFilter, setPriorityFilter] = useState('all')
@@ -1710,6 +1880,103 @@ export function SupportSection({ admin, currentUserId, onNavigateSection, onMana
   const [selectedIds, setSelectedIds] = useState([])
   const [newModalOpen, setNewModalOpen] = useState(false)
   const [purgeModalOpen, setPurgeModalOpen] = useState(false)
+  const [inquirySearch, setInquirySearch] = useState('')
+  const [inquiryStatusFilter, setInquiryStatusFilter] = useState('all')
+  const [inquiryCategoryFilter, setInquiryCategoryFilter] = useState('all')
+  const [selectedInquiryRef, setSelectedInquiryRef] = useState('')
+
+  const contactInquiries = useMemo(
+    () => (Array.isArray(admin.contactInquiries) ? admin.contactInquiries : []),
+    [admin.contactInquiries],
+  )
+
+  const inquiryCounts = useMemo(() => {
+    return contactInquiries.reduce(
+      (acc, item) => {
+        acc.total += 1
+        if (item.status === 'open') acc.open += 1
+        else if (item.status === 'in_progress') acc.inProgress += 1
+        else if (item.status === 'resolved') acc.resolved += 1
+        return acc
+      },
+      { total: 0, open: 0, inProgress: 0, resolved: 0 },
+    )
+  }, [contactInquiries])
+
+  const filteredInquiries = useMemo(() => {
+    const q = inquirySearch.trim().toLowerCase()
+    return contactInquiries.filter((item) => {
+      if (inquiryStatusFilter !== 'all' && item.status !== inquiryStatusFilter) return false
+      if (inquiryCategoryFilter !== 'all' && item.category !== inquiryCategoryFilter) return false
+      if (q) {
+        const hay = [
+          item.publicId,
+          item.name,
+          item.email,
+          item.phone,
+          item.subject,
+          item.message,
+          item.referenceCode,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [contactInquiries, inquirySearch, inquiryStatusFilter, inquiryCategoryFilter])
+
+  const activeInquiryKey = selectedInquiryRef || urlInquiryRef
+  const activeInquiry = useMemo(() => {
+    if (!activeInquiryKey) return null
+    return (
+      contactInquiries.find(
+        (item) =>
+          item.publicId?.toUpperCase() === activeInquiryKey.toUpperCase()
+          || String(item.id) === String(activeInquiryKey),
+      ) || null
+    )
+  }, [contactInquiries, activeInquiryKey])
+
+  function switchDeskTab(nextTab) {
+    setSelectedInquiryRef('')
+    if (nextTab === 'inquiries') {
+      navigate('/admin/support?tab=inquiries', { replace: true })
+    } else {
+      navigate('/admin/support', { replace: true })
+    }
+  }
+
+  function openInquiryModal(inquiry) {
+    const ref = inquiry.publicId || String(inquiry.id)
+    setSelectedInquiryRef(ref)
+    navigate(`/admin/support?tab=inquiries&inquiry=${encodeURIComponent(ref)}`, { replace: true })
+  }
+
+  function closeInquiryModal() {
+    setSelectedInquiryRef('')
+    if (urlInquiryRef) {
+      navigate('/admin/support?tab=inquiries', { replace: true })
+    }
+  }
+
+  async function handleUpdateInquiryStatus(inquiry, nextStatus) {
+    await admin.updateContactInquiryStatus(inquiry.publicId || inquiry.id, nextStatus)
+  }
+
+  async function handleDeleteInquiry(inquiry) {
+    const ref = inquiry.publicId || `#${inquiry.id}`
+    const approved = await confirmAction({
+      title: `Delete visitor inquiry ${ref}?`,
+      message: `Permanently delete the message from ${inquiry.name} (“${inquiry.subject}”)?`,
+      confirmLabel: 'Delete permanently',
+      tone: 'danger',
+    })
+    if (!approved) return
+    await admin.deleteContactInquiry(inquiry.publicId || inquiry.id)
+    closeInquiryModal()
+  }
 
   const summary = admin.supportSummary || {
     total: 0,
@@ -1950,7 +2217,7 @@ export function SupportSection({ admin, currentUserId, onNavigateSection, onMana
           <h1>{admin.isSuperAdmin ? 'Support Desk' : 'Support'}</h1>
           <p>
             {admin.isSuperAdmin
-              ? 'Review application bugs, permission requests, and change requests submitted by Organizers.'
+              ? 'Review Organizer support tickets and public Contact Us inquiries submitted by visitors.'
               : admin.isGateStaff
                 ? 'Report QR scanner issues or gate-day problems directly to your Event Organizer.'
                 : 'Chat with Super Admin on your tickets and manage support tickets submitted by your Gate Staff.'}
@@ -1959,27 +2226,29 @@ export function SupportSection({ admin, currentUserId, onNavigateSection, onMana
 
         <div className="sup-header-actions">
           {admin.isSuperAdmin ? (
-            <>
-              {validSelectedIds.length > 0 && (
+            activeDeskTab === 'tickets' ? (
+              <>
+                {validSelectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="admin-danger-button"
+                    onClick={handleBulkDelete}
+                    disabled={admin.busy}
+                  >
+                    <SupportSvg name="trash" /> Delete Selected ({validSelectedIds.length})
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="admin-danger-button"
-                  onClick={handleBulkDelete}
-                  disabled={admin.busy}
+                  className="admin-secondary-button"
+                  onClick={() => setPurgeModalOpen(true)}
+                  disabled={admin.busy || summary.closed === 0}
+                  title={summary.closed === 0 ? 'No closed tickets available to purge' : 'Purge closed tickets'}
                 >
-                  <SupportSvg name="trash" /> Delete Selected ({validSelectedIds.length})
+                  <SupportSvg name="trash" /> Purge Closed ({summary.closed})
                 </button>
-              )}
-              <button
-                type="button"
-                className="admin-secondary-button"
-                onClick={() => setPurgeModalOpen(true)}
-                disabled={admin.busy || summary.closed === 0}
-                title={summary.closed === 0 ? 'No closed tickets available to purge' : 'Purge closed tickets'}
-              >
-                <SupportSvg name="trash" /> Purge Closed ({summary.closed})
-              </button>
-            </>
+              </>
+            ) : null
           ) : (
             <button
               type="button"
@@ -1993,7 +2262,231 @@ export function SupportSection({ admin, currentUserId, onNavigateSection, onMana
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* Super Admin Desk Switch: Organizer Tickets vs Visitor Contact Inquiries */}
+      {admin.isSuperAdmin && (
+        <div className="sup-scope-tabs sup-sa-desk-tabs" role="tablist" aria-label="Support Desk queues">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeDeskTab === 'tickets'}
+            className={`sup-scope-tab${activeDeskTab === 'tickets' ? ' is-active' : ''}`}
+            onClick={() => switchDeskTab('tickets')}
+          >
+            <span>Organizer Tickets</span>
+            <b>{summary.total}</b>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeDeskTab === 'inquiries'}
+            className={`sup-scope-tab${activeDeskTab === 'inquiries' ? ' is-active' : ''}`}
+            onClick={() => switchDeskTab('inquiries')}
+          >
+            <span>Visitor Inquiries</span>
+            <b>{inquiryCounts.open > 0 ? `${inquiryCounts.open} open` : inquiryCounts.total}</b>
+          </button>
+        </div>
+      )}
+
+      {admin.isSuperAdmin && activeDeskTab === 'inquiries' ? (
+        <>
+          <div className="sup-kpi-grid">
+            <button
+              type="button"
+              aria-pressed={inquiryStatusFilter === 'open'}
+              className={`sup-kpi-card${inquiryCounts.open > 0 ? ' is-attention' : ''}${inquiryStatusFilter === 'open' ? ' is-active' : ''}`}
+              onClick={() => setInquiryStatusFilter((prev) => (prev === 'open' ? 'all' : 'open'))}
+            >
+              <span>Open</span>
+              <strong>{inquiryCounts.open}</strong>
+              <small>Needs review</small>
+            </button>
+            <button
+              type="button"
+              aria-pressed={inquiryStatusFilter === 'in_progress'}
+              className={`sup-kpi-card${inquiryStatusFilter === 'in_progress' ? ' is-active' : ''}`}
+              onClick={() => setInquiryStatusFilter((prev) => (prev === 'in_progress' ? 'all' : 'in_progress'))}
+            >
+              <span>In Progress</span>
+              <strong>{inquiryCounts.inProgress}</strong>
+              <small>Being handled</small>
+            </button>
+            <button
+              type="button"
+              aria-pressed={inquiryStatusFilter === 'resolved'}
+              className={`sup-kpi-card${inquiryStatusFilter === 'resolved' ? ' is-active' : ''}`}
+              onClick={() => setInquiryStatusFilter((prev) => (prev === 'resolved' ? 'all' : 'resolved'))}
+            >
+              <span>Resolved</span>
+              <strong>{inquiryCounts.resolved}</strong>
+              <small>Completed</small>
+            </button>
+            <button
+              type="button"
+              aria-pressed={inquiryStatusFilter === 'all' && inquiryCategoryFilter === 'all' && !inquirySearch.trim()}
+              className={`sup-kpi-card${inquiryStatusFilter === 'all' && inquiryCategoryFilter === 'all' && !inquirySearch.trim() ? ' is-active' : ''}`}
+              onClick={() => {
+                setInquirySearch('')
+                setInquiryStatusFilter('all')
+                setInquiryCategoryFilter('all')
+              }}
+            >
+              <span>Total</span>
+              <strong>{inquiryCounts.total}</strong>
+              <small>From Contact Us page</small>
+            </button>
+          </div>
+
+          <div className="sup-filter-bar">
+            <label className="sup-search-box">
+              <SupportSvg name="search" />
+              <input
+                type="search"
+                value={inquirySearch}
+                onChange={(e) => setInquirySearch(e.target.value)}
+                placeholder="Search ENQ-ID, visitor name, email, subject, REG/EVT ref..."
+              />
+            </label>
+
+            <div className="sup-filter-selects">
+              <select
+                aria-label="Filter inquiries by status"
+                value={inquiryStatusFilter}
+                onChange={(e) => setInquiryStatusFilter(e.target.value)}
+              >
+                <option value="all">All statuses</option>
+                {INQUIRY_STATUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter inquiries by topic"
+                value={inquiryCategoryFilter}
+                onChange={(e) => setInquiryCategoryFilter(e.target.value)}
+              >
+                <option value="all">All topics</option>
+                {Object.entries(INQUIRY_CATEGORY_LABELS).map(([key, label]) => (
+                  <option key={key} value={key}>{label}</option>
+                ))}
+              </select>
+
+              {(inquirySearch.trim() || inquiryStatusFilter !== 'all' || inquiryCategoryFilter !== 'all') && (
+                <button
+                  type="button"
+                  className="admin-secondary-button compact-button"
+                  onClick={() => {
+                    setInquirySearch('')
+                    setInquiryStatusFilter('all')
+                    setInquiryCategoryFilter('all')
+                  }}
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+
+          {filteredInquiries.length === 0 ? (
+            <div className="sup-empty-state">
+              <div className="sup-empty-icon">
+                <SupportSvg name="mail" />
+              </div>
+              <h3>{contactInquiries.length ? 'No matching inquiries' : 'No visitor inquiries yet'}</h3>
+              <p>
+                {contactInquiries.length
+                  ? 'Try adjusting your search or status filter.'
+                  : 'Messages submitted from the public Contact Us page will appear here.'}
+              </p>
+            </div>
+          ) : (
+            <div className="sup-table-wrap">
+              <table className="sup-table">
+                <thead>
+                  <tr>
+                    <th>Inquiry</th>
+                    <th>Visitor</th>
+                    <th>Ref ID</th>
+                    <th>Status</th>
+                    <th>Received</th>
+                    <th className="sup-col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredInquiries.map((inq) => (
+                    <tr
+                      key={inq.id}
+                      className={`sup-ticket-row${inq.status === 'open' ? ' is-unread' : ''}`}
+                      onClick={() => openInquiryModal(inq)}
+                    >
+                      <td data-label="Inquiry">
+                        <div className="sup-ticket-main-cell">
+                          <div className="sup-ticket-id-line">
+                            <span className="sup-ticket-ref">{inq.publicId || `#${inq.id}`}</span>
+                            <span className="sup-ticket-cat-inline">{getInquiryCategoryLabel(inq.category)}</span>
+                            {inq.status === 'open' && <span className="sup-unread-tag">Open</span>}
+                          </div>
+                          <strong className="sup-ticket-subject">{inq.subject}</strong>
+                        </div>
+                      </td>
+                      <td data-label="Visitor">
+                        <div className="sup-inquiry-sender-cell">
+                          <strong className="sup-from-name">{inq.name}</strong>
+                          <small>{inq.email}</small>
+                        </div>
+                      </td>
+                      <td data-label="Ref ID">
+                        <span className="sup-time-cell">{inq.referenceCode || '—'}</span>
+                      </td>
+                      <td data-label="Status">
+                        <span className={`sup-badge sup-status-${inq.status}`}>
+                          {getInquiryStatusLabel(inq.status)}
+                        </span>
+                      </td>
+                      <td data-label="Received">
+                        <span className="sup-time-cell" title={formatDateTime(inq.createdAt)}>
+                          {formatRelativeTime(inq.createdAt)}
+                        </span>
+                      </td>
+                      <td className="sup-col-actions" data-label="Actions" onClick={(e) => e.stopPropagation()}>
+                        <div className="sup-row-actions">
+                          <button
+                            type="button"
+                            className="sup-action-open-btn"
+                            onClick={() => openInquiryModal(inq)}
+                          >
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            className="sup-action-delete-btn"
+                            onClick={() => handleDeleteInquiry(inq)}
+                            disabled={admin.busy}
+                            title={`Delete ${inq.publicId || `#${inq.id}`}`}
+                            aria-label={`Delete inquiry ${inq.publicId || inq.id}`}
+                          >
+                            <SupportSvg name="trash" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <VisitorInquiryDetailModal
+            inquiry={activeInquiry}
+            onClose={closeInquiryModal}
+            onUpdateStatus={handleUpdateInquiryStatus}
+            onDelete={handleDeleteInquiry}
+            busy={admin.busy}
+          />
+        </>
+      ) : (
+        <>
+          {/* KPI Strip */}
       <div className={`sup-kpi-grid${admin.isSuperAdmin ? ' is-five' : ''}`}>
         {admin.isSuperAdmin ? (
           <>
@@ -2380,6 +2873,8 @@ export function SupportSection({ admin, currentUserId, onNavigateSection, onMana
         onConfirm={handlePurgeClosed}
         busy={admin.busy}
       />
+        </>
+      )}
     </section>
   )
 }

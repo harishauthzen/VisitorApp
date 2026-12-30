@@ -19,6 +19,7 @@ import { AdminAuditLog } from './admin-audit-log.entity.js';
 import { PlatformSettings } from './platform-settings.entity.js';
 import { QuotaRequest } from './quota-request.entity.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { MailService } from '../mail/mail.service.js';
 import { resolveEventState } from '../events/event-state.js';
 import { getCloudinaryConfig } from '../events/event-media.util.js';
 import {
@@ -77,6 +78,8 @@ export class AdminService {
     private readonly quotaRequestRepository?: Repository<QuotaRequest>,
     @Optional()
     private readonly notificationsService?: NotificationsService,
+    @Optional()
+    private readonly mailService?: MailService,
   ) {}
 
   private sanitizeUser(
@@ -569,9 +572,17 @@ export class AdminService {
       }
     }
     const cloudinaryConfigured = Boolean(getCloudinaryConfig());
-    const emailConfigured = Boolean(
-      process.env.SMTP_HOST || process.env.EMAIL_USER || process.env.MAIL_USER || process.env.RESEND_API_KEY,
-    );
+    const mailStatus = this.mailService?.getDeliveryStatus() ?? {
+      configured: Boolean(
+        process.env.SMTP_URL || process.env.SMTP_HOST || process.env.EMAIL_USER || process.env.MAIL_USER,
+      ),
+      mode: 'console_preview' as const,
+      host: null,
+      port: null,
+      from: 'Gather Events <no-reply@gather.local>',
+      reminderSchedulerEnabled: false,
+    };
+    const emailConfigured = mailStatus.configured;
     const syncEnv = process.env.TYPEORM_SYNCHRONIZE;
     const isProd = process.env.NODE_ENV === 'production';
     const synchronizeEnabled =
@@ -581,8 +592,41 @@ export class AdminService {
       database: { ok: dbOk, latencyMs: dbLatencyMs },
       cloudinaryConfigured,
       emailConfigured,
+      mail: mailStatus,
       synchronizeEnabled,
       environment: process.env.NODE_ENV || 'development',
+    };
+  }
+
+  async sendPlatformTestEmail(
+    targetEmail: string | undefined,
+    actor: ActorContext & { firstName?: string | null; lastName?: string | null },
+  ) {
+    const recipient = String(targetEmail || actor.email || '').trim();
+    if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+      throw new BadRequestException('Please provide a valid recipient email address.');
+    }
+    if (!this.mailService) {
+      throw new BadRequestException('Mail service is unavailable.');
+    }
+    const result = await this.mailService.sendTestEmail(recipient);
+    await this.recordAuditLog({
+      actor,
+      action: 'platform_mail_test',
+      targetType: 'platform',
+      targetLabel: recipient,
+      summary: result.sent
+        ? `Sent live SMTP test email to ${recipient}.`
+        : `Triggered mail test preview to ${recipient} (SMTP not configured).`,
+    });
+    return {
+      success: true,
+      recipient,
+      sent: result.sent,
+      mode: result.mode,
+      message: result.sent
+        ? `Test email delivered to ${recipient} via SMTP.`
+        : `SMTP is not configured yet — preview logged on the backend server for ${recipient}.`,
     };
   }
 
@@ -1482,6 +1526,9 @@ export class AdminService {
     }
 
     user.isActive = isActive;
+    if (!isActive) {
+      user.tokenVersion = (typeof user.tokenVersion === 'number' ? user.tokenVersion : 0) + 1;
+    }
     if (currentRole === 'gate_staff' && user.permissions?.suspendedWithOrganizer) {
       const cleaned = normalizeGateStaffPermissions({
         ...user.permissions,
@@ -1501,6 +1548,8 @@ export class AdminService {
         for (const staff of managedStaff) {
           if (staff.isActive !== false) {
             staff.isActive = false;
+            staff.tokenVersion =
+              (typeof staff.tokenVersion === 'number' ? staff.tokenVersion : 0) + 1;
             staff.permissions = normalizeGateStaffPermissions({
               ...staff.permissions,
               suspendedWithOrganizer: true,
@@ -1570,6 +1619,7 @@ export class AdminService {
     await this.verifySuperAdminPassword(actor.id, dto.adminPassword);
 
     user.password = await bcrypt.hash(dto.newPassword, 10);
+    user.tokenVersion = (typeof user.tokenVersion === 'number' ? user.tokenVersion : 0) + 1;
     const saved = await this.userRepository.save(user);
     await this.recordAuditLog({
       actor,
@@ -1987,6 +2037,7 @@ export class AdminService {
     }
 
     staff.password = await bcrypt.hash(dto.newPassword, 10);
+    staff.tokenVersion = (typeof staff.tokenVersion === 'number' ? staff.tokenVersion : 0) + 1;
     const saved = await this.userRepository.save(staff);
     await this.recordAuditLog({
       actor,

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import bcrypt from 'bcrypt';
@@ -8,6 +8,7 @@ import { RegisterJwtService } from '../jwt/register-jwt.service.js';
 // import { UsersService } from '../users/user.service.js';
 import { VerifyOtpDto } from './dto/verifyOtp-dto.js';
 import { User } from '../users/user.entity.js';
+import { MailService } from '../mail/mail.service.js';
 
 @Injectable()
 export class OtpService {
@@ -18,9 +19,12 @@ export class OtpService {
     private readonly userRepository: Repository<User>,
     // private readonly userService: UsersService,
     private readonly registerJwtService: RegisterJwtService,
+    @Optional()
+    private readonly mailService?: MailService,
   ) { }
   async sendOtp(email: string, phone: string) {
-    if (process.env.NODE_ENV === 'production') {
+    const smtpReady = Boolean(this.mailService?.isConfigured());
+    if (process.env.NODE_ENV === 'production' && !smtpReady) {
       return {
         success: false,
         message: 'OTP delivery is not configured',
@@ -59,10 +63,21 @@ export class OtpService {
 
     await this.otpRepository.save(otpCreated);
 
+    const delivery = await this.mailService?.sendOtpEmail({
+      to: email,
+      otp,
+      purpose: 'registration',
+      expiresMinutes: 5,
+    });
+
+    const hideCodeInResponse = process.env.NODE_ENV === 'production' || Boolean(delivery?.sent);
+
     return {
       success: true,
-      message: 'OTP sent successfully',
-      otp: otp,
+      message: delivery?.sent
+        ? 'Verification code sent to your email address.'
+        : 'OTP sent successfully',
+      ...(hideCodeInResponse ? {} : { otp }),
     };
   }
 

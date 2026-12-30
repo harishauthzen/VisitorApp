@@ -65,6 +65,9 @@ export class User {
   @Column({ name: 'managed_by_admin_id', type: 'int', nullable: true })
   managedByAdminId: number | null;
 
+  @Column({ name: 'token_version', type: 'int', default: 0 })
+  tokenVersion: number;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

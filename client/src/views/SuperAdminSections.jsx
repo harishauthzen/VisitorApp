@@ -3256,6 +3256,8 @@ export function PlatformSettingsSection({ admin }) {
   const [hydratedAt, setHydratedAt] = useState(() => persisted?.updatedAt || '')
   const [pauseModalTarget, setPauseModalTarget] = useState(null)
   const [formError, setFormError] = useState('')
+  const [testingMail, setTestingMail] = useState(false)
+  const [mailTestStatus, setMailTestStatus] = useState('')
 
   // Sync form state once persisted settings load from API
   const persistedStamp = persisted ? `${persisted.updatedAt || 'init'}:${persisted.bookingsPaused}` : ''
@@ -3429,11 +3431,32 @@ export function PlatformSettingsSection({ admin }) {
             <span className="sa-health-label">Email / SMTP Service</span>
             <strong className={`sa-health-status ${health.emailConfigured ? 'is-ok' : 'is-neutral'}`}>
               <i aria-hidden="true" />
-              {health.emailConfigured ? 'Configured' : 'Local / Unset'}
+              {health.emailConfigured ? 'SMTP Connected' : 'Console Preview'}
             </strong>
             <small>
-              {health.emailConfigured ? 'Outbound transactional mail ready' : 'Configure SMTP env vars for production'}
+              {health.emailConfigured
+                ? `${health.mail?.host || 'SMTP'} · Reminders ${health.mail?.reminderSchedulerEnabled ? 'active' : 'paused'}`
+                : 'Set SMTP_HOST / SMTP_USER in backend .env for live email'}
             </small>
+            <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <button
+                type="button"
+                className="admin-secondary-button compact-button"
+                disabled={testingMail || admin.busy}
+                onClick={async () => {
+                  setTestingMail(true)
+                  setMailTestStatus('')
+                  const res = await admin.sendPlatformTestEmail()
+                  setMailTestStatus(res?.data?.message || res?.message || '')
+                  setTestingMail(false)
+                }}
+              >
+                {testingMail ? 'Testing…' : 'Send test email'}
+              </button>
+              {mailTestStatus && (
+                <small style={{ color: '#175e42', fontWeight: 500 }}>{mailTestStatus}</small>
+              )}
+            </div>
           </div>
           <div className="sa-health-tile">
             <span className="sa-health-label">TypeORM Schema Sync</span>

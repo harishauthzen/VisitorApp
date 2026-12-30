@@ -16,13 +16,14 @@ import { PermissionsGuard } from './guards/permissions.guard.js';
 import { AdminJwtStrategy, UserJwtStrategy } from './strategies/jtw-strategies.js';
 import { CommonModule } from "../common/common.module.js";
 import { OvseVerification } from "../common/services/ovse.entity.js";
+import { UserSession } from "./user-session.entity.js";
 
 
 
 @Module({
     imports: [
         OtpModule,
-        TypeOrmModule.forFeature([User, Otp , OvseVerification]),
+        TypeOrmModule.forFeature([User, Otp, OvseVerification, UserSession]),
         UsersModule,
         CustomJwtModule,
         CommonModule,

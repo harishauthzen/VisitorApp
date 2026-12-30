@@ -27,6 +27,7 @@ import {
   AdminResetUserPasswordDto,
   BulkDeleteAuditLogsDto,
   PurgeAuditLogsDto,
+  SendTestEmailDto,
   UpdateOrganizerProfileDto,
   UpdatePlatformSettingsDto,
 } from './dto/super-admin-governance.dto.js';
@@ -75,6 +76,15 @@ export class AdminController {
     @Req() req: any,
   ) {
     return this.adminService.updatePlatformSettings(dto, req.user);
+  }
+
+  @Post('platform/mail-test')
+  @Roles('super_admin')
+  sendPlatformTestEmail(
+    @Body() body: SendTestEmailDto,
+    @Req() req: any,
+  ) {
+    return this.adminService.sendPlatformTestEmail(body?.to, req.user);
   }
 
   @Get('audit-logs')

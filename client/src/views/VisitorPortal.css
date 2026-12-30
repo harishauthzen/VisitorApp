@@ -3860,8 +3860,8 @@ h1,
 
 .footer-main {
   display: grid;
-  grid-template-columns: minmax(240px, 1.5fr) minmax(150px, .7fr) minmax(220px, 1fr);
-  gap: clamp(36px, 7vw, 100px);
+  grid-template-columns: minmax(220px, 1.35fr) minmax(135px, 0.72fr) minmax(150px, 0.8fr) minmax(190px, 0.95fr);
+  gap: clamp(28px, 4.5vw, 64px);
   padding-bottom: 42px;
 }
 

@@ -3,6 +3,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsEmail,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -124,4 +125,11 @@ export class PurgeAuditLogsDto {
   @IsString()
   @MaxLength(200)
   adminPassword: string;
+}
+
+export class SendTestEmailDto {
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(180)
+  to?: string;
 }

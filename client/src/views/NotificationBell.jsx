@@ -122,7 +122,11 @@ export default function NotificationBell({
     }
     setOpen(false)
     if (item.actionUrl) {
-      navigate(item.actionUrl)
+      let targetUrl = item.actionUrl
+      if (item.type === 'visitor_contact_inquiry' && targetUrl === '/admin/support') {
+        targetUrl = `/admin/support?tab=inquiries${item.entityRef ? `&inquiry=${encodeURIComponent(item.entityRef)}` : ''}`
+      }
+      navigate(targetUrl)
     }
   }
 

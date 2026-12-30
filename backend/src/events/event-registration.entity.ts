@@ -124,6 +124,12 @@ export class EventRegistration {
   @Column({ type: 'int', default: 0 })
   scanCount: number;
 
+  @Column({ name: 'reminder_24h_sent_at', type: 'timestamptz', nullable: true })
+  reminder24hSentAt: Date | null;
+
+  @Column({ name: 'reminder_2h_sent_at', type: 'timestamptz', nullable: true })
+  reminder2hSentAt: Date | null;
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

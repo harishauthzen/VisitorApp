@@ -4,12 +4,19 @@ import NameInput from './NameInput.jsx'
 import DateTimePicker from './DateTimePicker.jsx'
 import EventImage from './EventImage.jsx'
 import NotificationBell from './NotificationBell.jsx'
+import {
+  ContactPage,
+  CookieConsentBanner,
+  FaqPage,
+  LegalDocumentPage,
+  NotFoundPage,
+} from './PublicPages.jsx'
 import { sanitizeName } from '../utils/nameText.js'
 import { formatDateKey, getBrowserTimeZone, getDateTimeParts } from '../utils/eventTime.js'
 import { formatEventTimestamp, getEventStateMeta } from '../utils/eventState.js'
 import { downloadEventTicket } from '../utils/ticketDownload.js'
 import { formatEntityRef } from '../utils/publicId.js'
-import { resolveMediaUrl } from '../models/visitorModel.js'
+import { resolveMediaUrl, visitorModel } from '../models/visitorModel.js'
 import {
   getHighlightCategoryMeta,
   getHighlightInitials,
@@ -1825,6 +1832,11 @@ function RegistrationDetailsPage({ visitor }) {
   const qrCodeRef = useRef(null)
   const copyTimerRef = useRef(null)
   const [downloadingTicket, setDownloadingTicket] = useState(false)
+  const [downloadingPdf, setDownloadingPdf] = useState(false)
+  const [downloadingReceipt, setDownloadingReceipt] = useState(false)
+  const [downloadingCalendar, setDownloadingCalendar] = useState(false)
+  const [resendingEmail, setResendingEmail] = useState(false)
+  const [emailStatusMsg, setEmailStatusMsg] = useState('')
   const [downloadError, setDownloadError] = useState('')
   const [copiedToken, setCopiedToken] = useState('')
   const [copyError, setCopyError] = useState('')
@@ -1915,6 +1927,62 @@ function RegistrationDetailsPage({ visitor }) {
       : isCancelled
         ? 'Cancelled'
         : (registration.status || 'Unknown')
+
+  const registrationApiId = registration.publicId || registration.id
+
+  async function handleDownloadTicketPdf() {
+    if (!hasQrToken || downloadingPdf) return
+    setDownloadError('')
+    setDownloadingPdf(true)
+    try {
+      await visitorModel.downloadTicketPdf(registrationApiId, visitor.token)
+    } catch (error) {
+      setDownloadError(error.message || 'Unable to download your PDF ticket.')
+    } finally {
+      setDownloadingPdf(false)
+    }
+  }
+
+  async function handleDownloadReceiptPdf() {
+    if (!isConfirmed || downloadingReceipt) return
+    setDownloadError('')
+    setDownloadingReceipt(true)
+    try {
+      await visitorModel.downloadReceiptPdf(registrationApiId, visitor.token)
+    } catch (error) {
+      setDownloadError(error.message || 'Unable to download your payment receipt.')
+    } finally {
+      setDownloadingReceipt(false)
+    }
+  }
+
+  async function handleDownloadCalendarIcs() {
+    if (isCancelled || downloadingCalendar) return
+    setDownloadError('')
+    setDownloadingCalendar(true)
+    try {
+      await visitorModel.downloadCalendarIcs(registrationApiId, visitor.token)
+    } catch (error) {
+      setDownloadError(error.message || 'Unable to download the calendar invite.')
+    } finally {
+      setDownloadingCalendar(false)
+    }
+  }
+
+  async function handleResendEmail() {
+    if (!isConfirmed || resendingEmail) return
+    setDownloadError('')
+    setEmailStatusMsg('')
+    setResendingEmail(true)
+    try {
+      const result = await visitorModel.resendBookingEmail(registrationApiId, visitor.token)
+      setEmailStatusMsg(result?.message || 'Confirmation email processed.')
+    } catch (error) {
+      setDownloadError(error.message || 'Unable to resend confirmation email.')
+    } finally {
+      setResendingEmail(false)
+    }
+  }
 
   async function handleDownloadTicket() {
     if (!hasQrToken || downloadingTicket) return
@@ -2143,12 +2211,53 @@ function RegistrationDetailsPage({ visitor }) {
                     <button
                       type="button"
                       className="primary-button registration-download-button"
-                      onClick={handleDownloadTicket}
-                      disabled={downloadingTicket}
+                      onClick={handleDownloadTicketPdf}
+                      disabled={downloadingPdf}
                     >
                       <Icon name="download" className="download-ticket-icon" />
-                      <span>{downloadingTicket ? 'Preparing ticket…' : 'Download ticket'}</span>
+                      <span>{downloadingPdf ? 'Generating PDF…' : 'Download PDF ticket'}</span>
                     </button>
+
+                    <div className="registration-action-grid">
+                      <button
+                        type="button"
+                        className="secondary-button registration-secondary-action"
+                        onClick={handleDownloadReceiptPdf}
+                        disabled={downloadingReceipt}
+                      >
+                        <span>{downloadingReceipt ? 'Preparing…' : 'Tax receipt (PDF)'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button registration-secondary-action"
+                        onClick={handleDownloadCalendarIcs}
+                        disabled={downloadingCalendar}
+                      >
+                        <span>{downloadingCalendar ? 'Preparing…' : 'Add to calendar (.ics)'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button registration-secondary-action"
+                        onClick={handleDownloadTicket}
+                        disabled={downloadingTicket}
+                      >
+                        <span>{downloadingTicket ? 'Saving…' : 'Save pass image (PNG)'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button registration-secondary-action"
+                        onClick={handleResendEmail}
+                        disabled={resendingEmail}
+                      >
+                        <span>{resendingEmail ? 'Sending…' : 'Email ticket & receipt'}</span>
+                      </button>
+                    </div>
+
+                    {emailStatusMsg && (
+                      <p className="registration-email-status" role="status">
+                        {emailStatusMsg}
+                      </p>
+                    )}
                     {downloadError && <p className="form-error" role="alert">{downloadError}</p>}
                   </div>
                 </>
@@ -2396,6 +2505,7 @@ function ProfilePage({ visitor }) {
     details: savedDetails,
   }))
   const [passwordModalOpen, setPasswordModalOpen] = useState(false)
+  const [signOutAllConfirmOpen, setSignOutAllConfirmOpen] = useState(false)
 
   const draftDetails = profileDraft.profile === profile
     ? profileDraft.details
@@ -2477,17 +2587,28 @@ function ProfilePage({ visitor }) {
             </div>
           )}
           <div className="profile-identity-security">
-            <button
-              type="button"
-              className="profile-change-pw-button"
-              onClick={() => setPasswordModalOpen(true)}
-            >
-              <span className="profile-change-pw-left">
-                <Icon name="lock" className="profile-badge-icon" />
-                <span>Change password</span>
-              </span>
-              <span className="profile-change-pw-arrow" aria-hidden="true">→</span>
-            </button>
+            <div className="profile-security-actions">
+              <button
+                type="button"
+                className="profile-change-pw-button"
+                onClick={() => setPasswordModalOpen(true)}
+              >
+                <span className="profile-change-pw-left">
+                  <Icon name="lock" className="profile-badge-icon" />
+                  <span>Change password</span>
+                </span>
+                <span className="profile-change-pw-arrow" aria-hidden="true">→</span>
+              </button>
+              <button
+                type="button"
+                className="profile-signout-all-btn"
+                disabled={visitor.submitting}
+                onClick={() => setSignOutAllConfirmOpen(true)}
+              >
+                <span>Sign out all devices</span>
+                <span aria-hidden="true">↗</span>
+              </button>
+            </div>
           </div>
         </aside>
         <form className="profile-form" onSubmit={handleSubmit}>
@@ -2546,6 +2667,60 @@ function ProfilePage({ visitor }) {
           onClose={() => setPasswordModalOpen(false)}
         />
       )}
+      {signOutAllConfirmOpen && createPortal(
+        <div
+          className="modal-backdrop modal-top"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="signout-all-title"
+          onClick={() => !visitor.submitting && setSignOutAllConfirmOpen(false)}
+        >
+          <div className="dialog password-dialog" onClick={(event) => event.stopPropagation()}>
+            <button
+              type="button"
+              className="dialog-close"
+              onClick={() => !visitor.submitting && setSignOutAllConfirmOpen(false)}
+              aria-label="Close dialog"
+            >
+              ×
+            </button>
+            <div className="password-dialog-header">
+              <span className="password-dialog-icon" aria-hidden="true">
+                <Icon name="lock" className="profile-edit-icon" />
+              </span>
+              <div>
+                <p className="eyebrow">SESSION SECURITY</p>
+                <h2 id="signout-all-title">Sign out all devices?</h2>
+                <p className="password-dialog-subtitle">
+                  This immediately revokes every active session and refresh token on all browsers and phones, including this device.
+                </p>
+              </div>
+            </div>
+            <div className="password-dialog-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={visitor.submitting}
+                onClick={() => setSignOutAllConfirmOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={visitor.submitting}
+                onClick={async () => {
+                  setSignOutAllConfirmOpen(false)
+                  await visitor.signOutAllDevices()
+                }}
+              >
+                {visitor.submitting ? 'Signing out…' : 'Sign out everywhere'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
     </section>
   )
 }
@@ -2593,6 +2768,7 @@ function VisitorPortal({ visitor }) {
   })
   const [headerScrolled, setHeaderScrolled] = useState(false)
   const [showBackToTop, setShowBackToTop] = useState(false)
+  const [cookiePreferencesOpen, setCookiePreferencesOpen] = useState(false)
   const eventsSectionRef = useRef(null)
   const searchInputRef = useRef(null)
   const scrollProgressRef = useRef(null)
@@ -2694,8 +2870,21 @@ function VisitorPortal({ visitor }) {
             isMaintenanceMode={visitor.isMaintenanceMode}
             maintenanceNotice={visitor.maintenanceNotice}
           />
-        ) : visitor.activePage === 'my-events' ?
-          <MyEventsPage visitor={visitor} /> : visitor.activePage === 'registration-details' ? (<RegistrationDetailsPage visitor={visitor} />) : visitor.activePage === 'profile' ? <ProfilePage visitor={visitor} /> : <>
+        ) : visitor.activePage === 'my-events' ? (
+          <MyEventsPage visitor={visitor} />
+        ) : visitor.activePage === 'registration-details' ? (
+          <RegistrationDetailsPage visitor={visitor} />
+        ) : visitor.activePage === 'profile' ? (
+          <ProfilePage visitor={visitor} />
+        ) : visitor.activePage === 'terms' || visitor.activePage === 'privacy' || visitor.activePage === 'refund-policy' ? (
+          <LegalDocumentPage docKey={visitor.activePage} onNavigate={visitor.openPage} />
+        ) : visitor.activePage === 'faq' ? (
+          <FaqPage onNavigate={visitor.openPage} />
+        ) : visitor.activePage === 'contact' ? (
+          <ContactPage visitor={visitor} onNavigate={visitor.openPage} />
+        ) : visitor.activePage === 'not-found' ? (
+          <NotFoundPage pathname={visitor.pathname} onNavigate={visitor.openPage} />
+        ) : <>
             <Hero
               featuredEvent={visitor.featuredEvent}
               onExplore={() => document.getElementById('events')?.scrollIntoView({ behavior: 'smooth' })}
@@ -2854,39 +3043,67 @@ function VisitorPortal({ visitor }) {
             <p>Make room for something memorable. Find your next favorite thing, from the people making it happen.</p>
           </ScrollReveal>
           <ScrollReveal className="footer-links-reveal">
-            <nav className="footer-links" aria-label="Footer">
-            <h2>Explore</h2>
-            <a href="/#events" onClick={(event) => {
-              event.preventDefault()
-              visitor.openHomeSection('events')
-            }}>Upcoming events</a>
-            <a href="/#about" onClick={(event) => {
-              event.preventDefault()
-              visitor.openHomeSection('about')
-            }}>How Gather works</a>
-            <button type="button" onClick={() => visitor.openPage('my-events')}>My events</button>
+            <nav className="footer-links" aria-label="Explore">
+              <h2>Explore</h2>
+              <a href="/#events" onClick={(event) => {
+                event.preventDefault()
+                visitor.openHomeSection('events')
+              }}>Upcoming events</a>
+              <a href="/#about" onClick={(event) => {
+                event.preventDefault()
+                visitor.openHomeSection('about')
+              }}>How Gather works</a>
+              <button type="button" onClick={() => visitor.openPage('my-events')}>My events</button>
+              <button type="button" onClick={() => visitor.openPage('faq')}>Help &amp; FAQ</button>
+              <button type="button" onClick={() => visitor.openPage('contact')}>Contact us</button>
+            </nav>
+          </ScrollReveal>
+          <ScrollReveal className="footer-links-reveal">
+            <nav className="footer-links" aria-label="Legal">
+              <h2>Trust &amp; Legal</h2>
+              <button type="button" onClick={() => visitor.openPage('terms')}>Terms of Service</button>
+              <button type="button" onClick={() => visitor.openPage('privacy')}>Privacy Policy</button>
+              <button type="button" onClick={() => visitor.openPage('refund-policy')}>Refund Policy</button>
             </nav>
           </ScrollReveal>
           <ScrollReveal className="footer-social">
             <h2>Stay connected</h2>
-            <p>Visit your favorite social platform.</p>
+            <p>Have a question or want to host events on Gather? Reach out to our team.</p>
             <div className="footer-social-links">
-              <a href="/" rel="noopener noreferrer" aria-label="Visit Facebook">
+              <a href="/contact" onClick={(event) => { event.preventDefault(); visitor.openPage('contact') }} aria-label="Contact Gather on Facebook or Support">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.4 21v-8.2h2.8l.4-3.2h-3.2v-2c0-.9.3-1.6 1.6-1.6h1.7V3.1c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.3H7.2v3.2H10V21h3.4Z" /></svg>
               </a>
-              <a href="/"  rel="noopener noreferrer" aria-label="Visit LinkedIn">
+              <a href="/contact" onClick={(event) => { event.preventDefault(); visitor.openPage('contact') }} aria-label="Connect with Gather">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 8.2a1.9 1.9 0 1 0 0-3.8 1.9 1.9 0 0 0 0 3.8ZM4.9 9.7h3.2V20H4.9V9.7Zm5.2 0h3.1v1.4h.1a3.4 3.4 0 0 1 3.1-1.7c3.3 0 3.9 2.2 3.9 5V20H17v-5c0-1.2 0-2.8-1.7-2.8s-2 1.3-2 2.7V20h-3.2V9.7Z" /></svg>
               </a>
-              <a href="/" rel="noopener noreferrer" aria-label="Visit WhatsApp">
+              <a href="/contact" onClick={(event) => { event.preventDefault(); visitor.openPage('contact') }} aria-label="Message Gather Support">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a8.7 8.7 0 0 0-7.5 13.1L3.3 21l5-1.3A8.7 8.7 0 1 0 12 3Zm0 15.8a7.1 7.1 0 0 1-3.6-1l-.3-.2-2.9.8.8-2.8-.2-.3A7.1 7.1 0 1 1 12 18.8Zm3.9-5.3c-.2-.1-1.3-.7-1.5-.8-.2-.1-.4-.1-.5.1-.2.2-.6.8-.8.9-.1.2-.3.2-.5.1-.3-.1-1-.4-1.8-1.1-.7-.6-1.1-1.3-1.2-1.5-.1-.2 0-.3.1-.5l.4-.4.2-.4c.1-.2 0-.3 0-.4l-.7-1.6c-.2-.4-.4-.4-.5-.4h-.5c-.2 0-.4.1-.6.3-.2.2-.8.8-.8 1.9s.8 2.1.9 2.2c.1.2 1.6 2.5 3.8 3.4.5.2.9.3 1.2.4.5.2 1 .1 1.4.1.4-.1 1.3-.5 1.5-1 .2-.5.2-1 .1-1.1 0-.1-.2-.2-.4-.3Z" /></svg>
               </a>
             </div>
           </ScrollReveal>
         </div>
         <ScrollReveal className="footer-bottom">
-          <span>© {new Date().getFullYear()} Gather. All rights reserved.</span>
+          <div className="footer-bottom-inner">
+            <span>© {new Date().getFullYear()} Gather. All rights reserved.</span>
+            <div className="footer-bottom-links">
+              <button type="button" onClick={() => setCookiePreferencesOpen(true)}>
+                Cookie preferences
+              </button>
+              <button type="button" onClick={() => visitor.openPage('privacy')}>
+                Privacy
+              </button>
+              <button type="button" onClick={() => visitor.openPage('terms')}>
+                Terms
+              </button>
+            </div>
+          </div>
         </ScrollReveal>
       </footer>
+      <CookieConsentBanner
+        forceOpen={cookiePreferencesOpen}
+        onCloseForce={() => setCookiePreferencesOpen(false)}
+        onNavigate={visitor.openPage}
+      />
       {visitor.notice && <div className={`notice notice-${visitor.notice.type}`} role="status"><span>{visitor.notice.message}</span><button onClick={visitor.dismissNotice} aria-label="Dismiss notification">×</button></div>}
       {visitor.authOpen && <AuthDialog open onClose={() => visitor.setAuthOpen(false)} onSubmit={visitor.signIn} onRequestCode={visitor.requestSignupCode} onCompleteSignup={visitor.completeSignup} onRequestPasswordReset={visitor.requestPasswordReset} onResetPassword={visitor.resetPassword} submitting={visitor.submitting} intent={visitor.pendingPage} />}
       <BookingDialog key={visitor.bookingOpen ? `${visitor.bookingEvent?.id}-${visitor.selectedPass?.id}` : 'closed'} visitor={visitor} />

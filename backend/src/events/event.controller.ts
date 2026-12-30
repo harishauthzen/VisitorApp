@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import { AuthGuard } from '@nestjs/passport';
+import { Throttle } from '@nestjs/throttler';
 import {
   createEventImageMulterOptions,
   type UploadedEventImageFile,
@@ -96,6 +97,7 @@ export class EventController {
   }
 
   @Post('registrations/verify-qr')
+  @Throttle({ default: { limit: 240, ttl: 60000 } })
   @UseGuards(AdminAuthGuard, RolesGuard, PermissionsGuard)
   @Roles('gate_staff', 'organizer')
   @RequirePermission('canScanQr')
@@ -609,6 +611,7 @@ export class EventController {
   }
 
   @Post(':id/register')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @UseGuards(AuthGuard(['user-jwt', 'admin-jwt']))
   createRegistration(
     @Req() req: any,

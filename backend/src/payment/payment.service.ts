@@ -13,6 +13,8 @@ import { EventEntity } from '../events/event.entity.js';
 import { Repository } from 'typeorm';
 import { EventService } from '../events/event.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { MailService } from '../mail/mail.service.js';
+import { DocumentGeneratorService } from '../mail/document-generator.service.js';
 
 function getDateTimePartsInZone(date: Date, timeZone: string): {
     date: string;
@@ -64,6 +66,10 @@ export class PaymentService {
         private readonly eventService: EventService,
         @Optional()
         private readonly notificationsService?: NotificationsService,
+        @Optional()
+        private readonly mailService?: MailService,
+        @Optional()
+        private readonly documentGenerator?: DocumentGeneratorService,
     ) { }
 
     async getPayment(id: number, userId: number) {
@@ -176,6 +182,40 @@ export class PaymentService {
                     entityRef: regRef,
                     actorName: paymentDetails.attendeeName || null,
                 });
+            }
+
+            if (paymentDetails.email && this.mailService) {
+                try {
+                    const ticketPdf = this.documentGenerator
+                        ? await this.documentGenerator.generateTicketPdfBuffer({
+                              registration: paymentDetails,
+                              event: eventRecord,
+                          })
+                        : undefined;
+                    const receiptPdf = this.documentGenerator
+                        ? await this.documentGenerator.generateReceiptPdfBuffer({
+                              registration: paymentDetails,
+                              event: eventRecord,
+                          })
+                        : undefined;
+                    const calendarIcs = this.documentGenerator
+                        ? this.documentGenerator.generateCalendarIcs({
+                              registration: paymentDetails,
+                              event: eventRecord,
+                          })
+                        : undefined;
+
+                    await this.mailService.sendBookingConfirmationEmail({
+                        to: paymentDetails.email,
+                        registration: paymentDetails,
+                        event: eventRecord,
+                        ticketPdf,
+                        receiptPdf,
+                        calendarIcs,
+                    });
+                } catch {
+                    // Never roll back a confirmed payment due to email/PDF delivery issues
+                }
             }
 
             return { message: 'Payment confirmed successfully', paymentDetails };

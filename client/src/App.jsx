@@ -101,8 +101,6 @@ function App() {
     }
   }
 
-  const eventRouteRegex = new RegExp(`^/events/${EVENT_ID_PATTERN}$`, 'i')
-  const registrationRouteRegex = new RegExp(`^/registrations/${REGISTRATION_ID_PATTERN}$`, 'i')
   const adminRegistrationRouteRegex = new RegExp(`^/admin/registrations/${REGISTRATION_ID_PATTERN}$`, 'i')
   const adminEventSubRouteRegex = new RegExp(`^/admin/events/${EVENT_ID_PATTERN}/(registrations|manage)$`, 'i')
   const adminSupportTicketRouteRegex = new RegExp(`^/admin/support/${SUPPORT_TICKET_ID_PATTERN}$`, 'i')
@@ -111,19 +109,35 @@ function App() {
     return <Navigate replace to="/admin" />
   }
 
-  if (!['/', '/my-events', '/profile'].includes(location.pathname) &&
-      !eventRouteRegex.test(location.pathname) &&
-      !registrationRouteRegex.test(location.pathname) &&
-      !['/admin', '/admin/events', '/admin/events/new', '/admin/highlights', '/admin/registrations', '/admin/trash', '/admin/scanner', '/admin/scan-history', '/admin/gate-staff', '/admin/support', '/admin/approvals', '/admin/organizers', '/admin/users', '/admin/audit-logs', '/admin/settings'].includes(location.pathname) &&
-      !adminRegistrationRouteRegex.test(location.pathname) &&
-      !adminEventSubRouteRegex.test(location.pathname) &&
-      !adminSupportTicketRouteRegex.test(location.pathname)) {
-    return <Navigate replace to="/" />
-  }
+  const isKnownAdminRoute = [
+    '/admin',
+    '/admin/events',
+    '/admin/events/new',
+    '/admin/highlights',
+    '/admin/registrations',
+    '/admin/trash',
+    '/admin/scanner',
+    '/admin/scan-history',
+    '/admin/gate-staff',
+    '/admin/support',
+    '/admin/approvals',
+    '/admin/organizers',
+    '/admin/users',
+    '/admin/audit-logs',
+    '/admin/settings',
+  ].includes(location.pathname)
+    || adminRegistrationRouteRegex.test(location.pathname)
+    || adminEventSubRouteRegex.test(location.pathname)
+    || adminSupportTicketRouteRegex.test(location.pathname)
 
-  if (location.pathname.startsWith('/admin') && isStaffRole(visitor.role) && visitor.token) {
+  if (isKnownAdminRoute && isStaffRole(visitor.role) && visitor.token) {
     return <AdminPanel visitor={visitor} />
   }
+
+  if (location.pathname.startsWith('/admin/') && !isKnownAdminRoute) {
+    return <VisitorPortal visitor={{ ...visitor, activePage: 'not-found' }} />
+  }
+
   return <VisitorPortal visitor={visitor} />
 }
 

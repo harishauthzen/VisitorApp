@@ -175,11 +175,88 @@ describe('AuthService', () => {
 
     expect(result.success).toBe(true);
     expect(user.password).not.toBe('StrongPass@123');
+    expect((user as any).tokenVersion).toBe(1);
     expect(userRepository.save).toHaveBeenCalledWith(user);
     expect(otpRepository.delete).toHaveBeenCalledWith({
       id: resetOtp.id,
       verified: false,
       purpose: 'password_reset',
     });
+  });
+
+  it('should rotate refresh tokens and revoke session on reuse or logout-all', async () => {
+    const { createHash } = await import('node:crypto');
+    const rawRefresh = 'initial-refresh-token-value-123456';
+    const session = {
+      id: 'sess-123',
+      userId: 9,
+      tokenHash: createHash('sha256').update(rawRefresh).digest('hex'),
+      tokenVersion: 2,
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: null as Date | null,
+      lastUsedAt: null as Date | null,
+    };
+    const user = {
+      id: 9,
+      email: 'org@example.com',
+      role: 'organizer',
+      isActive: true,
+      tokenVersion: 2,
+      permissions: null,
+    };
+    const userRepository = {
+      findOne: vi.fn().mockResolvedValue(user),
+      save: vi.fn().mockImplementation(async (u) => u),
+    };
+    const sessionRepository = {
+      findOne: vi.fn().mockResolvedValue(session),
+      save: vi.fn().mockImplementation(async (s) => s),
+      update: vi.fn().mockResolvedValue({ affected: 1 }),
+    };
+    const adminJwtService = {
+      verifyRefreshToken: vi.fn().mockResolvedValue({
+        id: 9,
+        sid: 'sess-123',
+        tv: 2,
+        type: 'ADMIN_REFRESH',
+      }),
+      generateToken: vi.fn().mockResolvedValue('fresh-access-token'),
+      generateRefreshToken: vi.fn().mockResolvedValue('rotated-refresh-token-value-999999'),
+    };
+    const userJwtService = {
+      verifyRefreshToken: vi.fn().mockRejectedValue(new Error('not user')),
+    };
+
+    const service = new AuthService(
+      {} as any,
+      userRepository as any,
+      {} as any,
+      {} as any,
+      adminJwtService as any,
+      userJwtService as any,
+      {} as any,
+      {} as any,
+      sessionRepository as any,
+    );
+
+    const refreshed = await service.refreshSession(rawRefresh);
+    expect(refreshed.success).toBe(true);
+    expect(refreshed.token).toBe('fresh-access-token');
+    expect(refreshed.refreshToken).toBe('rotated-refresh-token-value-999999');
+    expect(session.tokenHash).toBe(
+      createHash('sha256').update('rotated-refresh-token-value-999999').digest('hex'),
+    );
+
+    // Replaying the old refresh token must fail and revoke the session
+    await expect(service.refreshSession(rawRefresh)).rejects.toThrow(
+      'Refresh token is no longer valid',
+    );
+    expect(session.revokedAt).toBeInstanceOf(Date);
+
+    // Logout-all bumps tokenVersion and revokes all user sessions
+    const allOut = await service.logoutAllSessions(9);
+    expect(allOut.success).toBe(true);
+    expect(user.tokenVersion).toBe(3);
+    expect(sessionRepository.update).toHaveBeenCalled();
   });
 });

@@ -1,4 +1,12 @@
-const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+import {
+  clearStoredSessionTokens,
+  getStoredRefreshToken,
+  setStoredSessionTokens,
+} from '../utils/sessionStorage.js'
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
+
+let activeRefreshPromise = null
 
 export function resolveMediaUrl(url) {
   if (!url) return ''
@@ -11,7 +19,54 @@ export function resolveMediaUrl(url) {
   return `${API_BASE_URL}/${trimmed}`
 }
 
-export async function request(path, { token, ...options } = {}) {
+export async function refreshStoredSession() {
+  if (activeRefreshPromise) return activeRefreshPromise
+
+  const refreshToken = getStoredRefreshToken()
+  if (!refreshToken) return null
+
+  activeRefreshPromise = (async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      })
+
+      if (!response.ok) {
+        clearStoredSessionTokens()
+        return null
+      }
+
+      const data = await response.json()
+      if (!data?.success || !data?.token) {
+        clearStoredSessionTokens()
+        return null
+      }
+
+      setStoredSessionTokens(data.token, data.refreshToken || refreshToken)
+      window.dispatchEvent(
+        new CustomEvent('gather:session-refreshed', {
+          detail: {
+            token: data.token,
+            refreshToken: data.refreshToken || refreshToken,
+            role: data.role,
+            permissions: data.permissions ?? null,
+          },
+        }),
+      )
+      return data
+    } catch {
+      return null
+    } finally {
+      activeRefreshPromise = null
+    }
+  })()
+
+  return activeRefreshPromise
+}
+
+export async function request(path, { token, _retried = false, ...options } = {}) {
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
@@ -22,12 +77,36 @@ export async function request(path, { token, ...options } = {}) {
     },
   })
 
-  if (response.status === 401 && token) {
-    window.dispatchEvent(new CustomEvent('gather:session-expired'));
+  if (
+    response.status === 401
+    && token
+    && !_retried
+    && !path.startsWith('/auth/refresh')
+    && !path.startsWith('/auth/login')
+    && !path.startsWith('/auth/logout')
+  ) {
+    const refreshed = await refreshStoredSession()
+    if (refreshed?.token) {
+      return request(path, {
+        ...options,
+        token: refreshed.token,
+        _retried: true,
+      })
+    }
+    window.dispatchEvent(new CustomEvent('gather:session-expired'))
+  } else if (response.status === 401 && token) {
+    window.dispatchEvent(new CustomEvent('gather:session-expired'))
   }
 
   const text = await response.text()
-  const payload = text ? JSON.parse(text) : null
+  let payload = null
+  if (text) {
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = { message: text }
+    }
+  }
 
   if (!response.ok) {
     const message = Array.isArray(payload?.message)
@@ -39,6 +118,54 @@ export async function request(path, { token, ...options } = {}) {
   }
 
   return payload
+}
+
+export async function downloadAuthorizedFile(path, token, fallbackFilename, _retried = false) {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: 'GET',
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  })
+
+  if (response.status === 401 && token && !_retried) {
+    const refreshed = await refreshStoredSession()
+    if (refreshed?.token) {
+      return downloadAuthorizedFile(path, refreshed.token, fallbackFilename, true)
+    }
+    window.dispatchEvent(new CustomEvent('gather:session-expired'))
+    throw new Error('Your session has expired. Please sign in again.')
+  }
+
+  if (!response.ok) {
+    let message = `Download failed (${response.status})`
+    try {
+      const data = await response.json()
+      if (data?.message) {
+        message = Array.isArray(data.message) ? data.message.join('. ') : data.message
+      }
+    } catch {
+      // keep default message
+    }
+    const err = new Error(message)
+    err.status = response.status
+    throw err
+  }
+
+  const disposition = response.headers.get('content-disposition') || ''
+  const fileMatch = /filename="?([^";]+)"?/i.exec(disposition)
+  const filename = fileMatch?.[1] || fallbackFilename
+
+  const blob = await response.blob()
+  const blobUrl = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = blobUrl
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  document.body.removeChild(anchor)
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500)
+  return filename
 }
 
 export const visitorModel = {
@@ -89,6 +216,28 @@ export const visitorModel = {
     return result
   },
 
+  refreshSession() {
+    return refreshStoredSession()
+  },
+
+  async logout(refreshToken) {
+    try {
+      await request('/auth/logout', {
+        method: 'POST',
+        body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+      })
+    } catch {
+      // Best-effort server revocation
+    }
+  },
+
+  logoutAll(token) {
+    return request('/auth/logout-all', {
+      method: 'POST',
+      token,
+    })
+  },
+
   getMe(token) {
     return request('/auth/me', { token, cache: 'no-store' })
   },
@@ -134,7 +283,38 @@ export const visitorModel = {
   },
 
   getRegisteredEventsDetails(id, token) {
-    return request(`/user/registered-events/${id}`, { token });
+    return request(`/user/registered-events/${id}`, { token })
+  },
+
+  downloadTicketPdf(id, token) {
+    return downloadAuthorizedFile(
+      `/user/registered-events/${id}/ticket.pdf`,
+      token,
+      `gather-ticket-${id}.pdf`,
+    )
+  },
+
+  downloadReceiptPdf(id, token) {
+    return downloadAuthorizedFile(
+      `/user/registered-events/${id}/receipt.pdf`,
+      token,
+      `gather-receipt-${id}.pdf`,
+    )
+  },
+
+  downloadCalendarIcs(id, token) {
+    return downloadAuthorizedFile(
+      `/user/registered-events/${id}/calendar.ics`,
+      token,
+      `gather-event-${id}.ics`,
+    )
+  },
+
+  resendBookingEmail(id, token) {
+    return request(`/user/registered-events/${id}/resend-email`, {
+      method: 'POST',
+      token,
+    })
   },
 
   verifyQr(qrToken, token) {
@@ -187,6 +367,13 @@ export const visitorModel = {
     return request(`/events/registrations/${id}/cancel`, {
       method: 'PATCH',
       token,
+    })
+  },
+
+  submitContactInquiry(payload) {
+    return request('/public/contact', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     })
   },
 

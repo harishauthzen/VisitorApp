@@ -1,13 +1,20 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import bcrypt from 'bcrypt';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { User } from './user.entity.js';
 import { CreateUserDto } from './dto/createUser.dto.js';
 import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { EventRegistration } from '../events/event-registration.entity.js';
 import { parseEntityIdentifier, PUBLIC_ID_PREFIXES } from '../common/public-id.util.js';
+import { UserSession } from '../auth/user-session.entity.js';
+import { AdminJwtService } from '../jwt/admin-jwt.service.js';
+import { UserJwtService } from '../jwt/user-jwt.service.js';
+import { isStaffRole, normalizeUserRole } from '../auth/rbac.js';
+import { DocumentGeneratorService } from '../mail/document-generator.service.js';
+import { MailService } from '../mail/mail.service.js';
 
 type UserProfile = Pick<
     User,
@@ -35,6 +42,17 @@ export class UsersService {
         private readonly userRepository: Repository<User>,
         @InjectRepository(EventRegistration)
         private readonly registrationRepository: Repository<EventRegistration>,
+        @Optional()
+        @InjectRepository(UserSession)
+        private readonly sessionRepository?: Repository<UserSession>,
+        @Optional()
+        private readonly adminJwtService?: AdminJwtService,
+        @Optional()
+        private readonly userJwtService?: UserJwtService,
+        @Optional()
+        private readonly documentGenerator?: DocumentGeneratorService,
+        @Optional()
+        private readonly mailService?: MailService,
     ) { }
 
     async getUser(userId: number) {
@@ -113,11 +131,63 @@ export class UsersService {
         }
 
         user.password = await bcrypt.hash(dto.newPassword, 10);
+        user.tokenVersion = (typeof user.tokenVersion === 'number' ? user.tokenVersion : 0) + 1;
         await this.userRepository.save(user);
+
+        if (this.sessionRepository) {
+            await this.sessionRepository.update(
+                { userId: user.id, revokedAt: IsNull() },
+                { revokedAt: new Date() },
+            );
+        }
+
+        let token: string | undefined;
+        let refreshToken: string | undefined;
+        const normalizedRole = normalizeUserRole(user.role);
+        if (isStaffRole(normalizedRole) && this.adminJwtService) {
+            token = await this.adminJwtService.generateToken({ ...user, role: normalizedRole });
+            if (this.sessionRepository) {
+                const sid = randomUUID();
+                refreshToken = await this.adminJwtService.generateRefreshToken(
+                    { ...user, role: normalizedRole },
+                    sid,
+                );
+                await this.sessionRepository.save(
+                    this.sessionRepository.create({
+                        id: sid,
+                        userId: user.id,
+                        tokenHash: createHash('sha256').update(refreshToken).digest('hex'),
+                        tokenVersion: user.tokenVersion,
+                        expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+                        lastUsedAt: new Date(),
+                        revokedAt: null,
+                    }),
+                );
+            }
+        } else if (normalizedRole === 'user' && this.userJwtService) {
+            token = await this.userJwtService.generateToken(user);
+            if (this.sessionRepository) {
+                const sid = randomUUID();
+                refreshToken = await this.userJwtService.generateRefreshToken(user, sid);
+                await this.sessionRepository.save(
+                    this.sessionRepository.create({
+                        id: sid,
+                        userId: user.id,
+                        tokenHash: createHash('sha256').update(refreshToken).digest('hex'),
+                        tokenVersion: user.tokenVersion,
+                        expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+                        lastUsedAt: new Date(),
+                        revokedAt: null,
+                    }),
+                );
+            }
+        }
 
         return {
             success: true,
-            message: 'Your password has been updated.',
+            message: 'Your password has been updated. Other active devices have been signed out.',
+            ...(token ? { token } : {}),
+            ...(refreshToken ? { refreshToken } : {}),
         };
     }
 
@@ -226,6 +296,151 @@ export class UsersService {
         }
 
         return registrationDetails;
+    }
+
+    private async findOwnedRegistrationForDocument(
+        userId: number,
+        registrationIdOrPublicId: number | string,
+    ) {
+        const lookup = parseEntityIdentifier(
+            registrationIdOrPublicId,
+            PUBLIC_ID_PREFIXES.registration,
+        );
+        const registration = await this.registrationRepository.findOne({
+            where: lookup.publicId ? { publicId: lookup.publicId } : { id: lookup.id },
+            relations: { event: { organizer: true } as any, pass: true, timeSlot: true },
+        });
+
+        if (!registration || registration.userId !== userId) {
+            throw new NotFoundException('Registration not found or access denied');
+        }
+        return registration;
+    }
+
+    async generateTicketPdf(userId: number, registrationIdOrPublicId: number | string) {
+        if (!this.documentGenerator) {
+            throw new BadRequestException('PDF generator is not available');
+        }
+        const registration = await this.findOwnedRegistrationForDocument(
+            userId,
+            registrationIdOrPublicId,
+        );
+        if (registration.status !== 'confirmed' || !registration.qrToken) {
+            throw new BadRequestException(
+                'PDF entry tickets are only available for confirmed registrations.',
+            );
+        }
+        const buffer = await this.documentGenerator.generateTicketPdfBuffer({
+            registration,
+            event: registration.event,
+            pass: registration.pass,
+        });
+        const ref = registration.publicId || `REG-${registration.id}`;
+        return { filename: `gather-ticket-${ref}.pdf`, buffer };
+    }
+
+    async generateReceiptPdf(userId: number, registrationIdOrPublicId: number | string) {
+        if (!this.documentGenerator) {
+            throw new BadRequestException('Receipt generator is not available');
+        }
+        const registration = await this.findOwnedRegistrationForDocument(
+            userId,
+            registrationIdOrPublicId,
+        );
+        if (registration.status !== 'confirmed') {
+            throw new BadRequestException(
+                'Payment receipts are only available for confirmed registrations.',
+            );
+        }
+        const buffer = await this.documentGenerator.generateReceiptPdfBuffer({
+            registration,
+            event: registration.event,
+            pass: registration.pass,
+        });
+        const ref = registration.publicId || `REG-${registration.id}`;
+        return { filename: `gather-receipt-${ref}.pdf`, buffer };
+    }
+
+    async generateCalendarInvite(userId: number, registrationIdOrPublicId: number | string) {
+        if (!this.documentGenerator) {
+            throw new BadRequestException('Calendar generator is not available');
+        }
+        const registration = await this.findOwnedRegistrationForDocument(
+            userId,
+            registrationIdOrPublicId,
+        );
+        if (registration.status === 'cancelled') {
+            throw new BadRequestException(
+                'Calendar invites are unavailable for cancelled registrations.',
+            );
+        }
+        const ics = this.documentGenerator.generateCalendarIcs({
+            registration,
+            event: registration.event,
+            pass: registration.pass,
+        });
+        const ref = registration.publicId || `REG-${registration.id}`;
+        return { filename: `gather-event-${ref}.ics`, ics };
+    }
+
+    async resendBookingConfirmationEmail(
+        userId: number,
+        registrationIdOrPublicId: number | string,
+    ) {
+        const registration = await this.findOwnedRegistrationForDocument(
+            userId,
+            registrationIdOrPublicId,
+        );
+        if (registration.status !== 'confirmed') {
+            throw new BadRequestException(
+                'Confirmation emails can only be resent for confirmed registrations.',
+            );
+        }
+        const targetEmail = registration.email;
+        if (!targetEmail) {
+            throw new BadRequestException('No email address is recorded on this registration.');
+        }
+
+        const ticketPdf = this.documentGenerator
+            ? await this.documentGenerator.generateTicketPdfBuffer({
+                  registration,
+                  event: registration.event,
+                  pass: registration.pass,
+              })
+            : undefined;
+        const receiptPdf = this.documentGenerator
+            ? await this.documentGenerator.generateReceiptPdfBuffer({
+                  registration,
+                  event: registration.event,
+                  pass: registration.pass,
+              })
+            : undefined;
+        const calendarIcs = this.documentGenerator
+            ? this.documentGenerator.generateCalendarIcs({
+                  registration,
+                  event: registration.event,
+                  pass: registration.pass,
+              })
+            : undefined;
+
+        const delivery = await this.mailService?.sendBookingConfirmationEmail({
+            to: targetEmail,
+            registration,
+            event: registration.event,
+            pass: registration.pass,
+            ticketPdf,
+            receiptPdf,
+            calendarIcs,
+        });
+
+        return {
+            success: true,
+            sent: Boolean(delivery?.sent),
+            mode: delivery?.mode || 'console_preview',
+            message: delivery?.sent
+                ? `Confirmation email with PDF ticket, receipt, and calendar invite sent to ${targetEmail}.`
+                : `Email preview generated for ${targetEmail} (configure SMTP in backend .env to send live emails).`,
+        };
     }
 
     // async createUser(createUserDto: CreateUserDto) {

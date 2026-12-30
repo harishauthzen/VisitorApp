@@ -2586,6 +2586,166 @@
   }
 }
 
+/* Super Admin Visitor Inquiries Inbox & Detail Modal */
+.sup-sa-desk-tabs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 440px;
+}
+
+.sup-inquiry-sender-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sup-inquiry-sender-cell small {
+  color: #5b736a;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.sup-inquiry-modal {
+  max-width: 640px;
+}
+
+.sup-inquiry-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.sup-inquiry-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #f5f9f6;
+  border: 1px solid #dce8e1;
+}
+
+.sup-inquiry-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sup-inquiry-meta-item span {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #647c73;
+}
+
+.sup-inquiry-meta-item strong,
+.sup-inquiry-meta-item a {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #15372f;
+  word-break: break-word;
+  text-decoration: none;
+}
+
+.sup-inquiry-meta-item a {
+  color: #18794e;
+}
+
+.sup-inquiry-meta-item a:hover {
+  text-decoration: underline;
+}
+
+.sup-inquiry-message-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sup-inquiry-message-box span,
+.sup-inquiry-status-bar > span {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #647c73;
+}
+
+.sup-inquiry-message-box p {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #fbfdfb;
+  border: 1px solid #dce7e0;
+  font-size: 14.2px;
+  line-height: 1.65;
+  color: #1c3a32;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sup-inquiry-status-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sup-inquiry-status-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sup-inquiry-status-btn {
+  min-height: 38px;
+  border-radius: 9px;
+  border: 1px solid #d5e1da;
+  background: #fbfdfb;
+  color: #3a554b;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.sup-inquiry-status-btn:hover:not(:disabled) {
+  border-color: #18794e;
+  background: #f1f9f5;
+}
+
+.sup-inquiry-status-btn.is-selected {
+  background: #173c36;
+  border-color: #173c36;
+  color: #ffffff;
+  cursor: default;
+}
+
+.sup-inquiry-modal-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sup-inquiry-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 600px) {
+  .sup-sa-desk-tabs {
+    max-width: 100%;
+  }
+
+  .sup-inquiry-meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sup-inquiry-status-pills {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sup-section,
   .sup-detail-page,
